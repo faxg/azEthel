@@ -9,7 +9,9 @@ mdurl==0.1.2
 pygments==2.21.0
     # via rich
 rich==15.0.0
-    # via typer
+    # via
+    #   azethel (pyproject.toml)
+    #   typer
 shellingham==1.5.4
     # via typer
 typer==0.21.1

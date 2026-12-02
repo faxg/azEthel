@@ -2,16 +2,79 @@ import json
 import os
 import re
 import shutil
+import subprocess
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Annotated
 
 import typer
+from rich.console import Console
 
 from .sources import SOURCES, CheckError, run, resolve
 from .preflight import Check, configuration_checks, live_checks, regions
 from .cost import estimate_cost
 
-app = typer.Typer(no_args_is_help=True, add_completion=False)
+BANNER = """ ###  ##### #####  ###  #   #  ###  #
+#   #    #  #       #    #   # #   # #
+#####   #   ####    #    ##### ##### #
+#   #  #    #       #    #   # #     #
+#   # ##### #####  ###    #   #  ###  #####"""
+
+app = typer.Typer(
+    no_args_is_help=True, add_completion=False,
+    help=f"\b\n{BANNER}\n\nCheck readiness, estimate costs, and use Azure tools from one CLI.",
+    epilog="Examples: azethel doctor | azethel az account show | azethel azd env list",
+)
+
+
+@app.callback()
+def main(context: typer.Context) -> None:
+    if context.invoked_subcommand not in {"az", "azd"} and Console(stderr=True).is_terminal:
+        typer.echo(BANNER, err=True)
+
+
+def working(message: str) -> AbstractContextManager:
+    console = Console(stderr=True)
+    if console.is_terminal:
+        return console.status(message, spinner="line")
+    return nullcontext()
+
+
+def forward(tool: str, arguments: list[str]) -> None:
+    executable = shutil.which(tool)
+    if executable is None:
+        typer.echo(f"FAIL {tool}: Install {tool} and ensure it is on PATH, then rerun.", err=True)
+        raise typer.Exit(127)
+    try:
+        completed = subprocess.run([executable, *arguments], check=False)
+    except OSError as error:
+        typer.echo(f"FAIL {tool}: Could not start the tool: {error.strerror or type(error).__name__}.", err=True)
+        raise typer.Exit(126) from error
+    except KeyboardInterrupt:
+        typer.echo(f"Interrupted {tool}.", err=True)
+        raise typer.Exit(130) from None
+    code = completed.returncode
+    raise typer.Exit(code if code >= 0 else 128 - code)
+
+
+@app.command(
+    "az", add_help_option=False,
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True,
+                      "allow_interspersed_args": False},
+)
+def azure_cli(context: typer.Context) -> None:
+    """Run Azure CLI unchanged, including login, account, AKS, and ACR commands."""
+    forward("az", context.args)
+
+
+@app.command(
+    "azd", add_help_option=False,
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True,
+                      "allow_interspersed_args": False},
+)
+def azure_developer_cli(context: typer.Context) -> None:
+    """Run Azure Developer CLI unchanged, including auth, env, provision, and down."""
+    forward("azd", context.args)
 
 
 def project_root() -> Path:
@@ -46,19 +109,26 @@ def display_cost(
     postgres_sku_name: str | None = None,
     postgres_sku_tier: str | None = None,
 ) -> None:
-    for line in estimate_cost(location, postgres_sku_name, postgres_sku_tier):
+    with working("Looking up current Azure retail prices..."):
+        lines = estimate_cost(location, postgres_sku_name, postgres_sku_tier)
+    for line in lines:
         typer.echo(line)
 
 
 def azd_environment_values() -> tuple[dict[str, str], str | None]:
     names = {
         "AZURE_ENV_NAME", "AZURE_LOCATION", "AZURE_AI_LOCATION",
+        "AZURE_SUBSCRIPTION_ID", "AZURE_TENANT_ID",
         "AKS_KUBERNETES_VERSION", "POSTGRES_VERSION", "POSTGRES_SKU_NAME",
         "POSTGRES_SKU_TIER", "AZURE_AI_MODE", "PROVISION_POSTGRES",
         "POSTGRES_ADMIN_PASSWORD",
     }
-    values = {name: os.environ[name] for name in names if name in os.environ}
-    if names.issubset(values) or not shutil.which("azd"):
+    azd_available = shutil.which("azd") is not None
+    values = {
+        name: os.environ[name] for name in names
+        if name in os.environ and not (azd_available and name in {"AZURE_SUBSCRIPTION_ID", "AZURE_TENANT_ID"})
+    }
+    if names.issubset(values) or not azd_available:
         return values, None
     try:
         output = run(["azd", "env", "get-values"], timeout=20)
@@ -66,7 +136,9 @@ def azd_environment_values() -> tuple[dict[str, str], str | None]:
         return values, str(error)
     for line in output.splitlines():
         key, separator, raw = line.partition("=")
-        if not separator or key not in names or key in values:
+        if not separator or key not in names:
+            continue
+        if key in values and key not in {"AZURE_SUBSCRIPTION_ID", "AZURE_TENANT_ID"}:
             continue
         raw = raw.strip()
         try:
@@ -84,7 +156,9 @@ def refs(
     flow_ref: Annotated[str | None, typer.Option(help="Flow branch, tag or full commit SHA.")] = None,
 ) -> None:
     """Fetch and verify App and Flow source refs without building or deploying."""
-    report(source_checks(app_ref, flow_ref))
+    with working("Fetching and verifying App and Flow source refs..."):
+        checks = source_checks(app_ref, flow_ref)
+    report(checks)
 
 
 @app.command()
@@ -94,7 +168,8 @@ def estimate(
     postgres_sku_tier: Annotated[str | None, typer.Option(help="Explicit PostgreSQL tier to price.")] = None,
 ) -> None:
     """Show the currently available monthly Azure retail cost estimate."""
-    environment, error = azd_environment_values()
+    with working("Reading the selected azd environment..."):
+        environment, error = azd_environment_values()
     if error:
         typer.echo(f"UNKNOWN azd environment: {error}")
     display_cost(
@@ -109,7 +184,7 @@ def doctor(
     check_refs: Annotated[bool, typer.Option("--check-refs", help="Verify sources over Git.")] = False,
     app_ref: Annotated[str | None, typer.Option(help="App branch, tag or full commit SHA.")] = None,
     flow_ref: Annotated[str | None, typer.Option(help="Flow branch, tag or full commit SHA.")] = None,
-    check_azure: Annotated[bool, typer.Option("--check-azure", help="Run read-only checks against the active Azure CLI subscription.")] = False,
+    check_azure: Annotated[bool, typer.Option("--check-azure", help="Run read-only checks against Azure CLI context and azd targets.")] = False,
     location: Annotated[str | None, typer.Option(help="Explicit application Azure region.")] = None,
     ai_location: Annotated[str | None, typer.Option("--ai-location", help="Explicit AI Azure region.")] = None,
     managed_domain: Annotated[bool, typer.Option("--managed-domain", help="Check managed-domain preview registration; does not opt in or register it.")] = False,
@@ -120,13 +195,15 @@ def doctor(
     ai_mode: Annotated[str | None, typer.Option("--ai-mode", help="AI mode: managed, existing, or disabled.")] = None,
 ) -> None:
     """Check local deployment readiness without changing Azure or project state."""
-    checks = collect_doctor_checks(
-        check_refs=check_refs, app_ref=app_ref, flow_ref=flow_ref, check_azure=check_azure,
-        location=location, ai_location=ai_location, managed_domain=managed_domain,
-        kubernetes_version=kubernetes_version, postgres_version=postgres_version,
-        postgres_sku_name=postgres_sku_name, postgres_sku_tier=postgres_sku_tier, ai_mode=ai_mode,
-    )
-    environment, _ = azd_environment_values()
+    with working("Checking tools, configuration, and requested readiness gates..."):
+        checks = collect_doctor_checks(
+            check_refs=check_refs, app_ref=app_ref, flow_ref=flow_ref, check_azure=check_azure,
+            location=location, ai_location=ai_location, managed_domain=managed_domain,
+            kubernetes_version=kubernetes_version, postgres_version=postgres_version,
+            postgres_sku_name=postgres_sku_name, postgres_sku_tier=postgres_sku_tier, ai_mode=ai_mode,
+        )
+    with working("Reading cost-estimate settings..."):
+        environment, _ = azd_environment_values()
     display_cost(
         location or environment.get("AZURE_LOCATION"),
         postgres_sku_name or environment.get("POSTGRES_SKU_NAME"),
@@ -297,6 +374,10 @@ def collect_doctor_checks(
         checks.extend(live_checks(
             permitted_location, managed_domain, kubernetes_version,
             postgres_version, postgres_sku_name, postgres_sku_tier,
+            azd_subscription_id=environment.get("AZURE_SUBSCRIPTION_ID")
+            if not environment_error and shutil.which("azd") else None,
+            azd_tenant_id=environment.get("AZURE_TENANT_ID")
+            if not environment_error and shutil.which("azd") else None,
         ))
     checks.append(Check("Azure readiness", "UNKNOWN",
                         "Full permissions, services, configuration, model compatibility, network quota, "

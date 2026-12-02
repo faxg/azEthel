@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from azethel.preflight import (
     configuration_checks,
+    context_target_check,
     live_checks,
     postgres_sku_check,
     quota_checks,
@@ -48,6 +49,31 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(checks[0].status, "UNKNOWN")
         self.assertIn("az login", checks[0].detail)
 
+    def test_azd_targets_are_unknown_when_active_context_cannot_be_read(self):
+        subscription = "11111111-1111-1111-1111-111111111111"
+        tenant = "22222222-2222-2222-2222-222222222222"
+        with patch("azethel.preflight.azure_json", side_effect=CheckError("no access")):
+            checks = live_checks(
+                None, False, azd_subscription_id=subscription, azd_tenant_id=tenant,
+            )
+        self.assertEqual(checks[0].status, "UNKNOWN")
+        for check in checks[1:]:
+            self.assertEqual(check.status, "UNKNOWN")
+            self.assertNotIn(subscription, check.detail)
+            self.assertNotIn(tenant, check.detail)
+
+    def test_context_target_check_requires_a_valid_matching_id_without_disclosing_it(self):
+        active = "11111111-1111-1111-1111-111111111111"
+        target = "22222222-2222-2222-2222-222222222222"
+        self.assertEqual(context_target_check("target", "AZURE_SUBSCRIPTION_ID", active, active).status, "PASS")
+        mismatch = context_target_check("target", "AZURE_SUBSCRIPTION_ID", active, target)
+        self.assertEqual(mismatch.status, "FAIL")
+        self.assertNotIn(active, mismatch.detail)
+        self.assertNotIn(target, mismatch.detail)
+        self.assertEqual(context_target_check("target", "AZURE_SUBSCRIPTION_ID", active, None).status, "UNKNOWN")
+        self.assertEqual(context_target_check("target", "AZURE_SUBSCRIPTION_ID", active, "invalid").status, "FAIL")
+        self.assertEqual(context_target_check("target", "AZURE_SUBSCRIPTION_ID", None, target).status, "UNKNOWN")
+
     def test_postgres_sku_requires_exact_name_and_tier(self):
         response = [
             {"name": "Standard_D2s_v3", "tier": "GeneralPurpose"},
@@ -76,8 +102,10 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(next(c for c in checks if c.name == "PostgreSQL administrator secret").status, "PASS")
 
     def test_live_checks_match_aks_minor_and_keep_unverified_capacity_unknown(self):
+        subscription = "11111111-1111-1111-1111-111111111111"
+        tenant = "22222222-2222-2222-2222-222222222222"
         responses = [
-            {"id": "11111111-1111-1111-1111-111111111111", "state": "Enabled"},
+            {"id": subscription, "tenantId": tenant, "state": "Enabled"},
             [],
             {"orchestrators": [
                 {"orchestratorType": "Kubernetes", "orchestratorVersion": "1.36.4", "isPreview": False},
@@ -90,12 +118,35 @@ class PreflightTests(unittest.TestCase):
             [{"name": "Standard_D2s_v3", "tier": "GeneralPurpose"}],
         ]
         with patch("azethel.preflight.azure_json", side_effect=responses):
-            checks = live_checks("westeurope", False, "1.36", "16", "Standard_D2s_v3", "GeneralPurpose")
+            checks = live_checks(
+                "westeurope", False, "1.36", "16", "Standard_D2s_v3", "GeneralPurpose",
+                azd_subscription_id=subscription, azd_tenant_id=tenant,
+            )
         statuses = {check.name: check.status for check in checks}
         self.assertEqual(statuses["AKS Kubernetes version"], "PASS")
         self.assertEqual(statuses["PostgreSQL SKU"], "PASS")
+        self.assertEqual(statuses["azd subscription target"], "PASS")
+        self.assertEqual(statuses["azd tenant target"], "PASS")
         self.assertEqual(statuses["AKS Automatic regional support"], "UNKNOWN")
         self.assertEqual(statuses["PostgreSQL version and quota"], "UNKNOWN")
+
+    def test_live_checks_reject_mismatched_azd_context_without_disclosing_ids(self):
+        subscription = "11111111-1111-1111-1111-111111111111"
+        tenant = "22222222-2222-2222-2222-222222222222"
+        other_subscription = "33333333-3333-3333-3333-333333333333"
+        responses = [
+            {"id": subscription, "tenantId": tenant, "state": "Enabled"},
+            [],
+        ]
+        with patch("azethel.preflight.azure_json", side_effect=responses):
+            checks = live_checks(
+                None, False, azd_subscription_id=other_subscription, azd_tenant_id=tenant,
+            )
+        subscription_check = next(c for c in checks if c.name == "azd subscription target")
+        self.assertEqual(subscription_check.status, "FAIL")
+        self.assertNotIn(subscription, subscription_check.detail)
+        self.assertNotIn(other_subscription, subscription_check.detail)
+        self.assertEqual(next(c for c in checks if c.name == "azd tenant target").status, "PASS")
 
     def test_feature_and_provider_results_do_not_expose_subscription(self):
         subscription = "11111111-1111-1111-1111-111111111111"

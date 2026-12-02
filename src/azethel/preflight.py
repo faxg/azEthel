@@ -20,6 +20,9 @@ PROVIDERS = (
     "Microsoft.Insights", "Microsoft.KeyVault", "Microsoft.ManagedIdentity", "Microsoft.Network",
     "Microsoft.OperationalInsights", "Microsoft.PolicyInsights", "Microsoft.Storage",
 )
+GUID_PATTERN = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
 
 
 def azure_json(args: list[str]) -> object:
@@ -185,6 +188,26 @@ def postgres_sku_check(value: object, sku_name: str | None, sku_tier: str | None
     return Check("PostgreSQL SKU", "FAIL", f"{sku_name} is listed with a different tier in {location}.")
 
 
+def context_target_check(
+    name: str,
+    environment_variable: str,
+    active_id: str | None,
+    target_id: str | None,
+) -> Check:
+    if not target_id:
+        return Check(name, "UNKNOWN",
+                     f"The selected azd environment has no {environment_variable}; set its target before provisioning.")
+    if GUID_PATTERN.fullmatch(target_id) is None:
+        return Check(name, "FAIL", f"{environment_variable} is not a valid GUID.")
+    if not active_id or GUID_PATTERN.fullmatch(active_id) is None:
+        return Check(name, "UNKNOWN", f"The active Azure CLI context has no valid ID to compare with {environment_variable}.")
+    if active_id.casefold() != target_id.casefold():
+        return Check(name, "FAIL",
+                     f"The selected azd target does not match the active Azure CLI context. "
+                     f"Align {environment_variable} and Azure CLI explicitly; IDs are omitted.")
+    return Check(name, "PASS", "The selected azd target matches the active Azure CLI context; IDs are omitted.")
+
+
 def live_checks(
     location: str | None,
     preview: bool,
@@ -192,18 +215,43 @@ def live_checks(
     postgres_version: str | None = None,
     postgres_sku_name: str | None = None,
     postgres_sku_tier: str | None = None,
+    azd_subscription_id: str | None = None,
+    azd_tenant_id: str | None = None,
 ) -> list[Check]:
     checks = []
     try:
         account = azure_json(["account", "show"])
     except CheckError as error:
-        return [Check("Azure context", "UNKNOWN", f"Cannot inspect Azure CLI context: {error} Run az login and select a subscription.")]
-    if not isinstance(account, dict) or not re.fullmatch(r"[0-9a-fA-F-]{36}", str(account.get("id", ""))):
-        return [Check("Azure context", "UNKNOWN", "Azure CLI did not return a valid active subscription.")]
+        return [
+            Check("Azure context", "UNKNOWN",
+                  f"Cannot inspect Azure CLI context: {error} Run az login and select a subscription."),
+            context_target_check("azd subscription target", "AZURE_SUBSCRIPTION_ID",
+                                 None, azd_subscription_id),
+            context_target_check("azd tenant target", "AZURE_TENANT_ID", None, azd_tenant_id),
+        ]
+    if not isinstance(account, dict) or GUID_PATTERN.fullmatch(str(account.get("id", ""))) is None:
+        return [
+            Check("Azure context", "UNKNOWN", "Azure CLI did not return a valid active subscription."),
+            context_target_check("azd subscription target", "AZURE_SUBSCRIPTION_ID",
+                                 None, azd_subscription_id),
+            context_target_check("azd tenant target", "AZURE_TENANT_ID", None, azd_tenant_id),
+        ]
     if account.get("state") != "Enabled":
-        return [Check("Azure context", "FAIL", "The active Azure subscription is not enabled.")]
+        return [
+            Check("Azure context", "FAIL", "The active Azure subscription is not enabled."),
+            context_target_check("azd subscription target", "AZURE_SUBSCRIPTION_ID",
+                                 None, azd_subscription_id),
+            context_target_check("azd tenant target", "AZURE_TENANT_ID", None, azd_tenant_id),
+        ]
     subscription = account["id"]
-    checks.append(Check("Azure context", "PASS", "An enabled Azure CLI subscription is selected; azd context and permissions are not verified."))
+    checks.append(Check("Azure context", "PASS", "An enabled Azure CLI subscription is selected; permissions are not verified."))
+    checks.append(context_target_check("azd subscription target", "AZURE_SUBSCRIPTION_ID",
+                                       subscription, azd_subscription_id))
+    tenant_id = account.get("tenantId")
+    checks.append(context_target_check(
+        "azd tenant target", "AZURE_TENANT_ID",
+        tenant_id if isinstance(tenant_id, str) else None, azd_tenant_id,
+    ))
     try:
         providers = azure_json(["provider", "list", "--subscription", subscription])
         if not isinstance(providers, list):

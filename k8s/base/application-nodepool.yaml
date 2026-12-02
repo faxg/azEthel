@@ -9,6 +9,8 @@ spec:
   template:
     metadata:
       labels:
+        kubernetes.azure.com/mode: user
+        kubernetes.azure.com/ebpf-dataplane: cilium
         azethel.org/workload: application
     spec:
       nodeClassRef:

@@ -1,6 +1,7 @@
 import io
 import json
 import unittest
+from decimal import Decimal
 from unittest.mock import patch
 from urllib.error import URLError
 
@@ -35,12 +36,18 @@ class CostTests(unittest.TestCase):
             response([item()]),
         ]
         with patch("azethel.cost.urlopen", side_effect=pages):
-            lines = estimate_cost("westeurope")
-        self.assertIn("306.60", "\n".join(lines))
-        self.assertIn("TOTAL UNKNOWN", "\n".join(lines))
+            price = app_node_price("westeurope")
+        self.assertEqual(price, Decimal("0.42"))
 
     def test_ambiguous_prices_are_not_treated_as_a_total(self):
-        with patch("azethel.cost.urlopen", return_value=response([item(), item()])):
+        with (
+            patch("azethel.cost.app_node_price", side_effect=PricingError("ambiguous app node price")),
+            patch("azethel.cost._aks_automatic_cost", return_value=(Decimal(0), Decimal(0))),
+            patch("azethel.cost._blob_storage_monthly", return_value=Decimal(0)),
+            patch("azethel.cost._log_ingestion_monthly", return_value=Decimal(0)),
+            patch("azethel.cost._postgres_storage_monthly", return_value=Decimal(0)),
+            patch("azethel.cost._acr_basic_monthly", return_value=Decimal(0)),
+        ):
             lines = estimate_cost("westeurope")
         self.assertIn("UNKNOWN app node", "\n".join(lines))
         self.assertIn("TOTAL UNKNOWN", "\n".join(lines))

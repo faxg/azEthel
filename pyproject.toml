@@ -7,7 +7,7 @@ name = "azethel"
 version = "0.1.0"
 description = "Operator CLI for the Ethel AKS demonstrator"
 requires-python = ">=3.11"
-dependencies = ["typer==0.21.1"]
+dependencies = ["typer==0.21.1", "rich==15.0.0"]
 
 [project.scripts]
 azethel = "azethel.cli:app"

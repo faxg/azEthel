@@ -33,6 +33,39 @@ tags or full commit SHAs in temporary Git repositories and checks required
 build/bootstrap files and documented build/process markers. This verifies
 source layout, not image build success or runtime compatibility.
 
+### One CLI for azEthel and Azure tools
+
+Help includes an ASCII block-letter `azEthel` banner. In an interactive terminal, native
+`doctor`, `refs`, and `estimate` commands show a banner and ASCII-spinner
+progress on stderr while checks, source fetches, or pricing requests run.
+Redirected output stays plain, with no animation or runtime banner.
+
+Use the installed Azure CLIs through the same entry point:
+
+```bash
+./azethel az login
+./azethel az account show --output json
+./azethel az aks list --output table
+./azethel azd auth login
+./azethel azd env list
+./azethel azd --help
+```
+
+`az` and `azd` forward all following arguments, including `--help`, to the
+installed tool. They inherit the working directory, environment, and standard
+streams so native progress, login prompts, confirmation prompts, and JSON
+output work normally. They preserve the tool's exit code (signal termination
+uses the conventional `128 + signal` code), and emit no azEthel banner or
+spinner. Missing tools fail with an installation message; azEthel does not
+install them automatically.
+
+These are **raw passthrough commands**, not the planned guarded deployment
+workflow: `./azethel azd provision`, `./azethel azd up`, and
+`./azethel azd down` perform the same potentially chargeable or destructive
+operations as their native counterparts, without running `doctor` first.
+The deployment gates and two-phase secret setup below still apply; application
+deployment is not ready.
+
 For optional, read-only subscription checks, explicitly select both regions
 and resource requirements:
 
@@ -45,9 +78,12 @@ and resource requirements:
 ```
 
 Replace the example selections with values that have been verified for your
-subscription and workload. The checks use the active Azure CLI subscription,
-not a confirmed azd target. They inspect provider registrations, AKS versions,
-the app VM SKU and regional/family vCPU usage, and the PostgreSQL SKU list.
+subscription and workload. The checks compare the active Azure CLI subscription
+and tenant with the selected azd environment's configured targets. Missing
+targets are reported as `UNKNOWN`, mismatches as `FAIL`, and IDs are never
+printed; the check does not switch either context. They inspect provider
+registrations, AKS versions, the app VM SKU and regional/family vCPU usage, and
+the PostgreSQL SKU list.
 Known AKS Automatic regional support, PostgreSQL version/pgvector support,
 provider quota, system/surge capacity, permissions, AI compatibility, live
 allocation, and workload configuration can remain `UNKNOWN`. A successful
@@ -58,12 +94,23 @@ features.
 
 `doctor` also shows a monthly Azure retail cost estimate. Run the same
 read-only estimate separately with `./azethel estimate --location westeurope`,
-or omit the option to use the selected azd environment's region. It currently
-prices only the Linux app node from the public Azure Retail Prices API, assuming
-730 hours per month. All other components and the total are explicitly
-`UNKNOWN`; this is not yet a full-footprint estimate. Prices are in USD,
-pay-as-you-go, excluding taxes and discounts. Network failures are reported
-without substituting an old or fabricated price.
+or omit `--location` to use the selected azd environment's region. It prices
+one Linux `Standard_D8as_v5` app node and includes currently matchable AKS
+Automatic charges, ACR Basic, 50 GB of Hot LRS Blob data, 5 GB of monthly Log
+Analytics ingestion, and 128 GB of PostgreSQL storage. PostgreSQL compute is
+included only when both `--postgres-sku-name` and `--postgres-sku-tier` are
+provided, or set in the azd environment. It reports a partial subtotal only
+for items whose current retail prices are unambiguous. The total remains
+`UNKNOWN`: Gateway/load balancer/public IP, networking, extra or surge nodes,
+excess backup, Key Vault operations, ACR build/image usage beyond Basic
+allowances, and AI model deployment and usage are not included. Assumptions
+include 730 hours per month, no customer charge for AKS Automatic system nodes,
+and sufficient PostgreSQL backup allowance.
+
+Prices are in USD, pay-as-you-go, excluding taxes and discounts, and are read
+from the public Azure Retail Prices API. The estimate is not a quote or a
+full-footprint forecast. Network or pricing ambiguity is reported as
+`UNKNOWN`; the CLI does not substitute a cached or fabricated price.
 
 ## Staged infrastructure provisioning
 

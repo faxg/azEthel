@@ -46,11 +46,14 @@ Revised: 2026-12-02
   availability alone does **not** enable managed DNS/TLS. Validate the
   selected version and explicit preview opt-in before provisioning.
 - The read-only CLI preflight checks the selected Azure CLI subscription,
+  compares it with the selected azd environment's configured subscription and
+  tenant targets without printing IDs or changing either context, and checks
   provider state, region allowlist, VM SKU and one-node vCPU usage, AKS GA
   version listing, and PostgreSQL SKU listing. It also checks local Bicep
   compilation and Kustomize rendering when the tools are present. `UNKNOWN` is
-  not readiness. Permissions, azd target, AKS Automatic regional support,
-  provider quota, managed system/surge capacity, PostgreSQL version/pgvector
+  not readiness. Missing azd targets, permissions, AKS Automatic regional
+  support, provider quota, managed system/surge capacity,
+  PostgreSQL version/pgvector
   compatibility, DNS/TLS setup, model configuration, and bootstrap are not
   verified. Neither quota nor SKU listing guarantees allocation.
 - The pinned Flow contract requires installation-owned model and derivation
@@ -70,8 +73,9 @@ Revised: 2026-12-02
   again. This avoids plaintext in local environment values or deployment
   outputs. A bootstrap process for migration/runtime roles is still unbuilt.
 - `k8s/base` currently contains only the namespace and a static NAP NodePool
-  constrained to one on-demand `Standard_D8as_v5` node. Its node limit permits
-  temporary replacement capacity. The app/Flow Deployments, Services,
+  constrained to one on-demand `Standard_D8as_v5` user node. Its Cilium
+  dataplane label lets NAP account for per-node Cilium overhead; its node limit
+  permits temporary replacement capacity. The app/Flow Deployments, Services,
   NetworkPolicies, Gateway and HTTPRoute are intentionally withheld until
   required model/derivation inputs, role bootstrap, hostname/TLS and measured
   per-process resource settings are available. The overlay is not ready to
