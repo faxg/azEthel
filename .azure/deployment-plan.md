@@ -445,7 +445,28 @@ The planned bootstrap will generate:
 - EthelApp session secret;
 - EthelFlow API key;
 - PostgreSQL application-role passwords; and
-- any application bootstrap credentials required by the source contract.
+- other machine credentials required by the source contract.
+
+The initial EthelApp human administrator credential is not generated. With the
+default `ETHEL_AUTH_MODE=internal`, the pinned App's
+[admin bootstrap script](https://gitlab.com/ethz-ai-for-education/ethel/ethelapp/-/blob/f9dd2ba7ba34bd91d0bdb48816a70a4c5b770aed/scripts/make_ethelapp_admin.py)
+creates the fixed username `ethelapp_admin`; the operator chooses its password
+and provides it through a secure Key Vault secret. This internal-password path
+is for development and testing, not production authentication. The pinned App
+enforces a minimum of eight characters during bootstrap; azEthel will not
+duplicate that check or add a separate password policy. The bootstrap Job
+mounts the secret as a file and sets `ETHELAPP_ADMIN_PASSWORD_FILE`; it must
+never pass the password as an argument or print it. The operator keeps the
+chosen password in their approved password manager. The script securely
+prompts when run interactively, and reruns preserve the existing password
+unless `--reset-password` is explicitly used.
+
+When `ETHEL_AUTH_MODE=oidc`, there is no internal password to deliver. The
+operator signs in with the configured identity provider and explicitly promotes
+the intended existing OIDC account using the pinned script's `--oidc` workflow.
+This is not automatic first-user promotion. The default v1 path remains
+`internal`; OIDC requires its separate provider configuration and attended
+promotion.
 
 The PostgreSQL server enables both password and Microsoft Entra authentication.
 This is required because the pinned App and Flow sources consume password DSNs;
@@ -532,6 +553,7 @@ chat-completions call is not an adequate proxy.
 | `ETHEL_AUTH_MODE` | existing internal auth | Optional SWITCH OIDC |
 | `PROVISION_POSTGRES` | `false` for initial infrastructure; `true` after Key Vault bootstrap | PostgreSQL is a second Bicep phase |
 | `POSTGRES_ADMIN_PASSWORD` | azd Key Vault secret reference | Secure parameter only; no plaintext in azd env files or outputs |
+| `ETHELAPP_ADMIN_PASSWORD` | operator-chosen secret in Key Vault | Mounted as a short-lived file for the EthelApp admin bootstrap; not a Bicep parameter or output |
 
 ### 8.2 Optional tuning
 
@@ -558,10 +580,17 @@ Safe outputs only:
 - AKS cluster name;
 - ACR login server;
 - resolved source commits and image digests;
-- selected model deployment names and versions; and
-- operational commands.
+- selected model deployment names and versions;
+- operational commands;
+- authentication mode and first-login URL; and
+- `ethelapp_admin` as the initial internal login name when internal auth is enabled,
+  plus instructions to retrieve the operator-chosen password from their
+  password manager.
 
-No password, API key, connection string, or token is an output.
+There is no default EthelApp admin password. The future installer must accept
+the operator-chosen password through secure secret input and store it in Key
+Vault; it is not generated for display. No password, API key, connection
+string, or token is an output.
 
 ---
 
@@ -693,6 +722,14 @@ flowchart LR
 The `azethel` command is intentionally a validation and usability layer, not a
 second deployment engine. It delegates state and lifecycle operations to
 `azd`, Azure operations to Azure CLI, and Kubernetes operations to `kubectl`.
+
+The CLI collects readiness results separately from presenting them, so a future
+deployment entry point can reuse the same checks and fail-closed policy. A
+future Deploy to Azure button should be an adapter over the same infrastructure
+and deployment workflow, not a second implementation. An ARM portal template
+alone does not perform the staged secret bootstrap, source builds, migrations,
+and Kustomize rollout; those still require orchestration and operator inputs.
+No button or deployment orchestrator is implemented yet.
 
 ### 10.1 `azethel up`
 
@@ -836,6 +873,14 @@ PostgreSQL and backups, ACR, Storage, logs and model usage in the separately
 selected AI region. Separate fixed and usage-based costs; clearly label
 unknowns instead of presenting a false total. Bound log retention and use
 explicit teardown for disposable environments.
+
+Implementation status: `doctor` and the standalone `estimate` command display
+the current on-demand Linux app-node retail price using 730 hours per month.
+Other components and the total remain unknown; this is not yet the required
+full-footprint estimate. Extend the shared estimator to cover the final
+configured resources and stated usage assumptions before using it by default
+in future deployment and `--dry-run` paths. Never substitute unverified prices
+or claim an incomplete subtotal is the total.
 
 ---
 

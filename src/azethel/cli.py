@@ -9,6 +9,7 @@ import typer
 
 from .sources import SOURCES, CheckError, run, resolve
 from .preflight import Check, configuration_checks, live_checks, regions
+from .cost import estimate_cost
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 
@@ -38,6 +39,15 @@ def source_checks(app_ref: str | None, flow_ref: str | None) -> list[Check]:
         else:
             result.append(Check(source.name, "PASS", commit))
     return result
+
+
+def display_cost(
+    location: str | None,
+    postgres_sku_name: str | None = None,
+    postgres_sku_tier: str | None = None,
+) -> None:
+    for line in estimate_cost(location, postgres_sku_name, postgres_sku_tier):
+        typer.echo(line)
 
 
 def azd_environment_values() -> tuple[dict[str, str], str | None]:
@@ -78,6 +88,23 @@ def refs(
 
 
 @app.command()
+def estimate(
+    location: Annotated[str | None, typer.Option(help="Application Azure region.")] = None,
+    postgres_sku_name: Annotated[str | None, typer.Option(help="Explicit PostgreSQL SKU to price.")] = None,
+    postgres_sku_tier: Annotated[str | None, typer.Option(help="Explicit PostgreSQL tier to price.")] = None,
+) -> None:
+    """Show the currently available monthly Azure retail cost estimate."""
+    environment, error = azd_environment_values()
+    if error:
+        typer.echo(f"UNKNOWN azd environment: {error}")
+    display_cost(
+        location or environment.get("AZURE_LOCATION"),
+        postgres_sku_name or environment.get("POSTGRES_SKU_NAME"),
+        postgres_sku_tier or environment.get("POSTGRES_SKU_TIER"),
+    )
+
+
+@app.command()
 def doctor(
     check_refs: Annotated[bool, typer.Option("--check-refs", help="Verify sources over Git.")] = False,
     app_ref: Annotated[str | None, typer.Option(help="App branch, tag or full commit SHA.")] = None,
@@ -93,6 +120,35 @@ def doctor(
     ai_mode: Annotated[str | None, typer.Option("--ai-mode", help="AI mode: managed, existing, or disabled.")] = None,
 ) -> None:
     """Check local deployment readiness without changing Azure or project state."""
+    checks = collect_doctor_checks(
+        check_refs=check_refs, app_ref=app_ref, flow_ref=flow_ref, check_azure=check_azure,
+        location=location, ai_location=ai_location, managed_domain=managed_domain,
+        kubernetes_version=kubernetes_version, postgres_version=postgres_version,
+        postgres_sku_name=postgres_sku_name, postgres_sku_tier=postgres_sku_tier, ai_mode=ai_mode,
+    )
+    environment, _ = azd_environment_values()
+    display_cost(
+        location or environment.get("AZURE_LOCATION"),
+        postgres_sku_name or environment.get("POSTGRES_SKU_NAME"),
+        postgres_sku_tier or environment.get("POSTGRES_SKU_TIER"),
+    )
+    report(checks)
+
+
+def collect_doctor_checks(
+    check_refs: bool = False,
+    app_ref: str | None = None,
+    flow_ref: str | None = None,
+    check_azure: bool = False,
+    location: str | None = None,
+    ai_location: str | None = None,
+    managed_domain: bool = False,
+    kubernetes_version: str | None = None,
+    postgres_version: str | None = None,
+    postgres_sku_name: str | None = None,
+    postgres_sku_tier: str | None = None,
+    ai_mode: str | None = None,
+) -> list[Check]:
     environment, environment_error = azd_environment_values()
     location = location or environment.get("AZURE_LOCATION")
     ai_location = ai_location or environment.get("AZURE_AI_LOCATION")
@@ -102,7 +158,7 @@ def doctor(
     postgres_sku_tier = postgres_sku_tier or environment.get("POSTGRES_SKU_TIER")
     ai_mode = ai_mode or environment.get("AZURE_AI_MODE")
     checks = []
-    if environment_error and not environment:
+    if environment_error:
         checks.append(Check("azd environment", "UNKNOWN",
                             f"Cannot read the selected azd environment: {environment_error}"))
     for name in ("git", "az", "azd", "kubectl", "kubelogin"):
@@ -210,7 +266,10 @@ def doctor(
                 minor_raw = client_version.get("minor") if isinstance(client_version, dict) else None
                 minor_match = re.match(r"\d+", str(minor_raw))
                 minor = int(minor_match.group()) if minor_match else None
-                target_minor = int(kubernetes_version.split(".")[1])
+                target_match = re.fullmatch(r"1\.(\d{2})(?:\.\d+)?", kubernetes_version)
+                if target_match is None:
+                    raise CheckError("Select a valid AKS Kubernetes version before checking client compatibility.")
+                target_minor = int(target_match.group(1))
                 if minor is None:
                     raise CheckError("kubectl did not report a valid client minor version.")
                 difference = abs(minor - target_minor)
@@ -242,4 +301,4 @@ def doctor(
     checks.append(Check("Azure readiness", "UNKNOWN",
                         "Full permissions, services, configuration, model compatibility, network quota, "
                         "system/surge headroom and live capacity are not verified."))
-    report(checks)
+    return checks
