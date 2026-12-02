@@ -5,6 +5,9 @@ azEthel is a standalone AKS demonstrator for EthelApp and EthelFlow. The
 [ETHEL alignment log](.azure/ethel-alignment.md) describe the target. No Azure
 deployment has been run.
 
+See the [development handoff](HANDOFF.md) for what to resume next and the
+proposed VS Code Dev Container.
+
 The Typer CLI, azd/Bicep foundation, source-ref checks, read-only Azure
 preflight, and Kustomize namespace/static app-node pool exist. Application
 workloads, Foundry deployment, and bootstrap are not ready: the ETHEL-owned
@@ -35,7 +38,7 @@ source layout, not image build success or runtime compatibility.
 
 ### One CLI for azEthel and Azure tools
 
-Help includes an ASCII block-letter `azEthel` banner. In an interactive terminal, native
+Help includes a one-line ASCII `azEthel` banner. In an interactive terminal, native
 `doctor`, `refs`, and `estimate` commands show a banner and ASCII-spinner
 progress on stderr while checks, source fetches, or pricing requests run.
 Redirected output stays plain, with no animation or runtime banner.

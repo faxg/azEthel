@@ -14,11 +14,7 @@ from .sources import SOURCES, CheckError, run, resolve
 from .preflight import Check, configuration_checks, live_checks, regions
 from .cost import estimate_cost
 
-BANNER = """ ###  ##### #####  ###  #   #  ###  #
-#   #    #  #       #    #   # #   # #
-#####   #   ####    #    ##### ##### #
-#   #  #    #       #    #   # #     #
-#   # ##### #####  ###    #   #  ###  #####"""
+BANNER = "==[ azEthel ]=="
 
 app = typer.Typer(
     no_args_is_help=True, add_completion=False,
