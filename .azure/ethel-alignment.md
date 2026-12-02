@@ -1,0 +1,34 @@
+# ETHEL alignment and open questions
+
+Updated 2026-12-02. Based on Stefan's reported demonstrator setup, the public
+source contracts, and public Git tags. No follow-up or private deployment
+artifacts received. Keep this log current as answers arrive.
+
+**Baseline to match:** AKS Automatic with one dedicated `Standard_D8as_v5` app
+node plus managed system/surge capacity; one App and 13 Flow deployments at
+one replica each; managed Gateway/HTTPRoute; PostgreSQL Flexible Server, ACR,
+Azure OpenAI, Blob Storage, Key Vault, Workload Identity/CSI, VNet, Azure Monitor
+and Log Analytics. Use Kustomize, digest pins and version-matched migration Jobs.
+The reported 600+ participants are not a concurrency or availability baseline.
+
+## Intentional deviations
+
+| ETHEL | azEthel | Why |
+|---|---|---|
+| Terraform | Clean Bicep via `azd` | Self-contained Azure install without ETHEL's private IaC |
+| cert-manager TLS; hostname setup unconfirmed | AKS-managed `aksapp.io` DNS and TLS when preview is explicitly accepted and available; otherwise customer hostname and cert-manager | No customer domain to provision on the managed path |
+| Tested ACR images, private manifest Git and manual preview/apply; Flux planned | Fetch and build user-selected App and Flow refs, deploy by digest, record commits and digests | Simple standalone redeploy; no promotion workflow or Flux in v1 |
+| Separate staging/production planned | One isolated, disposable demonstrator | No production or HA claims |
+| Internal operator workflow | Typer CLI with root Bash launcher and shared preflight | Documented install path and early, actionable failures |
+
+## Open questions
+
+| Topic | What to confirm |
+|---|---|
+| Gateway | Exact class/version, DNS and cert-manager issuer, health probe, upload limits, observed proxy/LB timeout and browser behavior after a late response. [Architecture risk](deployment-plan.md#architecture-risk-synchronous-browser-chat): public chat is synchronous. Characterize it; route application redesign upstream. |
+| Release pair | Confirm deployed source tags **and** image digests, compatible App/Flow combinations, migration/rollback rules, and the FS27 release convention. The two public Nov 22 tags match our pinned commits, not necessarily running images. |
+| Sizing | Obtain sanitized node pool constraints, per-workload requests/limits, peak concurrency, OCR usage, PostgreSQL SKU/version and connection counts, and monthly cost including system/surge nodes. |
+| Configuration | Obtain shareable model catalog, derivation registry, document-processing settings, service dependencies, and model names/API/SKUs/regions. Confirm a real embeddings and reasoning journey. |
+| Bootstrap and identity | Confirm PostgreSQL network mode, roles and checkpoint-DDL exception, Key Vault/CSI secret scopes and rotation, first-admin and App API-key bootstrap, and rerun behavior. |
+| References | Ask for sanitized Kustomize manifests and operating notes, plus permission to reuse them. Do not copy private overlays or credentials. |
+| No-domain install | Verify region, subscription registration, pinned AKS/API compatibility, and the Bicep or minimal post-provision path for managed DNS/TLS. If unavailable, block before provisioning unless the operator supplies the supported customer-domain inputs. |

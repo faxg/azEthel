@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+for python in "$root/.venv/bin/python" "$root/.venv/Scripts/python.exe"; do
+  if [[ -x "$python" ]]; then
+    cd -- "$root"
+    exec "$python" -m azethel "$@"
+  fi
+done
+
+printf '%s\n' 'azEthel is not set up. Run the CLI setup commands in README.md.' >&2
+exit 1

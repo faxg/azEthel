@@ -1,0 +1,24 @@
+# Azure regions permitted by the azEthel EU Data Boundary profile.
+# Reviewed: 2026-12-01
+# Sources:
+# https://learn.microsoft.com/privacy/eudb/eu-data-boundary-learn
+# https://azure.microsoft.com/explore/global-infrastructure/geographies
+#
+# This is a deployment policy allowlist, not proof that every Azure service is
+# available or covered identically in every region. `azethel doctor` and the
+# deployment preflight must validate the selected services and processing SKU.
+
+austriaeast
+belgiumcentral
+denmarkeast
+francecentral
+germanywestcentral
+italynorth
+northeurope
+norwayeast
+polandcentral
+spaincentral
+swedencentral
+switzerlandnorth
+switzerlandwest
+westeurope
