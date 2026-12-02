@@ -38,8 +38,20 @@ SOURCES = (
         "ba14c73b38d3a4a7ced312b2894631cf7e8fd555",
         ("ethelflow.Dockerfile", "alembic.ini", "scripts/create_api_key.py", "DEPLOYMENT.md",
          "requirements_lock.txt", "ethelflow/assets/requirements-azure-blob.txt"),
-        (("ethelflow.Dockerfile", ("AS runtime", "SOURCE_REVISION",
-                                    "ETHELFLOW_INSTALL_AZURE_BLOB")),),
+        (
+            ("ethelflow.Dockerfile", ("AS runtime", "SOURCE_REVISION",
+                                      "ETHELFLOW_INSTALL_AZURE_BLOB")),
+            ("DEPLOYMENT.md", (
+                "ETHELFLOW_RUNTIME_MODE=deployed", "python -m ethelflow",
+                "ethelflow.agents.embedding", "ethelflow.agents.search_vectors",
+                "ethelflow.agents.retrieve_chunks", "ethelflow.agents.complete_template",
+                "ethelflow.agents.reasoning", "ethelflow.agents.file_to_text",
+                "ethelflow.agents.provider_files", "ethelflow.derivation_worker",
+                "ethelflow.agents.store_text", "ethelflow.agents.chunk_text",
+                "ethelflow.agents.store_chunks", "ethelflow.agents.store_vectors",
+                "--check-ready", "create_api_key.py",
+            )),
+        ),
     ),
 )
 
@@ -52,7 +64,7 @@ def run(args: list[str], *, cwd: Path | None = None, timeout: int = 60) -> str:
         completed = subprocess.run(
             [executable, *args[1:]], cwd=cwd, timeout=timeout, check=True,
             stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "AZURE_EXTENSION_USE_DYNAMIC_INSTALL": "no"},
         )
     except subprocess.TimeoutExpired as error:
         raise CheckError(f"{args[0]} did not respond within {timeout}s.") from error

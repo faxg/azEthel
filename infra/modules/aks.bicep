@@ -1,0 +1,100 @@
+targetScope = 'resourceGroup'
+
+@description('AKS Automatic cluster name.')
+@minLength(1)
+@maxLength(63)
+param clusterName string
+
+@description('Azure region for the cluster.')
+param location string
+
+@description('Currently supported Kubernetes major.minor version explicitly selected by preflight.')
+param kubernetesVersion string
+
+@description('Resource IDs for VNet subnets and the AKS control-plane/kubelet identities.')
+param apiSubnetId string
+param systemSubnetId string
+param userSubnetId string
+param clusterIdentityId string
+param kubeletIdentityId string
+
+@description('Log Analytics workspace for Container Insights.')
+param logAnalyticsWorkspaceId string
+
+@description('Tags applied to resources.')
+param tags object = {}
+
+resource cluster 'Microsoft.ContainerService/managedClusters@2024-03-02-preview' = {
+  name: clusterName
+  location: location
+  tags: tags
+  sku: {
+    name: 'Automatic'
+    tier: 'Standard'
+  }
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${clusterIdentityId}': {}
+    }
+  }
+  properties: any({
+    kubernetesVersion: kubernetesVersion
+    enableRBAC: true
+    disableLocalAccounts: true
+    aadProfile: {
+      managed: true
+      enableAzureRBAC: true
+    }
+    apiServerAccessProfile: {
+      subnetId: apiSubnetId
+    }
+    hostedSystemProfile: {
+      systemNodeSubnetID: systemSubnetId
+      nodeSubnetID: userSubnetId
+    }
+    identityProfile: {
+      kubeletidentity: {
+        resourceId: kubeletIdentityId
+      }
+    }
+    networkProfile: {
+      networkPlugin: 'azure'
+      networkPluginMode: 'overlay'
+      networkDataplane: 'cilium'
+      outboundType: 'loadBalancer'
+      podCidr: '10.244.0.0/16'
+      serviceCidr: '10.0.0.0/16'
+      dnsServiceIP: '10.0.0.10'
+    }
+    nodeProvisioningProfile: {
+      mode: 'Auto'
+    }
+    addonProfiles: {
+      azureKeyvaultSecretsProvider: {
+        enabled: true
+        config: {
+          enableSecretRotation: 'true'
+        }
+      }
+    }
+    oidcIssuerProfile: {
+      enabled: true
+    }
+    securityProfile: {
+      workloadIdentity: {
+        enabled: true
+      }
+    }
+    azureMonitorProfile: {
+      containerInsights: {
+        enabled: true
+        logAnalyticsWorkspaceResourceId: logAnalyticsWorkspaceId
+      }
+    }
+  })
+}
+
+output clusterId string = cluster.id
+output clusterName string = cluster.name
+output oidcIssuerUrl string = cluster.properties.oidcIssuerProfile.issuerURL

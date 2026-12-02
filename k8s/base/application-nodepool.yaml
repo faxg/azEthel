@@ -1,0 +1,38 @@
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: ethel-application
+spec:
+  replicas: 1
+  limits:
+    nodes: "2"
+  template:
+    metadata:
+      labels:
+        azethel.org/workload: application
+    spec:
+      nodeClassRef:
+        group: karpenter.azure.com
+        kind: AKSNodeClass
+        name: default
+      requirements:
+        - key: kubernetes.io/arch
+          operator: In
+          values:
+            - amd64
+        - key: kubernetes.io/os
+          operator: In
+          values:
+            - linux
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values:
+            - on-demand
+        - key: karpenter.azure.com/sku-name
+          operator: In
+          values:
+            - Standard_D8as_v5
+      taints:
+        - key: azethel.org/workload
+          value: application
+          effect: NoSchedule

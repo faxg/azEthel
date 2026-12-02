@@ -17,6 +17,7 @@ The reported 600+ participants are not a concurrency or availability baseline.
 |---|---|---|
 | Terraform | Clean Bicep via `azd` | Self-contained Azure install without ETHEL's private IaC |
 | cert-manager TLS; hostname setup unconfirmed | AKS-managed `aksapp.io` DNS and TLS when preview is explicitly accepted and available; otherwise customer hostname and cert-manager | No customer domain to provision on the managed path |
+| PostgreSQL authentication details unconfirmed | Password auth enabled alongside Entra, with the bootstrap administrator Entra-backed | Both pinned source contracts require password DSNs; no Entra-token DSN support was found |
 | Tested ACR images, private manifest Git and manual preview/apply; Flux planned | Fetch and build user-selected App and Flow refs, deploy by digest, record commits and digests | Simple standalone redeploy; no promotion workflow or Flux in v1 |
 | Separate staging/production planned | One isolated, disposable demonstrator | No production or HA claims |
 | Internal operator workflow | Typer CLI with root Bash launcher and shared preflight | Documented install path and early, actionable failures |
@@ -29,6 +30,6 @@ The reported 600+ participants are not a concurrency or availability baseline.
 | Release pair | Confirm deployed source tags **and** image digests, compatible App/Flow combinations, migration/rollback rules, and the FS27 release convention. The two public Nov 22 tags match our pinned commits, not necessarily running images. |
 | Sizing | Obtain sanitized node pool constraints, per-workload requests/limits, peak concurrency, OCR usage, PostgreSQL SKU/version and connection counts, and monthly cost including system/surge nodes. |
 | Configuration | Obtain shareable model catalog, derivation registry, document-processing settings, service dependencies, and model names/API/SKUs/regions. Confirm a real embeddings and reasoning journey. |
-| Bootstrap and identity | Confirm PostgreSQL network mode, roles and checkpoint-DDL exception, Key Vault/CSI secret scopes and rotation, first-admin and App API-key bootstrap, and rerun behavior. |
+| Bootstrap and identity | Confirm PostgreSQL roles and checkpoint-DDL exception, Key Vault/CSI secret scopes and rotation, first-admin and App API-key bootstrap, and rerun behavior. PostgreSQL must allow password auth for these pinned sources; review this against ETHEL's operating policy. |
 | References | Ask for sanitized Kustomize manifests and operating notes, plus permission to reuse them. Do not copy private overlays or credentials. |
 | No-domain install | Verify region, subscription registration, pinned AKS/API compatibility, and the Bicep or minimal post-provision path for managed DNS/TLS. If unavailable, block before provisioning unless the operator supplies the supported customer-domain inputs. |

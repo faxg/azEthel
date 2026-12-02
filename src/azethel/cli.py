@@ -1,22 +1,16 @@
 import json
+import os
 import re
 import shutil
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
 from .sources import SOURCES, CheckError, run, resolve
+from .preflight import Check, configuration_checks, live_checks, regions
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
-
-
-@dataclass(frozen=True)
-class Check:
-    name: str
-    status: str
-    detail: str
 
 
 def project_root() -> Path:
@@ -30,7 +24,7 @@ def project_root() -> Path:
 def report(checks: list[Check]) -> None:
     for check in checks:
         typer.echo(f"{check.status:7} {check.name}: {check.detail}")
-    if any(check.status == "FAIL" for check in checks):
+    if any(check.status != "PASS" for check in checks):
         raise typer.Exit(1)
 
 
@@ -44,6 +38,34 @@ def source_checks(app_ref: str | None, flow_ref: str | None) -> list[Check]:
         else:
             result.append(Check(source.name, "PASS", commit))
     return result
+
+
+def azd_environment_values() -> tuple[dict[str, str], str | None]:
+    names = {
+        "AZURE_ENV_NAME", "AZURE_LOCATION", "AZURE_AI_LOCATION",
+        "AKS_KUBERNETES_VERSION", "POSTGRES_VERSION", "POSTGRES_SKU_NAME",
+        "POSTGRES_SKU_TIER", "AZURE_AI_MODE", "PROVISION_POSTGRES",
+        "POSTGRES_ADMIN_PASSWORD",
+    }
+    values = {name: os.environ[name] for name in names if name in os.environ}
+    if names.issubset(values) or not shutil.which("azd"):
+        return values, None
+    try:
+        output = run(["azd", "env", "get-values"], timeout=20)
+    except CheckError as error:
+        return values, str(error)
+    for line in output.splitlines():
+        key, separator, raw = line.partition("=")
+        if not separator or key not in names or key in values:
+            continue
+        raw = raw.strip()
+        try:
+            decoded = json.loads(raw)
+        except json.JSONDecodeError:
+            decoded = raw.strip("'")
+        if isinstance(decoded, str):
+            values[key] = decoded
+    return values, None
 
 
 @app.command()
@@ -60,12 +82,57 @@ def doctor(
     check_refs: Annotated[bool, typer.Option("--check-refs", help="Verify sources over Git.")] = False,
     app_ref: Annotated[str | None, typer.Option(help="App branch, tag or full commit SHA.")] = None,
     flow_ref: Annotated[str | None, typer.Option(help="Flow branch, tag or full commit SHA.")] = None,
+    check_azure: Annotated[bool, typer.Option("--check-azure", help="Run read-only checks against the active Azure CLI subscription.")] = False,
+    location: Annotated[str | None, typer.Option(help="Explicit application Azure region.")] = None,
+    ai_location: Annotated[str | None, typer.Option("--ai-location", help="Explicit AI Azure region.")] = None,
+    managed_domain: Annotated[bool, typer.Option("--managed-domain", help="Check managed-domain preview registration; does not opt in or register it.")] = False,
+    kubernetes_version: Annotated[str | None, typer.Option("--kubernetes-version", help="Explicit AKS Kubernetes major.minor version.")] = None,
+    postgres_version: Annotated[str | None, typer.Option("--postgres-version", help="Explicit PostgreSQL major version.")] = None,
+    postgres_sku_name: Annotated[str | None, typer.Option("--postgres-sku-name", help="Explicit PostgreSQL compute SKU.")] = None,
+    postgres_sku_tier: Annotated[str | None, typer.Option("--postgres-sku-tier", help="Explicit PostgreSQL SKU tier.")] = None,
+    ai_mode: Annotated[str | None, typer.Option("--ai-mode", help="AI mode: managed, existing, or disabled.")] = None,
 ) -> None:
     """Check local deployment readiness without changing Azure or project state."""
+    environment, environment_error = azd_environment_values()
+    location = location or environment.get("AZURE_LOCATION")
+    ai_location = ai_location or environment.get("AZURE_AI_LOCATION")
+    kubernetes_version = kubernetes_version or environment.get("AKS_KUBERNETES_VERSION")
+    postgres_version = postgres_version or environment.get("POSTGRES_VERSION")
+    postgres_sku_name = postgres_sku_name or environment.get("POSTGRES_SKU_NAME")
+    postgres_sku_tier = postgres_sku_tier or environment.get("POSTGRES_SKU_TIER")
+    ai_mode = ai_mode or environment.get("AZURE_AI_MODE")
     checks = []
+    if environment_error and not environment:
+        checks.append(Check("azd environment", "UNKNOWN",
+                            f"Cannot read the selected azd environment: {environment_error}"))
     for name in ("git", "az", "azd", "kubectl", "kubelogin"):
         available = shutil.which(name)
         checks.append(Check(name, "PASS" if available else "FAIL", available or f"Install {name} and rerun."))
+
+    if shutil.which("azd"):
+        try:
+            azd_version = run(["azd", "version"], timeout=20)
+        except CheckError as error:
+            checks.append(Check("azd version", "FAIL", str(error)))
+        else:
+            checks.append(Check("azd version", "PASS", azd_version))
+
+    if shutil.which("kubelogin"):
+        try:
+            kubelogin_version = run(["kubelogin", "--version"], timeout=20)
+        except CheckError as error:
+            checks.append(Check("kubelogin version", "FAIL", str(error)))
+        else:
+            checks.append(Check("kubelogin version", "PASS", kubelogin_version))
+
+    kustomize = shutil.which("kustomize")
+    kubectl = shutil.which("kubectl")
+    if kustomize:
+        kustomize_command = ["kustomize", "build"]
+    elif kubectl:
+        kustomize_command = ["kubectl", "kustomize"]
+    else:
+        kustomize_command = []
 
     if shutil.which("az"):
         try:
@@ -84,20 +151,95 @@ def doctor(
             checks.append(Check("Azure CLI version", "FAIL", str(error)))
         else:
             checks.append(Check("Azure CLI version", "PASS", version))
+        try:
+            bicep_version = run(["az", "bicep", "version"], timeout=30)
+        except CheckError as error:
+            checks.append(Check("Bicep CLI", "FAIL", f"Install or update Bicep with az bicep install. {error}"))
+        else:
+            checks.append(Check("Bicep CLI", "PASS", bicep_version))
+        try:
+            run(["az", "acr", "build", "--help"], timeout=20)
+        except CheckError as error:
+            checks.append(Check("ACR Tasks build command", "FAIL", str(error)))
+        else:
+            checks.append(Check("ACR Tasks build command", "PASS", "Azure CLI exposes az acr build."))
+        checks.append(Check("ACR Tasks eligibility", "UNKNOWN",
+                            "Subscription permissions, regional build availability, and task quotas are not verified."))
 
     try:
         root = project_root()
     except CheckError as error:
         checks.append(Check("project", "FAIL", str(error)))
     else:
-        expected = ("azure.yaml", "infra/main.bicep", "k8s/overlays/azure-demo/kustomization.yaml")
+        expected = (
+            "azure.yaml", "infra/main.bicep", "infra/main.parameters.json",
+            "k8s/base/kustomization.yaml", "k8s/overlays/azure-demo/kustomization.yaml",
+        )
         missing = [path for path in expected if not (root / path).is_file()]
         checks.append(Check(
             "project", "FAIL" if missing else "PASS",
             f"Missing: {', '.join(missing)}" if missing else "Required deployment files present.",
         ))
+        checks.append(Check(
+            "application workloads", "FAIL",
+            "EthelApp/EthelFlow Deployments, Services, probes, bootstrap Jobs, NetworkPolicies, Gateway and HTTPRoute are not available.",
+        ))
+        region_checks = regions(root, location, ai_location)
+        checks.extend(region_checks)
+        if shutil.which("az"):
+            try:
+                run(["az", "bicep", "build", "--file", str(root / "infra" / "main.bicep"),
+                     "--stdout"], timeout=60)
+            except CheckError as error:
+                checks.append(Check("Bicep template", "FAIL", str(error)))
+            else:
+                checks.append(Check("Bicep template", "PASS", "The main template and referenced modules compile."))
+        if not kustomize_command:
+            checks.append(Check("Kustomize", "FAIL", "Install kustomize or kubectl to render the overlay."))
+        else:
+            try:
+                run([*kustomize_command, str(root / "k8s" / "overlays" / "azure-demo")], timeout=30)
+            except CheckError as error:
+                checks.append(Check("Kustomize", "FAIL", str(error)))
+            else:
+                checks.append(Check("Kustomize", "PASS", "The Azure demo overlay renders."))
+        if kubectl and kubernetes_version:
+            try:
+                client = json.loads(run(["kubectl", "version", "--client", "-o", "json"], timeout=20))
+                client_version = client.get("clientVersion") if isinstance(client, dict) else None
+                minor_raw = client_version.get("minor") if isinstance(client_version, dict) else None
+                minor_match = re.match(r"\d+", str(minor_raw))
+                minor = int(minor_match.group()) if minor_match else None
+                target_minor = int(kubernetes_version.split(".")[1])
+                if minor is None:
+                    raise CheckError("kubectl did not report a valid client minor version.")
+                difference = abs(minor - target_minor)
+                status = "PASS" if difference <= 1 else "FAIL"
+                checks.append(Check("kubectl version", status,
+                                    f"Client minor {minor}; target minor {target_minor}. Kubernetes clients more than one minor away are unsupported."))
+            except (CheckError, json.JSONDecodeError, ValueError, AttributeError) as error:
+                checks.append(Check("kubectl version", "UNKNOWN", f"Cannot verify client compatibility: {error}"))
+        elif kubectl:
+            checks.append(Check("kubectl version", "UNKNOWN",
+                                "Select an AKS version to check kubectl minor-version compatibility."))
+
+    checks.extend(configuration_checks(
+        kubernetes_version, postgres_version, postgres_sku_name, postgres_sku_tier, ai_mode,
+        environment.get("PROVISION_POSTGRES"), environment.get("POSTGRES_ADMIN_PASSWORD"),
+    ))
 
     if check_refs or app_ref is not None or flow_ref is not None:
         checks.extend(source_checks(app_ref, flow_ref))
-    checks.append(Check("Azure readiness", "UNKNOWN", "Subscription, quota, and live capacity were not checked."))
+    else:
+        checks.append(Check("source refs", "UNKNOWN", "Run doctor --check-refs to verify both selected sources."))
+    if check_azure:
+        permitted_location = location if any(c.name == "application region" and c.status == "PASS"
+                                              for c in checks) else None
+        checks.extend(live_checks(
+            permitted_location, managed_domain, kubernetes_version,
+            postgres_version, postgres_sku_name, postgres_sku_tier,
+        ))
+    checks.append(Check("Azure readiness", "UNKNOWN",
+                        "Full permissions, services, configuration, model compatibility, network quota, "
+                        "system/surge headroom and live capacity are not verified."))
     report(checks)

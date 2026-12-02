@@ -1,0 +1,7 @@
+name: azethel
+metadata:
+  template: azd-init
+
+infra:
+  provider: bicep
+  path: infra

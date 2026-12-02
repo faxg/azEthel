@@ -1,6 +1,6 @@
 # Ethel on Azure: AKS Deployment Plan
 
-> **Status:** Revised plan approved. Typer launcher, local preflight and ref verification implemented. Azure IaC and workload deployment remain unimplemented and undeployed.  
+> **Status:** Revised plan approved. Typer launcher, source contract checks, azd/Bicep infrastructure foundation, staged PostgreSQL secret parameter, Kustomize namespace/static app-node pool, and partial read-only Azure preflight implemented. Foundry provisioning, application workloads, secure DB/bootstrap automation, and full preflight remain incomplete. No Azure deployment or resource changes have been made.  
 > **Target:** Development/demonstrator, not production HA  
 > **Lifecycle:** Typer CLI, `azd` and clean Bicep, with Kustomize for workloads  
 > **ETHEL alignment:** See the [open questions and deviations log](ethel-alignment.md).
@@ -20,6 +20,62 @@
 > upstream asynchronous submission/polling or an application protocol change.
 
 Revised: 2026-12-02
+
+### Implementation evidence and remaining gates
+
+- Microsoft documents [static NAP NodePools](https://learn.microsoft.com/azure/aks/node-auto-provisioning-node-pools)
+  with `replicas` and an exact `karpenter.azure.com/sku-name` requirement.
+  This is a candidate for the one D8as_v5 app node; verify support for the
+  selected Automatic/Kubernetes version and isolate app scheduling without
+  removing managed system/surge capacity. Node replacement may temporarily
+  require extra capacity.
+- [AKS Automatic custom networking](https://learn.microsoft.com/azure/aks/automatic/quick-automatic-custom-network)
+  needs an API-server subnet (at least /28), system and user node subnets,
+  and a cluster identity with Network Contributor on the VNet. Include the
+  separate delegated PostgreSQL subnet; validate non-overlapping CIDRs.
+  `infra/modules/network.bicep` contains these subnets and a linked private
+  PostgreSQL DNS zone; it is not wired to an azd entry point. Its fixed
+  `10.77.0.0/16` VNet must be checked against the selected AKS pod/service
+  CIDRs and any future connected networks before deployment. Ensure AKS
+  identity role assignment and the database DNS link precede their consumers.
+- [Application routing Gateway](https://learn.microsoft.com/azure/aks/app-routing-gateway-api)
+  is enabled by default on new Automatic clusters from Kubernetes 1.36.
+  The [managed default domain](https://learn.microsoft.com/azure/aks/app-routing-default-domain)
+  additionally requires the app-routing add-on, feature registration,
+  aks-preview extension and a `DefaultDomainCertificate`. Automatic Gateway
+  availability alone does **not** enable managed DNS/TLS. Validate the
+  selected version and explicit preview opt-in before provisioning.
+- The read-only CLI preflight checks the selected Azure CLI subscription,
+  provider state, region allowlist, VM SKU and one-node vCPU usage, AKS GA
+  version listing, and PostgreSQL SKU listing. It also checks local Bicep
+  compilation and Kustomize rendering when the tools are present. `UNKNOWN` is
+  not readiness. Permissions, azd target, AKS Automatic regional support,
+  provider quota, managed system/surge capacity, PostgreSQL version/pgvector
+  compatibility, DNS/TLS setup, model configuration, and bootstrap are not
+  verified. Neither quota nor SKU listing guarantees allocation.
+- The pinned Flow contract requires installation-owned model and derivation
+  configuration, separate migration/runtime roles and secure key handoff.
+  Presence of build and process markers is not proof of compatibility,
+  successful builds or an operational application.
+- Foundry account/deployment provisioning and the selected model catalog are
+  not implemented. Existing-model endpoint/deployment names and provider keys
+  are also unverified.
+- The pinned App and Flow source contracts require password-based PostgreSQL
+  connection strings. The initial Entra-only PostgreSQL draft could not run
+  these sources. The current module enables password and Entra authentication,
+  keeps the bootstrap administrator Entra-backed, and accepts its password
+  only as an azd Key Vault secret reference mapped to a Bicep secure parameter.
+  Provisioning is deliberately two-phase: create Key Vault/AKS first, create
+  the secret with `azd env set-secret`, then enable PostgreSQL and provision
+  again. This avoids plaintext in local environment values or deployment
+  outputs. A bootstrap process for migration/runtime roles is still unbuilt.
+- `k8s/base` currently contains only the namespace and a static NAP NodePool
+  constrained to one on-demand `Standard_D8as_v5` node. Its node limit permits
+  temporary replacement capacity. The app/Flow Deployments, Services,
+  NetworkPolicies, Gateway and HTTPRoute are intentionally withheld until
+  required model/derivation inputs, role bootstrap, hostname/TLS and measured
+  per-process resource settings are available. The overlay is not ready to
+  apply and can incur node charges if applied.
 
 ---
 
@@ -260,7 +316,7 @@ These choices are difficult or disruptive to change later:
 | Initial pool | One dedicated app node plus Automatic system/surge capacity | Match reported topology; verify supported pool configuration and scheduling |
 | Initial node | `Standard_D8as_v5` (8 vCPU / 32 GiB) | Match ETHEL; fail early on known SKU/quota restrictions, no silent downsizing |
 | Pod identity | OIDC issuer + Workload Identity | No Azure client secrets in pods |
-| Secrets | Key Vault CSI driver | Centralized secret source |
+| Secrets | AKS Key Vault Secrets Provider add-on and CSI driver | Centralized secret source with rotation |
 | Registry | ACR attached through kubelet identity | Digest-pinned private images |
 | PostgreSQL | Delegated private subnet + private DNS | Database is not publicly reachable |
 | Upgrades | Supported stable version, patch auto-upgrade, node OS security channel, maintenance window | Avoid pinning an obsolete patch version |
@@ -384,17 +440,29 @@ group, except where an Azure service requires broader scope.
 
 ### 6.3 Secret generation
 
-The deployment generates:
+The planned bootstrap will generate:
 
 - EthelApp session secret;
 - EthelFlow API key;
 - PostgreSQL application-role passwords; and
 - any application bootstrap credentials required by the source contract.
 
-The PostgreSQL server uses a managed identity as Microsoft Entra administrator.
-A Kubernetes bootstrap Job obtains a short-lived PostgreSQL Entra token,
-creates databases, roles, extensions, and grants, then writes generated runtime
-passwords directly to Key Vault.
+The PostgreSQL server enables both password and Microsoft Entra authentication.
+This is required because the pinned App and Flow sources consume password DSNs;
+they do not expose a documented Entra-token database-auth path. The
+`ethel-bootstrap` managed identity remains the Entra administrator for
+administrative bootstrap.
+
+The server's initial administrator password is a secure Bicep parameter sourced
+from an azd Key Vault secret reference. Provisioning is two-phase: create the
+Key Vault and AKS without PostgreSQL, create `POSTGRES_ADMIN_PASSWORD` with
+`azd env set-secret`, then set `PROVISION_POSTGRES=true` and run `azd provision`
+again. The azd environment stores only a Key Vault reference. App and Flow
+runtime/migration role passwords still require a Kubernetes bootstrap Job.
+
+This follows Microsoft's current guidance for [azd environment secrets](https://learn.microsoft.com/azure/developer/azure-developer-cli/environment-secrets),
+[Bicep Key Vault secure parameters](https://learn.microsoft.com/azure/azure-resource-manager/bicep/key-vault-parameter),
+and the [PostgreSQL Flexible Server resource](https://learn.microsoft.com/azure/templates/microsoft.dbforpostgresql/2025-08-01/flexibleservers).
 
 A small, pinned `azethel-bootstrap` image contains only the Azure identity/Key
 Vault client, PostgreSQL client, and bootstrap code needed by Jobs. It prevents
@@ -462,6 +530,8 @@ chat-completions call is not an adequate proxy.
 | `ETHELFLOW_SOURCE_REF` | Pinned Flow tag in §1 | Branch, tag, or SHA |
 | `AZURE_AI_MODE` | `managed` | `managed`, `existing`, or `disabled` |
 | `ETHEL_AUTH_MODE` | existing internal auth | Optional SWITCH OIDC |
+| `PROVISION_POSTGRES` | `false` for initial infrastructure; `true` after Key Vault bootstrap | PostgreSQL is a second Bicep phase |
+| `POSTGRES_ADMIN_PASSWORD` | azd Key Vault secret reference | Secure parameter only; no plaintext in azd env files or outputs |
 
 ### 8.2 Optional tuning
 
@@ -559,6 +629,7 @@ Provider set:
 - `Microsoft.ManagedIdentity`
 - `Microsoft.Network`
 - `Microsoft.OperationalInsights`
+- `Microsoft.PolicyInsights`
 - `Microsoft.Storage`
 
 Report **pass / fail / unknown** with remediation. Missing tools, project
@@ -602,8 +673,10 @@ flowchart LR
     AZD --> Down[azd down]
 
     Up --> Preflight[Preflight<br/>SKU, quota, models, refs]
-    Preflight --> Bicep[Bicep provision<br/>network, AKS, ACR, KV, PG, monitor, AI]
-    Bicep --> Build[ACR Tasks build<br/>clean source archives]
+    Preflight --> BicepCore[Bicep phase 1<br/>network, AKS, ACR, KV, monitor]
+    BicepCore --> Secret[azd env set-secret<br/>PostgreSQL administrator]
+    Secret --> BicepDb[Bicep phase 2<br/>private PostgreSQL]
+    BicepDb --> Build[ACR Tasks build<br/>clean source archives]
     Build --> Digest[Resolve immutable digests]
     Digest --> Kustomize[Render and apply<br/>Kustomize overlay]
     Kustomize --> DB[PostgreSQL/bootstrap Jobs]
@@ -624,13 +697,17 @@ second deployment engine. It delegates state and lifecycle operations to
 ### 10.1 `azethel up`
 
 1. `preprovision`: run non-secret preflight and resolve source commits.
-2. `provision`: deploy Bicep and role assignments.
-3. Bootstrap shared namespace, identities, database roles, and secrets
+2. Provision Bicep phase 1 with `PROVISION_POSTGRES=false`, creating the network,
+   AKS, shared services, and Key Vault.
+3. Use `azd env set-secret POSTGRES_ADMIN_PASSWORD` to store the server
+   administrator credential in Key Vault; set `PROVISION_POSTGRES=true` and
+   provision Bicep phase 2.
+4. Bootstrap the namespace, database roles, and application secrets
    idempotently; keep application rollout out of `postprovision`.
-4. Run the same service deployment paths as on an update: build from the clean
-   resolved commits using ACR Tasks, resolve digests, run version-matched
-   migrations, and roll out Flow in dependency order before App. Apply the
-   Gateway/route and execute public HTTPS and authenticated journey checks.
+5. Build from the clean resolved commits using ACR Tasks, resolve digests, run
+   version-matched migrations, and roll out Flow in dependency order before
+   App. Apply the Gateway/route and execute public HTTPS and authenticated
+   journey checks.
 
 The command succeeds only after the public URL and internal dependency checks
 pass.
@@ -697,6 +774,11 @@ Supply version-compatible model catalog, derivation registry, and document
 processing settings as installation-owned configuration. Validate them before
 provisioning. Keep per-service rollouts separate from shared configuration;
 do not introduce a runtime adapter or a release controller.
+
+Implemented so far: the base defines the `ethel` namespace and one static NAP
+NodePool constrained to an on-demand `Standard_D8as_v5` node. It is not a
+workload rollout. Do not apply it until remaining configuration, hostname/TLS,
+database bootstrap and measured per-process resource requirements are resolved.
 
 ---
 

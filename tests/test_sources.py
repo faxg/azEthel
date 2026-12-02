@@ -42,3 +42,9 @@ class SourceTests(unittest.TestCase):
         wrong_layout = Source("example", self.source.url, self.source.default_ref, self.commit, ("absent",))
         with self.assertRaisesRegex(CheckError, "lacks required file"):
             resolve(wrong_layout, None)
+
+    def test_rejects_missing_build_contract_marker(self):
+        source = Source("example", self.source.url, self.source.default_ref, self.commit,
+                        ("Dockerfile",), (("Dockerfile", ("NOT PRESENT",)),))
+        with self.assertRaisesRegex(CheckError, "lacks build contract"):
+            resolve(source, None)
