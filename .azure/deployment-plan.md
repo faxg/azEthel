@@ -547,8 +547,8 @@ chat-completions call is not an adequate proxy.
 | Parameter | Recommended initial value | Notes |
 |---|---|---|
 | `AZURE_ENV_NAME` | chosen by operator | Drives globally unique names |
-| `AZURE_LOCATION` | selected by operator | Must be in the maintained EU Data Boundary allowlist |
-| `AZURE_AI_LOCATION` | selected independently | May differ to obtain compatible models and quota |
+| `AZURE_LOCATION` | `westeurope` for read-only CLI checks | Must be in the maintained EU Data Boundary allowlist; configure azd separately |
+| `AZURE_AI_LOCATION` | `westeurope` for read-only CLI checks | May differ to obtain compatible models and quota |
 | `ETHELAPP_SOURCE_URL` | canonical GitLab URL | Public source |
 | `ETHELAPP_SOURCE_REF` | Pinned App tag in §1 | Branch, tag, or SHA |
 | `ETHELFLOW_SOURCE_URL` | canonical GitLab URL | Public source |
@@ -564,8 +564,9 @@ chat-completions call is not an adequate proxy.
 | Parameter | Default | Notes |
 |---|---|---|
 | Application node | `Standard_D8as_v5`, one node | Validate SKU and quota, including system/surge headroom |
-| PostgreSQL SKU | To verify against ETHEL; temporary dev sizing must be explicit | Validate region, pgvector and connection capacity |
-| `POSTGRES_VERSION` | currently supported version compatible with pgvector | Resolved at deployment |
+| AKS Kubernetes version | `1.36` for read-only CLI checks | Validate regional support and configure azd separately |
+| PostgreSQL SKU / tier | `Standard_D2s_v3` / `GeneralPurpose` for read-only CLI checks | Temporary demonstrator sizing; validate against ETHEL, region, pgvector and connection capacity |
+| `POSTGRES_VERSION` | `16` for read-only CLI checks | Validate version and pgvector support before deployment |
 | `LOG_RETENTION_DAYS` | `30` | Keep ingestion bounded |
 | `ENABLE_LOW_LATENCY_MODEL` | `false` | Adds quota and usage |
 | `AZURE_AI_DEPLOYMENT_SCOPE` | `eu-data-boundary` | Reject global processing SKUs |
@@ -574,6 +575,10 @@ chat-completions call is not an adequate proxy.
 Existing-model mode additionally asks for endpoint and deployment names.
 Secrets/API keys are prompted into Key Vault or acquired from an existing Key
 Vault reference; they are not persisted by `azd`.
+
+CLI fallback values are displayed with their source and are not written to azd
+or substituted into its parameter file. Configure and validate the azd
+environment separately; defaults do not prove availability or readiness.
 
 ### 8.3 Outputs
 

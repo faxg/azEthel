@@ -18,22 +18,68 @@ can incur charges.
 
 ## CLI setup
 
-Install Python 3.11+. From the checkout root in Bash (Git Bash on Windows):
+Install [Python 3.11+](https://www.python.org/downloads/). From the checkout root in Bash (Git Bash on Windows):
 
 ```bash
 python -m venv .venv
 python -m pip --python .venv install -r requirements.lock -e .
-./azethel --help
-./azethel doctor --check-refs
-./azethel refs --app-ref refs/heads/sd/demonstrator --flow-ref refs/heads/sd/demonstrator
 ```
 
+### Start here
+
+From the checkout root:
+
+```bash
+./azethel --help
+./azethel doctor
+./azethel doctor --check-refs
+```
+
+Start with `doctor` to see tool and readiness checks; add `--check-refs` to
+verify the pinned App and Flow source refs over Git. Neither command signs in
+or changes Azure resources. If a region is supplied by option or environment,
+`doctor` also queries the public Azure Retail Prices API; with the default
+region it skips the lookup to keep the initial check quick. Run
+`./azethel estimate` to look up prices. No Azure subscription is needed for
+these first checks.
+
+The read-only `doctor` and `estimate` commands use these initial defaults:
+
+| Setting | Default |
+|---|---|
+| Application and AI regions | `westeurope` |
+| AKS Kubernetes version | `1.36` |
+| PostgreSQL version | `16` |
+| PostgreSQL SKU / tier | `Standard_D2s_v3` / `GeneralPurpose` |
+| AI mode | `managed` |
+
+These are demonstrator starting points, **not verified availability or sizing**.
+Options override environment values, which override defaults; output labels the
+source of each value. The commands do not save defaults to the azd environment.
+`managed` describes the intended AI mode; Foundry provisioning and compatible
+models are not implemented or verified. Check versions, quotas, model
+availability, and regional support before deployment.
+
+Results are summarized as **PASS** (checked), **FAIL** (needs attention), or
+**UNKNOWN** (not verified). `doctor` exits nonzero if any check is FAIL or
+UNKNOWN. In this unfinished project, missing workloads and unverified
+deployment inputs are expected; do not provision or apply the overlay.
+Follow the displayed next steps and use `./azethel doctor --help` for options.
+
+For the full local tool check, install [Git](https://git-scm.com/install/),
+[Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) 2.86.0 or
+later with [Bicep](https://learn.microsoft.com/azure/azure-resource-manager/bicep/install),
+[Azure Developer CLI](https://aka.ms/install-azd),
+[kubectl](https://kubernetes.io/docs/tasks/tools/), and
+[kubelogin](https://azure.github.io/kubelogin/install.html).
+You can run `doctor` before installing them; its next steps link directly to
+installation instructions for missing tools and Bicep troubleshooting.
+
 The root launcher uses the checkout's `.venv`; no activation or PATH changes
-are needed. `doctor` fails closed for missing tools, files, source refs, and
-known readiness failures. It does not authenticate, register providers or
-features, or write to Azure. `refs` verifies independently selected branches,
-tags or full commit SHAs in temporary Git repositories and checks required
-build/bootstrap files and documented build/process markers. This verifies
+are needed. For source checks alone, use `./azethel refs`; pass `--app-ref`
+and `--flow-ref` to select other branches, tags or full commit SHAs.
+The checks fetch into temporary Git repositories and verify required
+build/bootstrap files and documented build/process markers. They verify
 source layout, not image build success or runtime compatibility.
 
 ### One CLI for azEthel and Azure tools
@@ -69,15 +115,15 @@ operations as their native counterparts, without running `doctor` first.
 The deployment gates and two-phase secret setup below still apply; application
 deployment is not ready.
 
-For optional, read-only subscription checks, explicitly select both regions
-and resource requirements:
+For optional, read-only subscription checks, use the displayed defaults or
+override any settings:
 
 ```bash
 ./azethel doctor --check-refs --check-azure \
   --location westeurope --ai-location westeurope \
   --kubernetes-version 1.36 --postgres-version 16 \
   --postgres-sku-name Standard_D2s_v3 --postgres-sku-tier GeneralPurpose \
-  --ai-mode existing
+  --ai-mode managed
 ```
 
 Replace the example selections with values that have been verified for your
@@ -93,16 +139,16 @@ allocation, and workload configuration can remain `UNKNOWN`. A successful
 quota/SKU check never guarantees capacity. The managed-domain preview check
 (`--managed-domain`) does not grant consent, install extensions, or register
 anything. No command silently changes refs, sizes, regions, providers, or
-features.
+features. Options passed to `doctor` do not configure `azd`.
 
-`doctor` also shows a monthly Azure retail cost estimate. Run the same
-read-only estimate separately with `./azethel estimate --location westeurope`,
-or omit `--location` to use the selected azd environment's region. It prices
+`doctor` also shows a monthly Azure retail cost estimate when a region is
+explicitly selected in an option or environment. Run the same read-only
+estimate separately with `./azethel estimate`; it uses the displayed
+environment values or defaults unless options override them. It prices
 one Linux `Standard_D8as_v5` app node and includes currently matchable AKS
 Automatic charges, ACR Basic, 50 GB of Hot LRS Blob data, 5 GB of monthly Log
 Analytics ingestion, and 128 GB of PostgreSQL storage. PostgreSQL compute is
-included only when both `--postgres-sku-name` and `--postgres-sku-tier` are
-provided, or set in the azd environment. It reports a partial subtotal only
+based on the displayed PostgreSQL SKU and tier. It reports a partial subtotal only
 for items whose current retail prices are unambiguous. The total remains
 `UNKNOWN`: Gateway/load balancer/public IP, networking, extra or surge nodes,
 excess backup, Key Vault operations, ACR build/image usage beyond Basic
@@ -123,19 +169,20 @@ authentication remains enabled for the bootstrap administrator. The initial
 Bicep deployment intentionally omits PostgreSQL so its Key Vault exists
 before the administrator secret is created.
 
-Create/select the azd environment and explicitly set its application region,
-stable AKS version, and PostgreSQL version/SKU/tier. The PostgreSQL settings
-remain required in phase 1 even though that server is deferred; there are no
-silent SKU or region defaults. Then set the initial phase and empty secure
-parameter:
+Create/select the azd environment and set its application region, AKS version,
+and PostgreSQL version/SKU/tier. The following values match the read-only CLI
+defaults; replace them if validation requires different values. They must be
+set in `azd` explicitly because the parameter file does not use the CLI's
+fallbacks. PostgreSQL settings remain required in phase 1 even though that
+server is deferred. Then set the initial phase and empty secure parameter:
 
 ```bash
 azd env new <environment-name>
-azd env set AZURE_LOCATION <selected-region>
-azd env set AKS_KUBERNETES_VERSION <supported-version>
-azd env set POSTGRES_VERSION <supported-major>
-azd env set POSTGRES_SKU_NAME <selected-sku>
-azd env set POSTGRES_SKU_TIER <selected-tier>
+azd env set AZURE_LOCATION westeurope
+azd env set AKS_KUBERNETES_VERSION 1.36
+azd env set POSTGRES_VERSION 16
+azd env set POSTGRES_SKU_NAME Standard_D2s_v3
+azd env set POSTGRES_SKU_TIER GeneralPurpose
 azd env set PROVISION_POSTGRES false
 azd env set POSTGRES_ADMIN_PASSWORD ""
 azd provision

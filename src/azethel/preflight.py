@@ -71,12 +71,12 @@ def configuration_checks(
         elif not re.fullmatch(pattern, value):
             checks.append(Check(label, "FAIL", f"Invalid value {value!r}."))
         else:
-            checks.append(Check(label, "PASS", "Explicit value supplied; regional support is not established."))
+            checks.append(Check(label, "PASS", f"{value} selected; regional support is not established."))
     if postgres_sku_tier not in {"Burstable", "GeneralPurpose", "MemoryOptimized"}:
         checks.append(Check("PostgreSQL SKU tier", "FAIL" if postgres_sku_tier else "UNKNOWN",
                             "Choose Burstable, GeneralPurpose, or MemoryOptimized explicitly."))
     else:
-        checks.append(Check("PostgreSQL SKU tier", "PASS", "Explicit tier supplied; regional support is not established."))
+        checks.append(Check("PostgreSQL SKU tier", "PASS", f"{postgres_sku_tier} selected; regional support is not established."))
     if ai_mode not in {"managed", "existing", "disabled"}:
         checks.append(Check("AI mode", "FAIL" if ai_mode else "UNKNOWN",
                             "Choose managed, existing, or disabled explicitly."))

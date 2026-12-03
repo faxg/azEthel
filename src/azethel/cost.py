@@ -161,8 +161,8 @@ def _aks_automatic_cost(location: str) -> tuple[Decimal, Decimal]:
 
 def _acr_basic_monthly() -> Decimal:
     items = _retail_items(
-        _base_filter("Container Registry", "Global")
-        + " and skuName eq 'Basic' and meterName eq 'Basic Registry Unit'"
+        _base_filter("Container Registry")
+        + " and armRegionName eq 'Global' and skuName eq 'Basic' and meterName eq 'Basic Registry Unit'"
     )
     daily = _exact_rate(
         items,
@@ -267,6 +267,13 @@ def estimate_cost(
     postgres_sku_name: str | None = None,
     postgres_sku_tier: str | None = None,
 ) -> list[str]:
+    if not location:
+        return [
+            "Monthly Azure retail estimate (USD, pay-as-you-go; excludes taxes and discounts)",
+            "No prices were looked up: select an application region to start the estimate.",
+            "ACR Basic has a global price; its lookup was also skipped.",
+            "TOTAL UNKNOWN: no estimate has been calculated.",
+        ]
     lines = [
         "Monthly Azure retail estimate (USD, pay-as-you-go; excludes taxes and discounts)",
         f"Price lookup time: {datetime.now(timezone.utc).isoformat(timespec='seconds')}",
@@ -285,60 +292,57 @@ def estimate_cost(
     def unknown(label: str, error: Exception | str) -> None:
         lines.append(f"UNKNOWN {label}: {error}")
 
-    if not location:
-        unknown("regional prices", "select an application region to look up prices.")
+    try:
+        price = app_node_price(location)
+    except PricingError as error:
+        unknown("app node", error)
     else:
+        add(f"App node ({location})", price * HOURS_PER_MONTH, f"${price}/hour x 730")
+    try:
+        control_plane, vcpu_surcharge = _aks_automatic_cost(location)
+    except PricingError as error:
+        unknown("AKS Automatic charges", error)
+    else:
+        add("AKS Automatic hosted control plane", control_plane, "current hourly rate x 730")
+        add("AKS Automatic general-purpose vCPU surcharge", vcpu_surcharge,
+            "8 vCPU x current region rate x 730")
+    try:
+        blob = _blob_storage_monthly(location)
+    except PricingError as error:
+        unknown("Blob storage", error)
+    else:
+        add("Blob Hot LRS storage", blob, "50 GB-month; operations excluded")
+    try:
+        logs = _log_ingestion_monthly(location)
+    except PricingError as error:
+        unknown("Log Analytics ingestion", error)
+    else:
+        add("Log Analytics ingestion", logs, "5 GB/month; tiered rate applied")
+    try:
+        postgres_storage = _postgres_storage_monthly(location)
+    except PricingError as error:
+        unknown("PostgreSQL 128 GB storage", error)
+    else:
+        add("PostgreSQL Flexible Server storage", postgres_storage,
+            "128 GB/month; backup allowance assumed sufficient")
+    if postgres_sku_name and postgres_sku_tier:
         try:
-            price = app_node_price(location)
+            postgres_compute = _postgres_compute_monthly(
+                location, postgres_sku_name, postgres_sku_tier
+            )
         except PricingError as error:
-            unknown("app node", error)
+            unknown(f"PostgreSQL compute ({postgres_sku_name})", error)
         else:
-            add(f"App node ({location})", price * HOURS_PER_MONTH, f"${price}/hour x 730")
-        try:
-            control_plane, vcpu_surcharge = _aks_automatic_cost(location)
-        except PricingError as error:
-            unknown("AKS Automatic charges", error)
-        else:
-            add("AKS Automatic hosted control plane", control_plane, "$0.16/hour x 730")
-            add("AKS Automatic general-purpose vCPU surcharge", vcpu_surcharge,
-                "8 vCPU x current region rate x 730")
-        try:
-            blob = _blob_storage_monthly(location)
-        except PricingError as error:
-            unknown("Blob storage", error)
-        else:
-            add("Blob Hot LRS storage", blob, "50 GB-month; operations excluded")
-        try:
-            logs = _log_ingestion_monthly(location)
-        except PricingError as error:
-            unknown("Log Analytics ingestion", error)
-        else:
-            add("Log Analytics ingestion", logs, "5 GB/month; tiered rate applied")
-        try:
-            postgres_storage = _postgres_storage_monthly(location)
-        except PricingError as error:
-            unknown("PostgreSQL 128 GB storage", error)
-        else:
-            add("PostgreSQL Flexible Server storage", postgres_storage,
-                "128 GB/month; backup allowance assumed sufficient")
-        if postgres_sku_name and postgres_sku_tier:
-            try:
-                postgres_compute = _postgres_compute_monthly(
-                    location, postgres_sku_name, postgres_sku_tier
-                )
-            except PricingError as error:
-                unknown(f"PostgreSQL compute ({postgres_sku_name})", error)
-            else:
-                add(f"PostgreSQL compute ({postgres_sku_name}, {postgres_sku_tier})",
-                    postgres_compute, "730 hours/month")
-        else:
-            unknown("PostgreSQL compute", "set POSTGRES_SKU_NAME and POSTGRES_SKU_TIER to estimate the selected server.")
+            add(f"PostgreSQL compute ({postgres_sku_name}, {postgres_sku_tier})",
+                postgres_compute, "730 hours/month")
+    else:
+        unknown("PostgreSQL compute", "set POSTGRES_SKU_NAME and POSTGRES_SKU_TIER to estimate the selected server.")
     try:
         acr = _acr_basic_monthly()
     except PricingError as error:
         unknown("ACR Basic registry", error)
     else:
-        add("ACR Basic registry", acr, "$0.1666/day x 365/12; included storage assumed sufficient")
+        add("ACR Basic registry", acr, "current daily rate x 365/12; included storage assumed sufficient")
 
     if priced:
         lines.append(f"PARTIAL SUBTOTAL of priced items: ${sum(priced, Decimal(0)):.2f}/month.")
@@ -346,8 +350,8 @@ def estimate_cost(
         "UNKNOWN ACR image storage/build usage beyond Basic allowances; Key Vault operations.",
         "UNKNOWN Gateway, load balancer, public IP, private DNS queries, disks and network data transfer.",
         "UNKNOWN additional AKS user nodes or transient surge nodes; actual workload sizing is not verified.",
-        "UNKNOWN backup consumption above the included allowance; PostgreSQL SKU is required for compute.",
-        "UNKNOWN AI deployment and token usage; no compatible model and AI region are selected in the project.",
+        "UNKNOWN backup consumption above the included allowance.",
+        "UNKNOWN AI deployment and token usage; model compatibility and usage are not verified.",
         "TOTAL UNKNOWN: this is a partial baseline, not a total for the final deployed footprint.",
     ])
     return lines

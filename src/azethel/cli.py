@@ -9,6 +9,8 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.table import Table
+from rich.text import Text
 
 from .sources import SOURCES, CheckError, run, resolve
 from .preflight import Check, configuration_checks, live_checks, regions
@@ -16,10 +18,37 @@ from .cost import estimate_cost
 
 BANNER = "==[ azEthel ]=="
 
+INSTALL_URLS = {
+    "git": "https://git-scm.com/install/",
+    "az": "https://learn.microsoft.com/cli/azure/install-azure-cli",
+    "azd": "https://aka.ms/install-azd",
+    "kubectl": "https://kubernetes.io/docs/tasks/tools/",
+    "kubelogin": "https://azure.github.io/kubelogin/install.html",
+}
+BICEP_INSTALL_URL = "https://learn.microsoft.com/azure/azure-resource-manager/bicep/install"
+
+SETTING_DEFAULTS = {
+    "AZURE_LOCATION": "westeurope",
+    "AZURE_AI_LOCATION": "westeurope",
+    "AKS_KUBERNETES_VERSION": "1.36",
+    "POSTGRES_VERSION": "16",
+    "POSTGRES_SKU_NAME": "Standard_D2s_v3",
+    "POSTGRES_SKU_TIER": "GeneralPurpose",
+    "AZURE_AI_MODE": "managed",
+}
+
 app = typer.Typer(
     no_args_is_help=True, add_completion=False,
     help=f"\b\n{BANNER}\n\nCheck readiness, estimate costs, and use Azure tools from one CLI.",
-    epilog="Examples: azethel doctor | azethel az account show | azethel azd env list",
+    epilog=(
+        "Start here (no Azure sign-in required):\n\n"
+        "1. ./azethel doctor - Check tools and deployment readiness.\n\n"
+        "2. ./azethel doctor --check-refs - Also verify App and Flow source refs.\n\n"
+        "3. ./azethel estimate --location westeurope - Example; choose your region.\n\n"
+        "Use ./azethel COMMAND --help for options.\n\n"
+        "Azure CLI: ./azethel az account show\n\n"
+        "Azure Developer CLI: ./azethel azd env list"
+    ),
 )
 
 
@@ -39,7 +68,11 @@ def working(message: str) -> AbstractContextManager:
 def forward(tool: str, arguments: list[str]) -> None:
     executable = shutil.which(tool)
     if executable is None:
-        typer.echo(f"FAIL {tool}: Install {tool} and ensure it is on PATH, then rerun.", err=True)
+        typer.echo(
+            f"FAIL {tool}: Install {tool} and ensure it is on PATH, then rerun.\n"
+            f"  {INSTALL_URLS[tool]}",
+            err=True,
+        )
         raise typer.Exit(127)
     try:
         completed = subprocess.run([executable, *arguments], check=False)
@@ -81,11 +114,62 @@ def project_root() -> Path:
     raise CheckError("Run from the azEthel checkout.")
 
 
-def report(checks: list[Check]) -> None:
-    for check in checks:
-        typer.echo(f"{check.status:7} {check.name}: {check.detail}")
+def display_checks(checks: list[Check], title: str) -> None:
+    counts = {status: sum(check.status == status for check in checks)
+              for status in ("PASS", "FAIL", "UNKNOWN")}
+    summary = ", ".join(f"{counts[status]} {status}" for status in counts)
+    console = Console()
+    if console.is_terminal:
+        console.print()
+        console.print(Text(f"{title} ({summary})", style="bold"))
+        table = Table(box=None, pad_edge=False, padding=(0, 1), expand=True)
+        table.add_column("STATUS", no_wrap=True, header_style="bold")
+        table.add_column("CHECK", min_width=16, max_width=30, header_style="bold")
+        table.add_column("DETAIL", header_style="bold")
+        styles = {"PASS": "green", "FAIL": "bold red", "UNKNOWN": "yellow"}
+        for check in checks:
+            table.add_row(
+                Text(check.status, style=styles.get(check.status)),
+                Text(check.name),
+                Text(check.detail),
+            )
+        console.print(table)
+    else:
+        typer.echo(f"\n{title} ({summary})")
+        for check in checks:
+            typer.echo(f"{check.status:7} {check.name}: {check.detail}")
+
+
+def exit_if_incomplete(checks: list[Check]) -> None:
     if any(check.status != "PASS" for check in checks):
         raise typer.Exit(1)
+
+
+def doctor_next_steps(checks: list[Check], source_requested: bool, location: str | None) -> None:
+    steps = []
+    missing = [check.name for check in checks
+               if check.status == "FAIL" and check.name in INSTALL_URLS]
+    if missing:
+        links = "\n".join(f"    {name}: {INSTALL_URLS[name]}" for name in missing)
+        steps.append(f"Install missing tools: {', '.join(missing)}. Ensure they are on PATH, then rerun.\n{links}")
+    if any(check.name == "Bicep CLI" and check.status == "FAIL" for check in checks):
+        steps.append(f"Check Bicep CLI; installation help:\n    {BICEP_INSTALL_URL}")
+    if not source_requested:
+        steps.append("Verify source refs: ./azethel doctor --check-refs (keep your other options).")
+    elif any(check.status != "PASS" and check.name in {source.name for source in SOURCES}
+             for check in checks):
+        steps.append("Resolve the source errors above and rerun the same command.")
+    if not location:
+        steps.append("For a cost estimate, choose a region, for example:\n"
+                     "    ./azethel estimate --location westeurope")
+    if any(check.name == "application workloads" and check.status != "PASS" for check in checks):
+        steps.append("Deployment is blocked: workloads are not implemented. See HANDOFF.md; do not provision or apply the overlay.")
+    elif any(check.status != "PASS" for check in checks):
+        steps.append("Review the specific FAIL and UNKNOWN checks above before deployment.")
+    if steps:
+        typer.echo("\nNext steps")
+        for step in steps:
+            typer.echo(f"  - {step}")
 
 
 def source_checks(app_ref: str | None, flow_ref: str | None) -> list[Check]:
@@ -107,8 +191,13 @@ def display_cost(
 ) -> None:
     with working("Looking up current Azure retail prices..."):
         lines = estimate_cost(location, postgres_sku_name, postgres_sku_tier)
-    for line in lines:
-        typer.echo(line)
+    console = Console()
+    for index, line in enumerate(lines):
+        if console.is_terminal:
+            style = "bold" if index == 0 else "yellow" if line.startswith(("UNKNOWN", "TOTAL UNKNOWN")) else None
+            console.print(Text(line, style=style))
+        else:
+            typer.echo(line)
 
 
 def azd_environment_values() -> tuple[dict[str, str], str | None]:
@@ -146,7 +235,26 @@ def azd_environment_values() -> tuple[dict[str, str], str | None]:
     return values, None
 
 
-@app.command()
+def resolve_settings(environment: dict[str, str], overrides: dict[str, str | None]) -> tuple[dict[str, str], dict[str, str]]:
+    values, sources = {}, {}
+    for name, default in SETTING_DEFAULTS.items():
+        override = overrides.get(name)
+        if override is not None:
+            values[name], sources[name] = override, "option"
+        elif environment.get(name):
+            values[name], sources[name] = environment[name], "environment"
+        else:
+            values[name], sources[name] = default, "default"
+    return values, sources
+
+
+def display_settings(values: dict[str, str], sources: dict[str, str], names: tuple[str, ...]) -> None:
+    typer.echo("\nEffective settings (read-only; not saved to azd)")
+    for name in names:
+        typer.echo(f"  {name}={values[name]} ({sources[name]})")
+
+
+@app.command(epilog="Start with ./azethel refs. Use --app-ref and --flow-ref to select other sources.")
 def refs(
     app_ref: Annotated[str | None, typer.Option(help="App branch, tag or full commit SHA.")] = None,
     flow_ref: Annotated[str | None, typer.Option(help="Flow branch, tag or full commit SHA.")] = None,
@@ -154,10 +262,14 @@ def refs(
     """Fetch and verify App and Flow source refs without building or deploying."""
     with working("Fetching and verifying App and Flow source refs..."):
         checks = source_checks(app_ref, flow_ref)
-    report(checks)
+    display_checks(checks, "Source checks")
+    if any(check.status != "PASS" for check in checks):
+        typer.echo("\nNext step")
+        typer.echo("  - Resolve the source errors above and rerun this command.")
+    exit_if_incomplete(checks)
 
 
-@app.command()
+@app.command(epilog="Example: ./azethel estimate --location westeurope. The total remains unknown.")
 def estimate(
     location: Annotated[str | None, typer.Option(help="Application Azure region.")] = None,
     postgres_sku_name: Annotated[str | None, typer.Option(help="Explicit PostgreSQL SKU to price.")] = None,
@@ -168,14 +280,24 @@ def estimate(
         environment, error = azd_environment_values()
     if error:
         typer.echo(f"UNKNOWN azd environment: {error}")
+    values, sources = resolve_settings(environment, {
+        "AZURE_LOCATION": location,
+        "POSTGRES_SKU_NAME": postgres_sku_name,
+        "POSTGRES_SKU_TIER": postgres_sku_tier,
+    })
+    display_settings(values, sources, ("AZURE_LOCATION", "POSTGRES_SKU_NAME", "POSTGRES_SKU_TIER"))
     display_cost(
-        location or environment.get("AZURE_LOCATION"),
-        postgres_sku_name or environment.get("POSTGRES_SKU_NAME"),
-        postgres_sku_tier or environment.get("POSTGRES_SKU_TIER"),
+        values["AZURE_LOCATION"], values["POSTGRES_SKU_NAME"], values["POSTGRES_SKU_TIER"],
     )
 
 
-@app.command()
+@app.command(
+    epilog=(
+        "Start with ./azethel doctor. Add --check-refs to verify source refs over Git.\n\n"
+        "PASS means checked, FAIL needs attention, and UNKNOWN is not verified. "
+        "FAIL or UNKNOWN yields a nonzero exit code."
+    )
+)
 def doctor(
     check_refs: Annotated[bool, typer.Option("--check-refs", help="Verify sources over Git.")] = False,
     app_ref: Annotated[str | None, typer.Option(help="App branch, tag or full commit SHA.")] = None,
@@ -191,21 +313,36 @@ def doctor(
     ai_mode: Annotated[str | None, typer.Option("--ai-mode", help="AI mode: managed, existing, or disabled.")] = None,
 ) -> None:
     """Check local deployment readiness without changing Azure or project state."""
+    with working("Reading the selected azd environment..."):
+        environment, error = azd_environment_values()
     with working("Checking tools, configuration, and requested readiness gates..."):
         checks = collect_doctor_checks(
             check_refs=check_refs, app_ref=app_ref, flow_ref=flow_ref, check_azure=check_azure,
             location=location, ai_location=ai_location, managed_domain=managed_domain,
             kubernetes_version=kubernetes_version, postgres_version=postgres_version,
             postgres_sku_name=postgres_sku_name, postgres_sku_tier=postgres_sku_tier, ai_mode=ai_mode,
+            environment_values=(environment, error),
         )
-    with working("Reading cost-estimate settings..."):
-        environment, _ = azd_environment_values()
-    display_cost(
-        location or environment.get("AZURE_LOCATION"),
-        postgres_sku_name or environment.get("POSTGRES_SKU_NAME"),
-        postgres_sku_tier or environment.get("POSTGRES_SKU_TIER"),
-    )
-    report(checks)
+    values, sources = resolve_settings(environment, {
+        "AZURE_LOCATION": location,
+        "AZURE_AI_LOCATION": ai_location,
+        "AKS_KUBERNETES_VERSION": kubernetes_version,
+        "POSTGRES_VERSION": postgres_version,
+        "POSTGRES_SKU_NAME": postgres_sku_name,
+        "POSTGRES_SKU_TIER": postgres_sku_tier,
+        "AZURE_AI_MODE": ai_mode,
+    })
+    display_settings(values, sources, tuple(SETTING_DEFAULTS))
+    display_checks(checks, "Readiness checks")
+    typer.echo()
+    if sources["AZURE_LOCATION"] != "default":
+        display_cost(
+            values["AZURE_LOCATION"], values["POSTGRES_SKU_NAME"], values["POSTGRES_SKU_TIER"],
+        )
+    else:
+        typer.echo("Cost estimate: not run automatically; run ./azethel estimate.")
+    doctor_next_steps(checks, check_refs or app_ref is not None or flow_ref is not None, values["AZURE_LOCATION"])
+    exit_if_incomplete(checks)
 
 
 def collect_doctor_checks(
@@ -221,15 +358,25 @@ def collect_doctor_checks(
     postgres_sku_name: str | None = None,
     postgres_sku_tier: str | None = None,
     ai_mode: str | None = None,
+    environment_values: tuple[dict[str, str], str | None] | None = None,
 ) -> list[Check]:
-    environment, environment_error = azd_environment_values()
-    location = location or environment.get("AZURE_LOCATION")
-    ai_location = ai_location or environment.get("AZURE_AI_LOCATION")
-    kubernetes_version = kubernetes_version or environment.get("AKS_KUBERNETES_VERSION")
-    postgres_version = postgres_version or environment.get("POSTGRES_VERSION")
-    postgres_sku_name = postgres_sku_name or environment.get("POSTGRES_SKU_NAME")
-    postgres_sku_tier = postgres_sku_tier or environment.get("POSTGRES_SKU_TIER")
-    ai_mode = ai_mode or environment.get("AZURE_AI_MODE")
+    environment, environment_error = environment_values if environment_values is not None else azd_environment_values()
+    values, _ = resolve_settings(environment, {
+        "AZURE_LOCATION": location,
+        "AZURE_AI_LOCATION": ai_location,
+        "AKS_KUBERNETES_VERSION": kubernetes_version,
+        "POSTGRES_VERSION": postgres_version,
+        "POSTGRES_SKU_NAME": postgres_sku_name,
+        "POSTGRES_SKU_TIER": postgres_sku_tier,
+        "AZURE_AI_MODE": ai_mode,
+    })
+    location = values["AZURE_LOCATION"]
+    ai_location = values["AZURE_AI_LOCATION"]
+    kubernetes_version = values["AKS_KUBERNETES_VERSION"]
+    postgres_version = values["POSTGRES_VERSION"]
+    postgres_sku_name = values["POSTGRES_SKU_NAME"]
+    postgres_sku_tier = values["POSTGRES_SKU_TIER"]
+    ai_mode = values["AZURE_AI_MODE"]
     checks = []
     if environment_error:
         checks.append(Check("azd environment", "UNKNOWN",
@@ -277,13 +424,15 @@ def collect_doctor_checks(
             if match is None or tuple(map(int, match.groups())) < (2, 86, 0):
                 raise CheckError(f"Expected Azure CLI >= 2.86.0; got {version or 'no version'}.")
         except CheckError as error:
-            checks.append(Check("Azure CLI version", "FAIL", str(error)))
+            checks.append(Check("Azure CLI version", "FAIL",
+                                f"{error} Run az version --output json for details."))
         else:
             checks.append(Check("Azure CLI version", "PASS", version))
         try:
             bicep_version = run(["az", "bicep", "version"], timeout=30)
         except CheckError as error:
-            checks.append(Check("Bicep CLI", "FAIL", f"Install or update Bicep with az bicep install. {error}"))
+            checks.append(Check("Bicep CLI", "FAIL",
+                                f"{error} Check az bicep version; install Bicep if it is missing."))
         else:
             checks.append(Check("Bicep CLI", "PASS", bicep_version))
         try:

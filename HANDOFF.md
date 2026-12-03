@@ -17,16 +17,19 @@
 
 ## Resume here
 
-1. Make developer tooling reproducible with the proposed Dev Container below.
-   Validate from a clean rebuild without signing in to Azure. Kustomize
-   rendering is still outstanding; Bicep compiled in an earlier local check.
-2. Resolve the [open ETHEL inputs](.azure/ethel-alignment.md): model and
+1. Implement the proposed Dev Container below, with pinned tools and a
+   container-local `.venv`.
+2. Run the [first manual test](#first-manual-test) from a clean container
+   rebuild. Keep it local: no Azure sign-in, `azd provision`, or Kubernetes
+   apply.
+3. Resolve the [open ETHEL inputs](.azure/ethel-alignment.md): model and
    derivation configuration, separate migration/runtime database roles and
    secure bootstrap, hostname/TLS, and measured per-process resource sizing.
-3. Keep the two PostgreSQL provisioning phases and the [deployment
-   gates](.azure/deployment-plan.md) intact. Only proceed to live validation
-   when the target context and required access have been independently
-   confirmed. Don't add workload manifests based on guessed inputs.
+   Record confirmed answers in the alignment log; keep unknowns explicit.
+4. Preserve the two PostgreSQL provisioning phases and the [deployment
+   gates](.azure/deployment-plan.md). Only proceed to live validation when the
+   target context and required access have been independently confirmed.
+   Don't add workload manifests based on guessed inputs.
 
 ## Recommended Dev Container (not implemented)
 
@@ -53,7 +56,11 @@ flow, then confirm the selected subscription and tenant before running
 `doctor --check-azure`. Use only the access needed for the checks; don't
 automatically sign in, register providers, or provision on container startup.
 
-First acceptance gate, from the container checkout with the CLI installed:
+## First manual test
+
+Run this from the repository root in the freshly rebuilt container, after
+installing the CLI from `requirements.lock`. This is a local acceptance test;
+do not sign in to Azure, apply the overlay, or provision resources.
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -v
@@ -64,5 +71,28 @@ First acceptance gate, from the container checkout with the CLI installed:
 kubectl kustomize k8s/overlays/azure-demo >/dev/null
 ```
 
-These are local checks; successful rendering isn't permission to apply the
-overlay or evidence that the deployment will work.
+Pass criteria: every command exits zero, Azure CLI version output is valid
+JSON, Bicep compiles, and Kustomize renders the overlay. If any command fails,
+save the exact failure and resolve it before moving to live checks. Successful
+rendering is not permission to apply the overlay or evidence that deployment
+will work.
+
+### Pre-container baseline (2026-12-03)
+
+The same checks were attempted on the Windows host. CLI help and `az version`
+passed (`2.94.0`), and Bicep compiled (`0.49.2`). The unit suite had 30 of 34
+tests pass; all four source-resolution tests failed while `git ls-remote`
+accessed a temporary `file:///C:/...` test fixture (exit 128). `azd` and
+`kubectl` are not installed on the host, so their version and Kustomize checks
+could not run. Re-run the full gate in the clean Linux container; if the
+source tests still fail there, investigate before accepting the gate.
+
+### Windows follow-up (2026-12-03)
+
+After adding read-only CLI defaults, 44 tests passed and the same four
+source-resolution tests failed when Git accessed their temporary local
+`file://` fixtures (exit 128). Azure CLI `2.94.0` and Bicep compilation passed.
+Neither `kubectl` nor standalone `kustomize` is installed, so rendering could
+not run. The Windows shell could not launch the extensionless `./azethel`
+script directly. Dev Container setup and the clean Linux acceptance gate
+remain outstanding; do not deploy or apply the overlay.
