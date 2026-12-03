@@ -194,8 +194,10 @@ models are not implemented or verified. Check versions, quotas, model
 availability, and regional support before deployment.
 
 Results are summarized as **PASS** (checked), **FAIL** (needs attention), or
-**UNKNOWN** (not verified). `diagnose` exits nonzero if any check is FAIL or
-UNKNOWN. In this unfinished project, missing workloads and unverified
+**UNKNOWN** (not verified). Terminal `diagnose` output folds passing checks
+into one count and lists FAIL and UNKNOWN checks with their details in a compact
+table; JSON retains every check. `diagnose` exits nonzero if any check is FAIL
+or UNKNOWN. In this unfinished project, missing workloads and unverified
 deployment inputs are expected; do not provision or apply the overlay.
 Follow the displayed next steps and use `./azethel diagnose --help` for options.
 

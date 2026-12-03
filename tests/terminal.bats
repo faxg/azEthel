@@ -6,6 +6,27 @@ plain_terminal() {
   printf '%s' "$output" | jq -Rrs 'gsub("\u001b\\[[0-?]*[ -/]*[@-~]"; "") | gsub("\r"; "")'
 }
 
+@test "diagnose folds passing checks and tables only failures and unknowns" {
+  run "$CLI" diagnose --no-progress
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'PASS: '*' checks passed.'* ]]
+  [[ "$output" == *'STATUS   CHECK'*'DETAIL'* ]]
+  [[ "$output" == *'FAIL     application workloads'* ]]
+  [[ "$output" == *'UNKNOWN  source refs'* ]]
+  [[ "$output" != *'PASS     git'* ]]
+  printf '%s\n' "$output" | awk 'length > 80 { exit 1 }'
+
+  run env TERM=xterm-256color script -qec 'stty cols 80 rows 30; "$CLI" diagnose --no-progress --no-color' /dev/null
+  [ "$status" -eq 1 ]
+  plain=$(plain_terminal)
+  [[ "$plain" == *'PASS: '*' checks passed.'* ]]
+  [[ "$plain" == *'│ Status'*'│ Check'*'│ Detail'* ]]
+  [[ "$plain" == *'│ FAIL'*'application workloads'* ]]
+  [[ "$plain" == *'│ UNKNOWN'*'source refs'* ]]
+  [[ "$plain" != *'### PASS'* ]]
+  printf '%s' "$plain" | jq -Rse 'split("\n") | all(.[]; length <= 80)'
+}
+
 @test "real Gum renders menu selection once and skips empty report sections" {
   export REAL_GUM
   REAL_GUM=$(command -v gum)

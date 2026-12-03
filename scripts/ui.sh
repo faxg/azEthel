@@ -54,14 +54,16 @@ ui_menu() {
 render() {
   local section content
   for section in settings checks cost steps; do
-    if [[ "$section" == checks && "$rich" == true && "$columns" -ge 28 ]] && jq -e '.checks | length > 0' "$work/report.json" >/dev/null; then
-      jq -r '["PASS","FAIL","UNKNOWN"], ([.checks[] | .status] as $s |
-        ["PASS","FAIL","UNKNOWN"] | map(. as $state | [$s[] | select(. == $state)] | length)) | @csv' \
-        "$work/report.json" | gum table --print --border rounded --header.foreground 81
-    fi
-    content=$(jq -r --arg section "$section" --argjson rich "$rich" -f "$root/scripts/report.jq" "$work/report.json")
+    content=$(jq -r --arg section "$section" --argjson rich "$rich" --argjson columns "$columns" \
+      -f "$root/scripts/report.jq" "$work/report.json")
     [[ -n "$content" ]] || continue
     if [[ "$rich" == true ]]; then printf '%s\n' "$content" | markdown
     else printf '%s\n' "$content"; fi
+    if [[ "$section" == checks && "$command_name" == diagnose && "$rich" == true && "$columns" -ge 65 ]] &&
+      jq -e 'any(.checks[]; .status != "PASS")' "$work/report.json" >/dev/null; then
+      jq -r --arg section diagnose-table --argjson rich true --argjson columns "$columns" \
+        -f "$root/scripts/report.jq" "$work/report.json" |
+        gum table --print --border rounded --header.foreground 81
+    fi
   done
 }
