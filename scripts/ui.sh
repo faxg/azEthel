@@ -14,6 +14,20 @@ markdown() {
   gum format | gum style --no-strip-ansi --width "$columns"
 }
 
+status_colors() {
+  local line
+  while IFS= read -r line; do
+    case "$line" in
+      *'│ FAIL '*|FAIL\ *|*'PASS: '*|*'│ UNKNOWN '*|UNKNOWN\ *)
+        line=${line/FAIL /"$fail_label "}
+        line=${line/UNKNOWN /"$unknown_label "}
+        line=${line/PASS:/"$pass_label:"}
+        ;;
+    esac
+    printf '%s\n' "$line"
+  done
+}
+
 logo() {
   [[ "$logo_shown" == false ]] || return 0
   local art
@@ -53,17 +67,29 @@ ui_menu() {
 
 render() {
   local section content
-  for section in settings checks cost steps; do
+  local fail_label=FAIL unknown_label=UNKNOWN pass_label=PASS
+  if [[ "$rich" == true && -z "${NO_COLOR:-}" ]]; then
+    fail_label=$(CLICOLOR_FORCE=1 gum style --bold --foreground 196 FAIL)
+    unknown_label=$(CLICOLOR_FORCE=1 gum style --bold --foreground 214 UNKNOWN)
+    pass_label=$(CLICOLOR_FORCE=1 gum style --bold --foreground 82 PASS)
+  fi
+  for section in settings checks cost steps links; do
     content=$(jq -r --arg section "$section" --argjson rich "$rich" --argjson columns "$columns" \
       -f "$root/scripts/report.jq" "$work/report.json")
     [[ -n "$content" ]] || continue
-    if [[ "$rich" == true ]]; then printf '%s\n' "$content" | markdown
+    if [[ "$section" == links && "$rich" == true ]]; then
+      printf '## Help links\n' | markdown
+      local label url
+      while IFS=$'\t' read -r label url; do
+        printf '  \033]8;;%s\033\\%s\033]8;;\033\\\n' "$url" "$label"
+      done <<<"$content"
+    elif [[ "$rich" == true ]]; then printf '%s\n' "$content" | markdown | status_colors
     else printf '%s\n' "$content"; fi
     if [[ "$section" == checks && "$command_name" == diagnose && "$rich" == true && "$columns" -ge 65 ]] &&
       jq -e 'any(.checks[]; .status != "PASS")' "$work/report.json" >/dev/null; then
       jq -r --arg section diagnose-table --argjson rich true --argjson columns "$columns" \
         -f "$root/scripts/report.jq" "$work/report.json" |
-        gum table --print --border rounded --header.foreground 81
+        gum table --print --border rounded --header.foreground 81 | status_colors
     fi
   done
 }

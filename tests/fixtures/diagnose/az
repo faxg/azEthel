@@ -6,6 +6,24 @@ case "$*" in
   'bicep version') printf 'Bicep CLI fixture\n'; exit ;;
   'bicep build '*) printf '{}\n'; exit ;;
   'account show --output json --only-show-errors') key=account ;;
+  'account get-access-token '*)
+    payload=$(printf '{"oid":"%s","tid":"22222222-2222-2222-2222-222222222222"}' \
+      "${AZ_PRINCIPAL:-33333333-3333-3333-3333-333333333333}" | base64 -w0 | tr '+/' '-_' | tr -d '=')
+    printf '{"accessToken":"x.%s.x"}\n' "$payload"
+    exit ;;
+  'deployment group what-if '*)
+    if [[ ${AZURE_FAIL-} == preview ]]; then printf '%s\n' "${PREVIEW_ERROR:-SENSITIVE preview error}" >&2; exit 7; fi
+    if [[ -n ${PREVIEW_PARAMS_CAPTURE:-} ]]; then
+      while (( $# )); do
+        if [[ $1 == --parameters ]]; then
+          cp "${2#@}" "$PREVIEW_PARAMS_CAPTURE"
+          break
+        fi
+        shift
+      done
+    fi
+    jq --arg key preview '.[$key]' "$AZURE_RESPONSES"
+    exit ;;
   'provider list --subscription '*) key=providers ;;
   'aks get-versions --location '*) key=aks ;;
   'vm list-skus --location '*) key=skus ;;

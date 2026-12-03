@@ -125,6 +125,7 @@ output runtimeIdentityId string = runtimeIdentity.id
 output runtimeIdentityClientId string = runtimeIdentity.properties.clientId
 output runtimeIdentityPrincipalId string = runtimeIdentity.properties.principalId
 output bootstrapIdentityId string = bootstrapIdentity.id
+output bootstrapIdentityName string = bootstrapIdentity.name
 output bootstrapIdentityClientId string = bootstrapIdentity.properties.clientId
 output bootstrapIdentityPrincipalId string = bootstrapIdentity.properties.principalId
 output kubeletIdentityId string = kubeletIdentity.id

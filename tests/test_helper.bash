@@ -12,7 +12,7 @@ setup_cli() {
   TOOL_LOG="$BATS_TEST_TMPDIR/tools.log"
   export CLI TEST_ROOT TOOLS TOOL_LOG
   export PATH="$TOOLS:$PATH" TERM=dumb
-  unset AZURE_SUBSCRIPTION_ID AZURE_TENANT_ID AZURE_LOCATION AZURE_AI_LOCATION
+  unset AZURE_ENV_NAME AZURE_RESOURCE_GROUP AZURE_SUBSCRIPTION_ID AZURE_TENANT_ID AZURE_LOCATION AZURE_AI_LOCATION
   unset POSTGRES_ADMIN_PASSWORD PROVISION_POSTGRES AZD_VALUES AZURE_AI_MODE
   unset AKS_KUBERNETES_VERSION POSTGRES_VERSION POSTGRES_SKU_NAME POSTGRES_SKU_TIER
   cat >"$TOOLS/azd" <<'STUB'
@@ -23,6 +23,13 @@ if [[ -n "${TOOL_DELAY:-}" ]]; then sleep "$TOOL_DELAY"; fi
 case "$*" in
   'env get-values') printf '%s\n' "${AZD_VALUES:-}" ;;
   version) printf 'azd version fixture\n' ;;
+  'auth login --check-status --no-prompt --output json')
+    if [[ ${AZD_AUTH_FAIL:-false} == true ]]; then printf '{"status":"unauthenticated"}\n'
+    else printf '{"status":"success"}\n'; fi ;;
+  'auth token '*)
+    payload=$(printf '{"oid":"%s","tid":"22222222-2222-2222-2222-222222222222"}' \
+      "${AZD_PRINCIPAL:-33333333-3333-3333-3333-333333333333}" | base64 -w0 | tr '+/' '-_' | tr -d '=')
+    printf '{"token":"x.%s.x"}\n' "$payload" ;;
   *) exit 9 ;;
 esac
 STUB

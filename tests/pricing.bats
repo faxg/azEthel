@@ -34,7 +34,7 @@ assert_all_unknown() {
   [ "$(wc -l <"$PRICING_LOG")" -eq 7 ]
 }
 
-@test "estimate follows trusted pagination and validated redirects" {
+@test "[heavy] estimate follows trusted pagination and validated redirects" {
   local scenario
   for scenario in paginated redirect; do
     export PRICING_SCENARIO=$scenario
@@ -76,7 +76,7 @@ STUB
   [ "$(cat "$PRICING_LIMIT_LOG")" = $'20 5\n1 1' ]
 }
 
-@test "estimate does not reset its operation deadline for pagination or redirects" {
+@test "[heavy] estimate does not reset its operation deadline for pagination or redirects" {
   use_pricing_clock
   export PRICING_CLOCK_STEP=60
   local scenario
@@ -91,7 +91,7 @@ STUB
   done
 }
 
-@test "estimate keeps a valid UNKNOWN report if its deadline expires during final serialization" {
+@test "[heavy] estimate keeps a valid UNKNOWN report if its deadline expires during final serialization" {
   use_pricing_clock
   export PRICING_CLOCK_STEP=0
   export PRICING_REAL_JQ
@@ -112,7 +112,7 @@ STUB
   [[ $output == *'completed responses are not included'* ]]
 }
 
-@test "estimate rejects off-host, non-HTTPS, userinfo, ports and relative HTTP links before following" {
+@test "[heavy] estimate rejects off-host, non-HTTPS, userinfo, ports and relative HTTP links before following" {
   local scenario link
   for scenario in bad-pagination bad-redirect; do
     export PRICING_SCENARIO=$scenario
@@ -129,7 +129,7 @@ STUB
   done
 }
 
-@test "estimate bounds pagination to 20 pages and redirect chains to five hops" {
+@test "[heavy] estimate bounds pagination to 20 pages and redirect chains to five hops" {
   export PRICING_SCENARIO=too-many-pages
   run "$CLI" estimate --output json
   assert_all_unknown
@@ -144,7 +144,7 @@ STUB
   [[ $output == *'redirect limit'* ]]
 }
 
-@test "estimate detects repeated links and enforces the body size limit" {
+@test "[heavy] estimate detects repeated links and enforces the body size limit" {
   export PRICING_SCENARIO=redirect-loop
   run "$CLI" estimate --output json
   assert_all_unknown
@@ -157,7 +157,7 @@ STUB
   [[ $output == *'size limit'* ]]
 }
 
-@test "estimate treats HTTP and tool failures as sanitized UNKNOWN prices rather than zero" {
+@test "[heavy] estimate treats HTTP and tool failures as sanitized UNKNOWN prices rather than zero" {
   local scenario
   for scenario in http-error failure; do
     export PRICING_SCENARIO=$scenario
@@ -167,7 +167,7 @@ STUB
   [[ $output != *RUN_ERROR* ]]
 }
 
-@test "estimate rejects malformed response shapes and unsafe numeric representations" {
+@test "[heavy] estimate rejects malformed response shapes and unsafe numeric representations" {
   export PRICING_SCENARIO=invalid-body
   local body
   for body in 'not JSON' '{"Items":null}' '{"Items":[null]}' '{"Items":[42]}' \
@@ -179,7 +179,7 @@ STUB
   done
 }
 
-@test "estimate displays nearest-cent approximate results and retains genuine free meters" {
+@test "[heavy] estimate displays nearest-cent approximate results and retains genuine free meters" {
   export PRICING_SCENARIO=only-vm
   local example rate expected
   for example in '0.0125 9.13' '0.123456789012345678901 90.12' '0 0.00'; do
@@ -194,7 +194,7 @@ STUB
   done
 }
 
-@test "estimate never prices null, negative, nonfinite, missing or malformed rates as zero" {
+@test "[heavy] estimate never prices null, negative, nonfinite, missing or malformed rates as zero" {
   export PRICING_SCENARIO=only-vm
   local value
   for value in null -1 '"NaN"' '"Infinity"' '"-Infinity"' '"1e-999"' '"no-price"' true '{}'; do
@@ -204,7 +204,7 @@ STUB
   done
 }
 
-@test "estimate validates currency, units, primary flags, region and zero-tier hourly rates" {
+@test "[heavy] estimate validates currency, units, primary flags, region and zero-tier hourly rates" {
   export PRICING_SCENARIO=vm-field
   local example
   for example in 'currencyCode "EUR"' 'unitOfMeasure "1 Day"' 'isPrimaryMeterRegion false' \
@@ -220,7 +220,7 @@ STUB
   done
 }
 
-@test "estimate rejects ambiguous meters and duplicate tiers, but calculates progressive tiers" {
+@test "[heavy] estimate rejects ambiguous meters and duplicate tiers, but calculates progressive tiers" {
   export PRICING_SCENARIO=duplicate
   run "$CLI" estimate --output json
   [ "$status" -eq 0 ]
@@ -241,7 +241,7 @@ STUB
       .status == "UNKNOWN" and (has("monthly_usd") | not))' <<<"$output"
 }
 
-@test "estimate skips all lookups without a valid region and leaves unsupported PostgreSQL UNKNOWN" {
+@test "[heavy] estimate skips all lookups without a valid region and leaves unsupported PostgreSQL UNKNOWN" {
   export AZD_VALUES='AZURE_LOCATION="west europe"'
   run "$CLI" estimate --output json
   assert_all_unknown
@@ -256,7 +256,7 @@ STUB
   [ "$(wc -l <"$PRICING_LOG")" -eq 6 ]
 }
 
-@test "estimate maps PostgreSQL D to GeneralPurpose and E to MemoryOptimized without tier substitution" {
+@test "[heavy] estimate maps PostgreSQL D to GeneralPurpose and E to MemoryOptimized without tier substitution" {
   export AZD_VALUES=$'AZURE_LOCATION="westeurope"\nPOSTGRES_SKU_NAME="Standard_E4ds_v4"\nPOSTGRES_SKU_TIER="MemoryOptimized"'
   export PRICING_SCENARIO=pg-product
   export PRICING_POSTGRES_PRODUCT='Azure Database for PostgreSQL Flexible Server Memory Optimized Edsv4 Series Compute'
@@ -276,7 +276,7 @@ STUB
   [ "$(wc -l <"$PRICING_LOG")" -eq 6 ]
 }
 
-@test "estimate uses the observed PostgreSQL Flexible compute product while rejecting genuine primary ambiguity" {
+@test "[heavy] estimate uses the observed PostgreSQL Flexible compute product while rejecting genuine primary ambiguity" {
   export PRICING_SCENARIO=pg-live
   run "$CLI" estimate --output json
   [ "$status" -eq 0 ]

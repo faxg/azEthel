@@ -6,6 +6,7 @@ def literal:
   clean | if $rich then gsub("(?<c>[\\\\`*_\\[\\]<>|])"; "\\\(.c)") else . end;
 def heading: if $rich then "## " + . else . end;
 def wrap($width):
+  ([$width, 1] | max) as $width |
   if length <= $width then .
   else
     .[0:$width] as $prefix
@@ -51,7 +52,10 @@ walk(if type == "string" then clean else . end)
         else "\(.status + "       " | .[0:7]) \(.name): \(.detail)" end)
       end),
       (if .command == "diagnose" or .command == "refs" then
-        if .ready then "\nAll requested checks passed."
+        if .ready then
+          if .command == "diagnose" then "\nPreflight passed. This does not guarantee deployment or live capacity."
+          else "\nAll requested checks passed." end
+        elif .command == "diagnose" then "\nPreflight blocked. FAIL and UNKNOWN checks need attention."
         else "\nNot ready to deploy. FAIL and UNKNOWN checks need attention." end
       else empty end), ""
     else empty end
@@ -75,6 +79,14 @@ walk(if type == "string" then clean else . end)
   elif $section == "steps" then
     if (.next_steps | length) > 0 then
       ("Next steps" | heading),
-      (.next_steps | to_entries[] | "\(.key + 1). \(.value | literal)"), ""
+      (.next_steps | to_entries[] | "\(.key + 1). \(.value | literal | wrap($columns - 4))"), ""
+    else empty end
+  elif $section == "links" then
+    if .command == "diagnose" then
+      [.checks[] | select(.remediation != null) | {name, url:.remediation.url}]
+      | unique_by(.url)
+      | if length == 0 then empty
+        elif $rich then .[] | [(.name | .[0:($columns - 2)]), .url] | @tsv
+        else ("Help links" | heading), (.[] | "\(.name):\n  \(.url)") end
     else empty end
   else error("unknown report section") end

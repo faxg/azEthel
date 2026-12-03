@@ -15,7 +15,7 @@ setup() { setup_cli; }
     [ "$status" -eq 0 ]
     [[ "$output" == *diagnose* && "$output" == *ui* ]]
   done
-  for args in 'diagnoes' 'diagnose --output=yaml' 'refs --location=x' 'diagnose --location' 'diagnose --check-refs=maybe' 'menu' 'ui'; do
+  for args in 'diagnoes' 'diagnose --output=yaml' 'refs --location=x' 'diagnose --location' 'diagnose --check-refs=maybe' 'diagnose --yes' 'estimate --skip-postgres' 'provision --output=json' 'provision --check-azure' 'menu' 'ui'; do
     read -r -a words <<<"$args"
     run "$CLI" "${words[@]}"
     [ "$status" -eq 2 ]

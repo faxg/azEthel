@@ -20,13 +20,13 @@ def configuration_checks:
   _selection("PostgreSQL SKU tier"; $v.pg_tier; (["Burstable", "GeneralPurpose", "MemoryOptimized"] | index($v.pg_tier)) != null),
   _selection("AI mode"; $v.ai_mode; (["managed", "existing", "disabled"] | index($v.ai_mode)) != null),
   (if ($v.phase | _trim | ascii_downcase) == "false" then
-    _check("PostgreSQL administrator secret"; "PASS"; "PostgreSQL is deferred until the Key Vault secret bootstrap phase.")
-  elif ($v.phase | _trim | ascii_downcase) != "true" then
-    _check("PostgreSQL provisioning phase"; "UNKNOWN"; "Set PROVISION_POSTGRES=false for the initial phase, then true after storing the administrator secret with azd env set-secret.")
-  elif ($v.secret | _trim | test("^akvs://[^/\\s]+/[^/\\s]+/[^/\\s]+$")) then
+    _check("PostgreSQL administrator secret"; "PASS"; "PostgreSQL is skipped; use ./azethel provision to enable it.")
+  elif (["", "true"] | index($v.phase | _trim | ascii_downcase)) == null then
+    _check("PostgreSQL provisioning"; "FAIL"; "PROVISION_POSTGRES must be true or false; use ./azethel provision or --skip-postgres.")
+  elif ($v.secret | _trim | test("^akvs://[0-9a-fA-F-]{36}/[a-zA-Z0-9-]{3,24}/[a-zA-Z0-9-]+$")) then
     _check("PostgreSQL administrator secret"; "PASS"; "An azd Key Vault secret reference is present; its value and deployment permission are not inspected.")
   elif ($v.secret | _trim) == "" then
-    _check("PostgreSQL administrator secret"; "FAIL"; "Create an azd Key Vault secret reference before enabling PostgreSQL provisioning.")
+    _check("PostgreSQL administrator secret"; "PASS"; "./azethel provision generates and stores the credential in Key Vault before creating PostgreSQL; no manual phase selection is needed.")
   else
     _check("PostgreSQL administrator secret"; "FAIL"; "POSTGRES_ADMIN_PASSWORD must be an azd Key Vault reference, not a local plaintext value.")
   end),

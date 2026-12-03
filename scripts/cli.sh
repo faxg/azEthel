@@ -7,9 +7,10 @@ usage() {
     ./azethel [command] [options]
 
 ## Commands
-    diagnose     Check tools, configuration and deployment readiness (read-only)
+    diagnose     Check prerequisites for infrastructure provisioning (read-only)
     refs         Fetch and verify App and Flow source refs
     estimate     Look up an approximate, partial monthly Azure retail estimate
+    provision    Provision infrastructure; manage PostgreSQL dependencies internally
     menu, ui     Open the guided operator menu (terminal only)
     az / azd     Run the installed Azure tool unchanged (raw passthrough)
     version      Show CLI version information
@@ -25,22 +26,36 @@ Diagnose never looks up prices; use estimate explicitly.
 Raw az/azd commands can change or delete resources; no deployment gates apply.
 HELP
   case "$command_name" in
-    diagnose|estimate)
+    diagnose|estimate|provision)
+      if [[ "$command_name" == provision ]]; then
+        printf '\n## Settings (options > environment > defaults; saved to azd)\n'
+      else printf '\n## Settings (options > environment > defaults; never saved to azd)\n'; fi
       cat <<'HELP'
-
-## Settings (options > environment > defaults; never saved to azd)
     --location REGION               Application region (default: westeurope)
     --postgres-sku-name SKU          Default: Standard_D2s_v3
     --postgres-sku-tier TIER         Default: GeneralPurpose
 HELP
-      if [[ "$command_name" == diagnose ]]; then
+      if [[ "$command_name" == provision ]]; then
+        cat <<'HELP'
+    --kubernetes-version VERSION    Default: 1.36
+    --postgres-version VERSION      Default: 16
+    --skip-postgres                 Omit PostgreSQL (does not delete an existing server)
+    --yes                           Confirm creation of billable Azure infrastructure
+
+Select an azd environment, subscription/tenant and existing resource group first.
+Provision persists effective
+settings to azd, creates dependencies in order, and generates/reuses a Key Vault
+administrator secret. It does not build or deploy the applications.
+HELP
+      elif [[ "$command_name" == diagnose ]]; then
         cat <<'HELP'
     --ai-location REGION            AI region (default: westeurope)
     --kubernetes-version VERSION    Default: 1.36
     --postgres-version VERSION      Default: 16
     --ai-mode MODE                  managed (default), existing or disabled
-    --check-refs                    Verify both sources over Git
-    --check-azure                   Inspect Azure context, providers, SKU and quota
+    --skip-postgres                 Check prerequisites without PostgreSQL
+    --check-refs                    Verify complete source contracts (default)
+    --check-azure                   Check Azure prerequisites (default)
     --managed-domain                Inspect preview registration with --check-azure
 HELP
       fi ;;
@@ -55,6 +70,7 @@ HELP
 cli_parse() {
   command_name='' output=text help=false no_progress=false
   check_refs=false check_azure=false managed_domain=false
+  skip_postgres=false yes=false
   app_ref_set=false flow_ref_set=false app_ref='' flow_ref=''
   declare -gA overrides=()
   local -a positionals=() domain_flags=()
@@ -65,16 +81,18 @@ cli_parse() {
       -h|--help) help=true; shift ;;
       --version|-v) command_name=version; shift ;;
       -o?*) output=${1#-o}; output=${output#=}; shift ;;
-      --no-color|--no-progress|--check-refs|--check-azure|--managed-domain)
+      --no-color|--no-progress|--check-refs|--check-azure|--managed-domain|--skip-postgres|--yes)
         value=true
         [[ "$1" != *=* ]] || value=${1#*=}
         [[ "$value" == true || "$value" == false ]] || die 2 "$flag expects true or false."
         case "$flag" in
           --no-color) [[ "$value" == false ]] || export NO_COLOR=1 ;;
           --no-progress) no_progress=$value ;;
-          --check-refs) check_refs=$value; domain_flags+=("$flag") ;;
-          --check-azure) check_azure=$value; domain_flags+=("$flag") ;;
+          --check-refs) [[ $value == true ]] || die 2 "--check-refs cannot be disabled."; check_refs=$value; domain_flags+=("$flag") ;;
+          --check-azure) [[ $value == true ]] || die 2 "--check-azure cannot be disabled."; check_azure=$value; domain_flags+=("$flag") ;;
           --managed-domain) managed_domain=$value; domain_flags+=("$flag") ;;
+          --skip-postgres) skip_postgres=$value; domain_flags+=("$flag") ;;
+          --yes) yes=$value; domain_flags+=("$flag") ;;
         esac
         shift ;;
       -o|--output|--location|--ai-location|--kubernetes-version|--postgres-version|--postgres-sku-name|--postgres-sku-tier|--ai-mode|--app-ref|--flow-ref)
@@ -101,14 +119,14 @@ cli_parse() {
   done
   [[ "$output" == text || "$output" == json ]] || die 2 "--output must be text or json."
   case "$command_name" in
-    ''|diagnose|refs|estimate|menu|ui|version|completion|help) ;;
+    ''|diagnose|refs|estimate|provision|menu|ui|version|completion|help) ;;
     *) die 2 "Unknown command. Run ./azethel --help." ;;
   esac
   if [[ "$command_name" == help ]]; then
     (( ${#positionals[@]} <= 1 )) || die 2 "Use: ./azethel help [command]"
     command_name=${positionals[0]:-}
     case "$command_name" in
-      ''|diagnose|refs|estimate|menu|ui|version|completion|az|azd) ;;
+      ''|diagnose|refs|estimate|provision|menu|ui|version|completion|az|azd) ;;
       *) die 2 "Unknown help command." ;;
     esac
     positionals=()
@@ -119,10 +137,14 @@ cli_parse() {
   if [[ "$command_name" != completion && ${#positionals[@]} -gt 0 ]]; then die 2 "Unexpected argument. Run ./azethel --help."; fi
   for flag in "${domain_flags[@]}"; do
     case "$command_name:$flag" in
+      provision:--location|provision:--kubernetes-version|provision:--postgres-version|provision:--postgres-sku-name|provision:--postgres-sku-tier|provision:--skip-postgres|provision:--yes) ;;
+      diagnose:--skip-postgres) ;;
+      *:--skip-postgres|*:--yes) die 2 "$flag is not supported by this command." ;;
       diagnose:*|refs:--app-ref|refs:--flow-ref|estimate:--location|estimate:--postgres-sku-name|estimate:--postgres-sku-tier) ;;
       *) die 2 "$flag is not supported by this command." ;;
     esac
   done
+  [[ "$command_name" != provision || "$output" == text ]] || die 2 "provision supports text output only."
   completion_shell=${positionals[0]:-}
   if [[ "$command_name" == completion && ${#positionals[@]} != 1 && "$help" != true ]]; then
     die 2 "Use: ./azethel completion bash|zsh|fish|powershell"

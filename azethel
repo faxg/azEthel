@@ -52,6 +52,12 @@ if [[ "$rich" == true ]]; then logo; fi
 runtime_init
 # shellcheck source=scripts/settings.sh
 source "$root/scripts/settings.sh"
+if [[ "$command_name" == provision ]]; then
+  # shellcheck source=scripts/commands/provision.sh
+  source "$root/scripts/commands/provision.sh"
+  command_provision
+  exit 0
+fi
 # shellcheck source=scripts/report.sh
 source "$root/scripts/report.sh"
 report_init

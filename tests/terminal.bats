@@ -3,31 +3,49 @@ load test_helper
 setup() { setup_cli; }
 
 plain_terminal() {
-  printf '%s' "$output" | jq -Rrs 'gsub("\u001b\\[[0-?]*[ -/]*[@-~]"; "") | gsub("\r"; "")'
+  printf '%s' "$output" | jq -Rrs '
+    gsub("\u001b\\[[0-?]*[ -/]*[@-~]"; "") |
+    gsub("\u001b\\][^\u0007\u001b]*(\u0007|\u001b\\\\)"; "") | gsub("\r"; "")'
 }
 
 @test "diagnose folds passing checks and tables only failures and unknowns" {
+  export AZD_VALUES='AZURE_LOCATION="eastus"'
   run "$CLI" diagnose --no-progress
   [ "$status" -eq 1 ]
   [[ "$output" == *'PASS: '*' checks passed.'* ]]
   [[ "$output" == *'STATUS   CHECK'*'DETAIL'* ]]
-  [[ "$output" == *'FAIL     application workloads'* ]]
-  [[ "$output" == *'UNKNOWN  source refs'* ]]
+  [[ "$output" == *'FAIL     application region'* ]]
+  [[ "$output" == *'UNKNOWN  online checks'* ]]
   [[ "$output" != *'PASS     git'* ]]
-  printf '%s\n' "$output" | awk 'length > 80 { exit 1 }'
+  printf '%s\n' "$output" | sed '/^Help links/,$d' | awk 'length > 80 { exit 1 }'
 
   run env TERM=xterm-256color script -qec 'stty cols 80 rows 30; "$CLI" diagnose --no-progress --no-color' /dev/null
   [ "$status" -eq 1 ]
   plain=$(plain_terminal)
   [[ "$plain" == *'PASS: '*' checks passed.'* ]]
   [[ "$plain" == *'│ Status'*'│ Check'*'│ Detail'* ]]
-  [[ "$plain" == *'│ FAIL'*'application workloads'* ]]
-  [[ "$plain" == *'│ UNKNOWN'*'source refs'* ]]
+  [[ "$plain" == *'│ FAIL'*'application region'* ]]
+  [[ "$plain" == *'│ UNKNOWN'*'online checks'* ]]
   [[ "$plain" != *'### PASS'* ]]
   printf '%s' "$plain" | jq -Rse 'split("\n") | all(.[]; length <= 80)'
 }
 
-@test "real Gum renders menu selection once and skips empty report sections" {
+@test "[heavy] diagnose colors statuses and ends with clickable documentation links" {
+  export AZD_VALUES='AZURE_LOCATION="eastus"'
+  run env -u NO_COLOR TERM=xterm-256color script -qec 'stty cols 100 rows 30; "$CLI" diagnose --no-progress' /dev/null
+  [ "$status" -eq 1 ]
+  printf '%s' "$output" | jq -Rse '
+    test("\u001b\\[[0-9;]*mFAIL") and test("\u001b\\[[0-9;]*mUNKNOWN") and
+    test("\u001b\\[[0-9;]*mPASS") and
+    contains("\u001b]8;;https://learn.microsoft.com/")'
+  plain=$(plain_terminal)
+  [[ "$plain" == *'Next steps'*'application region'*'Help links'* ]]
+  run env NO_COLOR=1 TERM=xterm-256color script -qec 'stty cols 80 rows 30; "$CLI" diagnose --no-progress' /dev/null
+  [ "$status" -eq 1 ]
+  ! printf '%s' "$output" | grep -qE $'\033\\[[0-9;]*(38|48|91|92|93)[;m:]'
+}
+
+@test "[heavy] real Gum renders menu selection once and skips empty report sections" {
   export REAL_GUM
   REAL_GUM=$(command -v gum)
   cat >"$TOOLS/gum" <<'STUB'
@@ -43,7 +61,7 @@ STUB
   [[ "$plain" != *'no input provided'* ]]
 }
 
-@test "real Gum honors narrow width, no-color, and default help" {
+@test "[heavy] real Gum honors narrow width, no-color, and default help" {
   run env TERM=xterm-256color script -qec 'stty cols 32 rows 30; "$CLI" diagnose --no-color --no-progress' /dev/null
   [ "$status" -eq 1 ]
   plain=$(plain_terminal)
@@ -55,7 +73,7 @@ STUB
   [[ "$plain" == *Usage* && "$plain" != *'Readiness checks'* ]]
 }
 
-@test "real Gum animates actual work and cancellation cleans invocation files" {
+@test "[heavy] real Gum animates actual work and cancellation cleans invocation files" {
   export TOOL_DELAY=0.15
   run env TERM=xterm-256color script -qec 'stty cols 80 rows 30; "$CLI" diagnose' /dev/null
   [ "$status" -eq 1 ]

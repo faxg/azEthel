@@ -78,7 +78,7 @@ Once the workspace is ready, use the repository launcher:
 Azure CLI and azd authenticate separately. Use your organization's approved
 sign-in flow; if device-code login is blocked, use the tools' browser login
 instead. Review the active subscription and tenant before configuring the
-azd environment in [staged infrastructure provisioning](#staged-infrastructure-provisioning).
+azd environment in [infrastructure provisioning](#infrastructure-provisioning).
 
 The root `azethel` script owns command flow and uses Gum for terminal UX:
 branding, menus, Markdown rendering, tables, and animated progress.
@@ -115,14 +115,15 @@ container; sign-in state is not guaranteed to survive rebuilding. Codespaces
 and later Azure deployments may incur charges.
 
 **Tooling-ready is not deployment-ready:** the application workloads and
-other deployment gates described above remain unfinished. `./azethel diagnose`
-still reports those blockers; do not provision or apply the overlay yet.
+other deployment gates described above remain unfinished. A green
+`./azethel diagnose` is infrastructure preflight, not proof of a working app;
+do not apply the placeholder overlay as an application deployment.
 The following optional local acceptance checks validate a rebuilt container
 after automatic setup; they are not required setup steps. No Azure sign-in
 is required:
 
 ```bash
-bash tests/run.sh
+bash tests/run.sh --all
 gum --version
 jq --version
 ./azethel --help
@@ -152,6 +153,19 @@ and the util-linux `script` PTY helper. From the checkout root:
 bash tests/run.sh
 ```
 
+The default test run checks Bash syntax, runs ShellCheck, and exercises fast
+CLI tests. Codespaces post-create setup uses this same fast path. To narrow
+your feedback loop or opt into slower cases:
+
+```bash
+bash tests/run.sh tests/diagnose.bats             # fast diagnose checks
+bash tests/run.sh --all tests/diagnose.bats        # all diagnose checks
+bash tests/run.sh --heavy tests/pricing.bats       # heavy pricing checks only
+bash tests/run.sh --all                           # full suite before merging
+```
+
+See [AGENTS.md](AGENTS.md) for the coding-agent workflow.
+
 Help and completion do not need the reporting tools; raw Azure passthrough
 needs only the selected native tool. Nothing compiles or downloads on launch.
 Keep the checkout available for the sourced modules and project/policy checks.
@@ -165,16 +179,16 @@ From the checkout root:
 ```bash
 ./azethel --help
 ./azethel diagnose
-./azethel diagnose --check-refs
 ./azethel menu
 ```
 
-Start with `diagnose` to see tool and readiness checks; add `--check-refs` to
-verify the pinned App and Flow source refs over Git. Neither command signs in
-or changes Azure resources. `diagnose` never looks up prices; run
-`./azethel estimate` explicitly for approximate public retail prices.
-No Azure subscription is needed for
-these first checks.
+`diagnose` checks local tools and settings first, then verifies configured
+source refs, Azure authentication, the selected subscription and existing
+resource group, minimum node quota, regional SKUs and an ARM what-if preview.
+It does not sign in, modify the azd environment, provision resources, or look
+up prices. It requires network access and a selected, authenticated Azure
+target for a complete result; local failures skip the online checks.
+Run `./azethel estimate` separately for approximate public retail prices.
 
 The read-only `diagnose` and `estimate` commands use these initial defaults:
 
@@ -196,9 +210,15 @@ availability, and regional support before deployment.
 Results are summarized as **PASS** (checked), **FAIL** (needs attention), or
 **UNKNOWN** (not verified). Terminal `diagnose` output folds passing checks
 into one count and lists FAIL and UNKNOWN checks with their details in a compact
-table; JSON retains every check. `diagnose` exits nonzero if any check is FAIL
-or UNKNOWN. In this unfinished project, missing workloads and unverified
-deployment inputs are expected; do not provision or apply the overlay.
+table. FAIL is red, UNKNOWN amber, and PASS green unless color is disabled.
+The footer lists concrete remediation steps followed by clickable help links
+in supporting terminals;
+redirected output prints the URLs. JSON retains every check and includes
+`remediation` with `owner`, `action`, and `url` for non-passing checks.
+`diagnose` exits nonzero if any check is FAIL
+or UNKNOWN. A green result means the **preflight checks** passed, not that
+the application is implemented or that deployment, permissions outside the
+preview, service capacity or quota are guaranteed.
 Follow the displayed next steps and use `./azethel diagnose --help` for options.
 
 For the full local tool check, install [Git](https://git-scm.com/install/),
@@ -279,31 +299,32 @@ These are **raw passthrough commands**, not the planned guarded deployment
 workflow: `./azethel azd provision`, `./azethel azd up`, and
 `./azethel azd down` perform the same potentially chargeable or destructive
 operations as their native counterparts, without running `diagnose` first.
-The deployment gates and two-phase secret setup below still apply; application
+The deployment gates and infrastructure setup below still apply; application
 deployment is not ready.
 
-For optional, read-only subscription checks, use the displayed defaults or
-override any settings:
+For read-only preflight, use the displayed defaults or override settings:
 
 ```bash
-./azethel diagnose --check-refs --check-azure \
-  --location westeurope --ai-location westeurope \
+./azethel diagnose \
+  --location westeurope \
   --kubernetes-version 1.36 --postgres-version 16 \
-  --postgres-sku-name Standard_D2s_v3 --postgres-sku-tier GeneralPurpose \
-  --ai-mode managed
+  --postgres-sku-name Standard_D2s_v3 --postgres-sku-tier GeneralPurpose
 ```
 
 Replace the example selections with values that have been verified for your
 subscription and workload. The checks compare the active Azure CLI subscription
 and tenant with the selected azd environment's configured targets. Missing
 targets are reported as `UNKNOWN`, mismatches as `FAIL`, and IDs are never
-printed; the check does not switch either context. They inspect provider
-registrations, AKS versions, the app VM SKU and regional/family vCPU usage, and
-the PostgreSQL SKU list.
-Known AKS Automatic regional support, PostgreSQL version/pgvector support,
-provider quota, system/surge capacity, permissions, AI compatibility, live
-allocation, and workload configuration can remain `UNKNOWN`. A successful
-quota/SKU check never guarantees capacity. The managed-domain preview check
+printed; the check does not switch either context. The Azure CLI and azd
+management tokens are compared locally for the same principal and tenant;
+neither token is printed or stored in the azd environment. Read-only ARM
+what-if checks the resource-group template with provider validation and a
+temporary placeholder instead of the real PostgreSQL secret. It does not
+execute azd hooks or verify Key Vault data-plane access. An absent resource
+group, failed/incomplete preview or missing prerequisites prevents a green
+result. What-if and the eight-vCPU minimum do not guarantee live allocation,
+system/surge capacity, all quotas, future Key Vault access or app readiness.
+The managed-domain preview check
 (`--managed-domain`) does not grant consent, install extensions, or register
 anything. No command silently changes refs, sizes, regions, providers, or
 features. Options passed to `diagnose` do not configure `azd`.
@@ -339,50 +360,88 @@ Deadline exhaustion returns an explicit all-UNKNOWN estimate, without a subtotal
 Network or pricing ambiguity is reported as
 `UNKNOWN`; the CLI does not substitute a cached or fabricated price.
 
-## Staged infrastructure provisioning
+## Infrastructure provisioning
 
 The PostgreSQL server must support password authentication because both
 pinned applications require password-based PostgreSQL DSNs. Entra
-authentication remains enabled for the bootstrap administrator. The initial
-Bicep deployment intentionally omits PostgreSQL so its Key Vault exists
-before the administrator secret is created.
+authentication remains enabled for the bootstrap administrator.
+Bicep dependency ordering is handled internally by `./azethel provision`:
+create shared infrastructure when needed, securely generate/store the
+administrator secret, then provision PostgreSQL. There are no manual phase
+switches or password prompts.
 
-Create/select the azd environment and set its application region, AKS version,
-and PostgreSQL version/SKU/tier. The following values match the read-only CLI
-defaults; replace them if validation requires different values. They must be
-set in `azd` explicitly because the parameter file does not use the CLI's
-fallbacks. PostgreSQL settings remain required in phase 1 even though that
-server is deferred. Then set the initial phase and empty secure parameter:
+Create/select an azd environment, sign in, and select matching subscription and
+tenant targets. Review live checks before creating billable resources:
 
 ```bash
 azd env new <environment-name>
-azd env set AZURE_LOCATION westeurope
-azd env set AKS_KUBERNETES_VERSION 1.36
-azd env set POSTGRES_VERSION 16
-azd env set POSTGRES_SKU_NAME Standard_D2s_v3
-azd env set POSTGRES_SKU_TIER GeneralPurpose
-azd env set PROVISION_POSTGRES false
-azd env set POSTGRES_ADMIN_PASSWORD ""
-azd provision
+az login
+azd auth login
+azd env set AZURE_SUBSCRIPTION_ID <subscription-id>
+azd env set AZURE_TENANT_ID <tenant-id>
+azd env set AZURE_RESOURCE_GROUP <existing-resource-group>
+./azethel diagnose
+./azethel provision
 ```
 
-Run `diagnose --check-azure` with the same explicit values before provisioning.
-Regional service support, permissions, quotas, and availability must be
-reviewed; read-only checks do not register providers or guarantee capacity.
+`provision` prompts for confirmation in an interactive terminal; use `--yes`
+for an explicitly approved noninteractive run. It is **infrastructure-only**,
+not an application deployment, and does not automatically invoke `diagnose`.
+Review the preflight and its limitations before provisioning.
 
-After Key Vault is ready, create the administrator secret through azd's
-interactive secure-secret flow. Enter a high-entropy value from an approved
-password manager; do not put it in a command argument or shell variable:
+Defaults match `diagnose`: `westeurope`, AKS `1.36`, PostgreSQL `16`,
+`Standard_D2s_v3` / `GeneralPurpose`. Options override environment settings,
+which override defaults. Unlike read-only commands, `provision` persists
+effective infrastructure settings to the selected azd environment.
+PostgreSQL is enabled by default; omit it explicitly or override sizing:
 
 ```bash
-azd env set-secret POSTGRES_ADMIN_PASSWORD
-azd env set PROVISION_POSTGRES true
-azd provision
+./azethel provision --yes --skip-postgres
+./azethel provision --yes --location northeurope \
+  --postgres-sku-name Standard_D4s_v3 --postgres-sku-tier GeneralPurpose
 ```
 
-The azd environment stores a Key Vault reference, not the password. Bicep
-receives it only as a secure parameter. PostgreSQL application/migration roles,
-Kubernetes workloads, and their runtime secrets are not yet provisioned.
+`--skip-postgres` does not delete an existing server or overwrite its saved
+settings or secret reference. Core-only previews and provisioning use
+temporary PostgreSQL parameter defaults without checking its SKU. Raw `azd`
+passthrough remains unchanged for advanced lifecycle operations;
+`PROVISION_POSTGRES` is an internal Bicep switch, not an operator-managed
+deployment phase.
+
+The provisioning identity needs resource/role-assignment permissions plus
+Key Vault secret list/get/set access (for example **Key Vault Secrets Officer**
+at the vault scope). If vault access is denied after core provisioning, the
+command stops without creating/replacing a secret and explains the required
+role; grant access and rerun. It does not silently assign privileges.
+Azure CLI, azd, an installed Bicep CLI, and OpenSSL are required.
+
+The password is generated in a private temporary file, sent to Key Vault
+without putting it in arguments, environment variables, or logs, and removed
+after storage. Reruns reuse the azd Key Vault reference; if saving that reference
+failed, they reuse the existing `postgres-admin-password` secret instead of
+rotating it. Disabled secrets or failed metadata queries stop provisioning.
+Do not run multiple provisioning processes against the same environment
+concurrently.
+The azd environment stores only a reference, and Bicep receives a secure
+parameter. PostgreSQL application/migration roles, Kubernetes workloads, and
+their runtime secrets are not yet provisioned.
+
+### Work remaining for application deployment
+
+1. **Operator:** run `diagnose`; fix tool versions,
+   source access, context alignment, provider registrations and regional quotas.
+2. **Operator + project:** select compatible embedding/reasoning models and
+   configure their endpoints and credentials; verify actual model calls.
+3. **Project:** implement clean source-image builds and immutable digests,
+   database roles/grants, migrations and idempotent application bootstrap.
+4. **Project:** replace placeholder manifests with Flow/App workloads, probes,
+   Services and NetworkPolicies; add Gateway/HTTPRoute and HTTPS certificate
+   wiring, then verify rollout readiness.
+5. **Project + operator:** run dependency, public HTTPS and authenticated
+   end-to-end smoke tests before claiming the installation is ready.
+
+These are real implementation gaps, not settings that `provision` can
+automatically repair. The diagnostic footer links to relevant documentation.
 
 ## Initial EthelApp administrator
 

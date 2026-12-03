@@ -21,7 +21,7 @@ param postgresSkuName string
 ])
 param postgresSkuTier string
 
-@description('Deploy PostgreSQL after the Key Vault bootstrap secret exists.')
+@description('Internal provisioning switch managed by azethel provision; use --skip-postgres to omit the server.')
 @allowed([
   'false'
   'true'
@@ -96,7 +96,7 @@ module postgres 'modules/postgres.bicep' = if (provisionPostgres == 'true') {
     administratorPassword: postgresAdminPassword
     delegatedSubnetId: network.outputs.postgresSubnetId
     privateDnsZoneId: network.outputs.postgresDnsZoneId
-    bootstrapIdentityName: 'id-bootstrap-${nameToken}'
+    bootstrapIdentityName: identities.outputs.bootstrapIdentityName
     tags: tags
   }
 }

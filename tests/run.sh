@@ -2,6 +2,38 @@
 set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
+
+mode=fast
+files=()
+for arg in "$@"; do
+  case "$arg" in
+    --help|-h)
+      printf '%s\n' 'Usage: bash tests/run.sh [--all | --heavy] [tests/*.bats ...]' \
+        'Default: lint and run fast tests. --all includes heavy tests; --heavy runs only heavy tests.' \
+        'Optional .bats paths (relative to the repo root) narrow the selected suite.'
+      exit 0 ;;
+    --all|--heavy)
+      if [[ "$mode" != fast && "$mode" != "${arg#--}" ]]; then
+        printf 'Choose either --all or --heavy, not both.\n' >&2
+        exit 2
+      fi
+      mode=${arg#--} ;;
+    -*)
+      printf 'Unknown option: %s. See bash tests/run.sh --help.\n' "$arg" >&2
+      exit 2 ;;
+    *.bats)
+      if [[ ! -f "$arg" ]]; then
+        printf 'Test file not found: %s\n' "$arg" >&2
+        exit 2
+      fi
+      files+=("$arg") ;;
+    *)
+      printf 'Expected a .bats file, got: %s\n' "$arg" >&2
+      exit 2 ;;
+  esac
+done
+if (( ${#files[@]} == 0 )); then files=(tests/*.bats); fi
+
 for tool in bash gum jq timeout shellcheck bats script; do
   command -v "$tool" >/dev/null || { printf 'Missing test dependency: %s\n' "$tool" >&2; exit 127; }
 done
@@ -9,4 +41,10 @@ mapfile -t scripts < <(find scripts .devcontainer -type f -name '*.sh' -print | 
 for script_file in "${scripts[@]}"; do bash -n "$script_file"; done
 # Analyze sourced modules together so their shared state is checked in context.
 shellcheck -x azethel tests/run.sh .devcontainer/setup.sh
-bats tests/*.bats
+case "$mode" in
+  fast)
+    printf '%s\n' 'Running fast tests; use --all to include heavy tests.'
+    bats --filter '^[^[]' "${files[@]}" ;;
+  heavy) bats --filter '^\[heavy\] ' "${files[@]}" ;;
+  all) bats "${files[@]}" ;;
+esac

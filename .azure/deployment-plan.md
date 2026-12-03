@@ -23,6 +23,37 @@ This section is the authoritative resume checkpoint, consolidated from the
 former development handoff. The numbered architecture sections below describe
 the target; planned behavior is not evidence that a deployment path exists.
 
+### Diagnose preflight redesign (approved; local validation complete)
+
+`diagnose` checks whether the selected infrastructure automation can proceed
+with its effective defaults and target; it does not claim that workloads exist
+or that a deployment is guaranteed to succeed.
+
+1. Check required local tools, compilable infrastructure and valid selected
+   settings first; skip dependent online work when local prerequisites fail.
+2. Verify the selected azd environment and Azure CLI/azd target, plausible
+   reachable refs, and essential regional SKU/quota prerequisites. Use the same
+   settings and PostgreSQL selection as provisioning; do not require a
+   credential that automation creates internally.
+3. Use Azure CLI resource-group what-if with provider validation, the compiled
+   template, selected settings and an inert temporary password placeholder.
+   The selected azd environment must name an existing resource group. This
+   avoids azd preview's environment/resource-group setup and hooks; it does not
+   execute provisioning, mutate the azd environment, or expose secrets.
+4. Report actionable blockers with links and a concise passing count. Remove
+   fixed failures for unimplemented application functionality from preflight;
+   keep those gaps prominently documented and never imply that infrastructure
+   preflight means the application can be deployed successfully.
+5. Deterministic tests cover a green preflight, local-first gating, invalid
+   targets, quota/refs/preview failures, omitted PostgreSQL, secure defaults,
+   output, matching Azure CLI/azd principals, and absence of state-changing
+   calls. Manual Azure validation remains pending; no resources were deployed.
+
+Green means the performed prerequisite checks passed, not that ARM what-if
+predicts allocation, permissions outside its scope, secret data-plane access,
+or successful application deployment. `diagnose` does not bypass billing
+confirmation or grant permissions.
+
 ### Verified checkpoint
 
 - **Repository:** [faxg/azEthel](https://github.com/faxg/azEthel), branch `main`.
@@ -63,15 +94,17 @@ the target; planned behavior is not evidence that a deployment path exists.
   mounts are configured. Startup does not sign in, register providers,
   provision resources, or apply manifests.
 - **Validation gate:** post-create setup uses `bash tests/run.sh` for composed
-  ShellCheck analysis and Bats CLI/domain/PTY tests. Local validation does not
+  ShellCheck analysis and fast Bats CLI/domain/PTY tests. Full acceptance uses
+  `bash tests/run.sh --all`. Local validation does not
   validate the Dev Container image:
   a fresh build, automatic setup in that image, and its complete acceptance
   gate remain pending. ARM64 and hosted Codespaces acceptance remain unverified.
 - **Infrastructure:** `azure.yaml` is infrastructure-only and references
   `infra/main.bicep`. Its network, shared resources, identities, AKS, and
-  optional PostgreSQL modules are connected. PostgreSQL remains deliberately
-  two-phase: provision Key Vault/AKS, enter the administrator secret through
-  `azd env set-secret`, then enable PostgreSQL. Compilation is not live
+  optional PostgreSQL modules are connected. `azethel provision` manages
+  Key Vault/AKS, secure administrator credential generation/reuse, and
+  PostgreSQL ordering internally. PostgreSQL defaults on, with
+  `--skip-postgres` for core-only infrastructure. Compilation is not live
   validation of permissions, ordering, regional support, or allocation.
 - **Kubernetes:** only the namespace and static app-node pool are present.
   Rendering the overlay is safe; applying it is not an application rollout
@@ -185,8 +218,8 @@ manifests without explicit operator approval.
 
 For later read-only Azure checks, authenticate `az` and `azd` separately using
 the approved flow, confirm subscription and tenant, and configure matching azd
-targets as described in the [README](../README.md#staged-infrastructure-provisioning).
-The CLI defaults do not persist azd configuration. `./azethel diagnose --check-azure`
+targets as described in the [README](../README.md#infrastructure-provisioning).
+The CLI defaults do not persist azd configuration. `./azethel diagnose`
 does not switch contexts or make Azure changes; required UNKNOWN results
 remain blockers. Raw passthrough commands do not enforce deployment gates.
 
@@ -269,10 +302,10 @@ remain blockers. Raw passthrough commands do not enforce deployment gates.
   these sources. The current module enables password and Entra authentication,
   keeps the bootstrap administrator Entra-backed, and accepts its password
   only as an azd Key Vault secret reference mapped to a Bicep secure parameter.
-  Provisioning is deliberately two-phase: create Key Vault/AKS first, create
-  the secret with `azd env set-secret`, then enable PostgreSQL and provision
-  again. This avoids plaintext in local environment values or deployment
-  outputs. A bootstrap process for migration/runtime roles is still unbuilt.
+  `azethel provision` internally creates dependencies, generates or reuses the
+  Key Vault secret, and then enables PostgreSQL; users do not toggle phases.
+  This avoids plaintext in local environment values or deployment outputs.
+  A bootstrap process for migration/runtime roles is still unbuilt.
 - `k8s/base` currently contains only the namespace and a static NAP NodePool
   constrained to one on-demand `Standard_D8as_v5` user node. Its Cilium
   dataplane label lets NAP account for per-node Cilium overhead; its node limit
@@ -680,10 +713,13 @@ they do not expose a documented Entra-token database-auth path. The
 administrative bootstrap.
 
 The server's initial administrator password is a secure Bicep parameter sourced
-from an azd Key Vault secret reference. Provisioning is two-phase: create the
-Key Vault and AKS without PostgreSQL, create `POSTGRES_ADMIN_PASSWORD` with
-`azd env set-secret`, then set `PROVISION_POSTGRES=true` and run `azd provision`
-again. The azd environment stores only a Key Vault reference. App and Flow
+from an azd Key Vault secret reference. `azethel provision` creates Key Vault/AKS
+first when necessary, generates the credential into a private temporary file,
+stores it directly in Key Vault, and provisions PostgreSQL. Operators do not
+toggle phases; reruns reuse references or existing canonical secrets. The
+provisioning identity must already have vault secret metadata/read/write access;
+the command fails explicitly rather than escalating privileges if access is
+denied. The azd environment stores only a Key Vault reference. App and Flow
 runtime/migration role passwords still require a Kubernetes bootstrap Job.
 
 This follows Microsoft's current guidance for [azd environment secrets](https://learn.microsoft.com/azure/developer/azure-developer-cli/environment-secrets),
@@ -756,7 +792,7 @@ chat-completions call is not an adequate proxy.
 | `ETHELFLOW_SOURCE_REF` | Pinned Flow tag in §1 | Branch, tag, or SHA |
 | `AZURE_AI_MODE` | `managed` | `managed`, `existing`, or `disabled` |
 | `ETHEL_AUTH_MODE` | existing internal auth | Optional SWITCH OIDC |
-| `PROVISION_POSTGRES` | `false` for initial infrastructure; `true` after Key Vault bootstrap | PostgreSQL is a second Bicep phase |
+| `PROVISION_POSTGRES` | Internal switch managed by `azethel provision` | PostgreSQL defaults on; use `--skip-postgres` to omit it without deleting existing resources |
 | `POSTGRES_ADMIN_PASSWORD` | azd Key Vault secret reference | Secure parameter only; no plaintext in azd env files or outputs |
 | `ETHELAPP_ADMIN_PASSWORD` | operator-chosen secret in Key Vault | Mounted as a short-lived file for the EthelApp admin bootstrap; not a Bicep parameter or output |
 
@@ -830,10 +866,11 @@ streams, working directory, environment, arguments, signals and exit status.
 
 ### 9.2 Subscription checks
 
-The following is the required future guarded deployment preflight, not a
-claim that every check is implemented. `./azethel diagnose` currently implements
-the partial, read-only checks described in the checkpoint above; there is no
-deployment entry point that enforces the full list yet.
+The following is a broader future application-deployment checklist, not the
+contract of `diagnose`. The implemented, read-only infrastructure preflight
+is defined in the redesign checkpoint above; it deliberately does not require
+unfinished application functionality. No application deployment entry point
+enforces the full list yet.
 
 Before creating chargeable resources, the shared preflight must:
 
@@ -881,11 +918,10 @@ Provider set:
 
 Report **pass / fail / unknown** with remediation. Missing tools, project
 artifacts, invalid refs, known incompatibilities and unverifiable required
-settings block deployment. Distinguish quota/permission query failure from a
-negative result. Live capacity cannot be guaranteed. `diagnose` performs no
-registration or other writes; previews and provider registrations require
-explicit operator consent. `--dry-run` prints scope and intended work without
-mutations, and does not stand in for Azure what-if.
+settings block application deployment. Distinguish quota/permission query failure
+from a negative result. Live capacity cannot be guaranteed. `diagnose` performs
+read-only Azure what-if but no registration or other resource writes; provider
+registration requires explicit operator consent.
 
 ### 9.3 Expected fail-fast conditions
 
@@ -927,7 +963,7 @@ flowchart LR
 
     Up --> Preflight[Preflight<br/>SKU, quota, models, refs]
     Preflight --> BicepCore[Bicep phase 1<br/>network, AKS, ACR, KV, monitor]
-    BicepCore --> Secret[azd env set-secret<br/>PostgreSQL administrator]
+    BicepCore --> Secret[Internal Key Vault secret generation<br/>PostgreSQL administrator]
     Secret --> BicepDb[Bicep phase 2<br/>private PostgreSQL]
     BicepDb --> Build[ACR Tasks build<br/>clean source archives]
     Build --> Digest[Resolve immutable digests]
@@ -953,16 +989,19 @@ future Deploy to Azure button should be an adapter over the same infrastructure
 and deployment workflow, not a second implementation. An ARM portal template
 alone does not perform the staged secret bootstrap, source builds, migrations,
 and Kustomize rollout; those still require orchestration and operator inputs.
-No button or deployment orchestrator is implemented yet.
+No button or full application deployment orchestrator is implemented yet.
+The infrastructure-only `azethel provision` command handles dependency/secret
+ordering, applies configurable defaults, confirms billable creation, and
+explicitly does not claim successful application deployment.
 
 ### 10.1 `azethel up`
 
 1. `preprovision`: run non-secret preflight and resolve source commits.
-2. Provision Bicep phase 1 with `PROVISION_POSTGRES=false`, creating the network,
-   AKS, shared services, and Key Vault.
-3. Use `azd env set-secret POSTGRES_ADMIN_PASSWORD` to store the server
-   administrator credential in Key Vault; set `PROVISION_POSTGRES=true` and
-   provision Bicep phase 2.
+2. Delegate infrastructure creation to `azethel provision`, which creates the
+   network, AKS, shared services, and Key Vault as needed.
+3. Internally generate/store or reuse the PostgreSQL administrator credential,
+   then provision PostgreSQL (enabled by default; optional skip). There is no
+   manual phase flag or password prompt.
 4. Bootstrap the namespace, database roles, and application secrets
    idempotently; keep application rollout out of `postprovision`.
 5. Build from the clean resolved commits using ACR Tasks, resolve digests, run
@@ -1130,7 +1169,7 @@ activation is needed. The following optional acceptance checks run from the
 repository root, without signing in to Azure or provisioning anything:
 
 ```bash
-bash tests/run.sh
+bash tests/run.sh --all
 gum --version
 jq --version
 ./azethel --help

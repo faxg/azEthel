@@ -4,6 +4,7 @@
     "tenantId": "22222222-2222-2222-2222-222222222222",
     "state": "Enabled"
   },
+  "preview": {"changes":[{"changeType":"Create"}]},
   "providers": [
     {"namespace": "Microsoft.Authorization", "registrationState": "Registered"},
     {"namespace": "Microsoft.Compute", "registrationState": "Registered"},

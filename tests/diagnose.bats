@@ -9,7 +9,18 @@ setup() {
   cp "$BATS_TEST_DIRNAME/fixtures/diagnose/az" "$TOOLS/az"
   chmod +x "$TOOLS/az"
   unset AZURE_FAIL AZURE_MALFORMED
-  export AZD_VALUES='PROVISION_POSTGRES="false"'
+  local source="$BATS_TEST_TMPDIR/source" commit
+  git init --quiet --initial-branch=main "$source"
+  printf 'FROM scratch\n' >"$source/Dockerfile"
+  git -C "$source" add Dockerfile
+  git -C "$source" -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m fixture
+  git -C "$source" tag release
+  commit=$(git -C "$source" rev-parse HEAD)
+  jq -n --arg url "file://$source" --arg commit "$commit" '
+    [{name:"ethelapp",url:$url,ref:"refs/tags/release",commit:$commit,
+      files:["Dockerfile"],markers:{"Dockerfile":["FROM scratch"]}}] |
+    . + [.[0] + {name:"ethelflow"}]' >"$TEST_ROOT/config/sources.json"
+  select_azure_targets
   cat >"$TOOLS/kubectl" <<'STUB'
 #!/usr/bin/env bash
 printf 'kubectl %s\n' "$*" >>"$TOOL_LOG"
@@ -28,7 +39,9 @@ STUB
 }
 
 select_azure_targets() {
-  export AZD_VALUES='AZURE_SUBSCRIPTION_ID="11111111-1111-1111-1111-111111111111"
+  export AZD_VALUES='AZURE_ENV_NAME="fixture"
+AZURE_RESOURCE_GROUP="rg-fixture"
+AZURE_SUBSCRIPTION_ID="11111111-1111-1111-1111-111111111111"
 AZURE_TENANT_ID="22222222-2222-2222-2222-222222222222"
 PROVISION_POSTGRES="false"'
 }
@@ -46,26 +59,109 @@ assert_check() {
 assert_not_ready() {
   [ "$status" -eq 1 ]
   printf '%s\n' "$output" | jq -e '.command == "diagnose" and .ready == false' >/dev/null
-  assert_check "application workloads" FAIL
-  assert_check "application bootstrap" UNKNOWN
-  assert_check "AI model compatibility" UNKNOWN
 }
 
-@test "local diagnose compiles and renders but remains explicitly blocked without pricing or live Azure calls" {
+@test "valid preflight is green after local, source, Azure quota and read-only preview checks" {
   run "$CLI" diagnose --output json
-  assert_not_ready
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | jq -e '.ready and all(.checks[]; .status == "PASS")' >/dev/null
   assert_check project PASS
   assert_check "application region" PASS
-  assert_check "AI region" PASS
   assert_check "Azure CLI version" PASS
   assert_check "Bicep template" PASS
   assert_check Kustomize PASS
   assert_check "kubectl version" PASS
   assert_check "PostgreSQL administrator secret" PASS
-  assert_check "source refs" UNKNOWN
-  ! grep -Eq 'account show|provider list|aks get-versions|vm list-|flexible-server|unexpected curl' "$TOOL_LOG"
+  assert_check ethelapp PASS
+  assert_check ethelflow PASS
+  assert_check "deployment preview" PASS
+  assert_check "deployment identity" PASS
+  grep -q '^az deployment group what-if ' "$TOOL_LOG"
+  ! grep -Eq '^azd (provision|env set)|^az (login|account set|deployment group create|group create)|unexpected curl' "$TOOL_LOG"
   ! printf '%s\n' "$output" | grep -Eiq 'pricing|retail|monthly|USD'
   [ "$(grep -c '^azd env get-values$' "$TOOL_LOG")" -eq 1 ]
+}
+
+@test "[heavy] preview uses effective defaults and placeholders without revealing real credentials" {
+  export PREVIEW_PARAMS_CAPTURE="$TEST_ROOT/preview-params.json"
+  export AZD_VALUES="$AZD_VALUES"$'\nPOSTGRES_ADMIN_PASSWORD="akvs://11111111-1111-1111-1111-111111111111/vault/key"'
+  run "$CLI" diagnose --location northeurope --output json
+  [ "$status" -eq 0 ]
+  jq -e '.parameters.location.value == "northeurope" and
+    .parameters.kubernetesVersion.value == "1.36" and
+    .parameters.provisionPostgres.value == "true" and
+    .parameters.postgresAdminPassword.value == "PreviewOnly123!NotARealPassword"' "$PREVIEW_PARAMS_CAPTURE"
+  ! grep -Eq 'akvs://|vault/key|accessToken|"token"' "$TOOL_LOG" "$PREVIEW_PARAMS_CAPTURE"
+  [[ "$output" != *akvs://* && "$output" != *'"token"'* ]]
+  grep -q -- '--validation-level Provider' "$TOOL_LOG"
+}
+
+@test "[heavy] skip-postgres checks the selected infrastructure without a PostgreSQL SKU query" {
+  export PREVIEW_PARAMS_CAPTURE="$TEST_ROOT/preview-params.json"
+  export AZD_VALUES="$AZD_VALUES"$'\nPOSTGRES_VERSION="bad"\nPOSTGRES_SKU_NAME="bad/sku"\nPOSTGRES_SKU_TIER="bad"'
+  run "$CLI" diagnose --skip-postgres --output json
+  [ "$status" -eq 0 ]
+  jq -e '.parameters.provisionPostgres.value == "false" and
+    .parameters.postgresVersion.value == "16" and
+    .parameters.postgresSkuName.value == "Standard_D2s_v3" and
+    .parameters.postgresSkuTier.value == "GeneralPurpose"' "$PREVIEW_PARAMS_CAPTURE"
+  ! grep -q 'postgres flexible-server list-skus' "$TOOL_LOG"
+}
+
+@test "[heavy] preview authorization, invalid output and ignored changes block preflight without leaking errors" {
+  export AZURE_FAIL=preview PREVIEW_ERROR='AuthorizationFailed SENSITIVE-password'
+  run "$CLI" diagnose --output json
+  assert_not_ready
+  assert_check "deployment preview" FAIL
+  [[ "$output" != *SENSITIVE* ]]
+  unset AZURE_FAIL PREVIEW_ERROR
+  local response
+  for response in '{"changes":[{"changeType":"Ignore"}]}' '{"changes":[{"changeType":"Unsupported"}]}' '{}' '{"error":{"code":"failure"},"changes":[]}'; do
+    set_response preview "$response"
+    run "$CLI" diagnose --output json
+    assert_not_ready
+    assert_check "deployment preview" UNKNOWN
+  done
+  set_response preview '{"changes":[{"changeType":"Delete"}]}'
+  run "$CLI" diagnose --output json
+  assert_not_ready
+  assert_check "deployment preview" FAIL
+}
+
+@test "[heavy] missing azd auth, differing deployment identities and missing resource group block preflight" {
+  export AZD_AUTH_FAIL=true
+  run "$CLI" diagnose --output json
+  assert_not_ready
+  assert_check "azd authentication" FAIL
+  ! grep -q 'account show\|deployment group what-if' "$TOOL_LOG"
+  unset AZD_AUTH_FAIL
+  : >"$TOOL_LOG"
+  export AZD_PRINCIPAL=44444444-4444-4444-4444-444444444444
+  run "$CLI" diagnose --output json
+  assert_not_ready
+  assert_check "deployment identity" FAIL
+  ! grep -q 'deployment group what-if' "$TOOL_LOG"
+  [[ "$output" != *44444444-* ]]
+  unset AZD_PRINCIPAL
+  : >"$TOOL_LOG"
+  export AZD_VALUES='AZURE_ENV_NAME="fixture"
+AZURE_SUBSCRIPTION_ID="11111111-1111-1111-1111-111111111111"
+AZURE_TENANT_ID="22222222-2222-2222-2222-222222222222"'
+  run "$CLI" diagnose --output json
+  assert_not_ready
+  assert_check "resource group" FAIL
+  ! grep -q 'deployment group what-if' "$TOOL_LOG"
+}
+
+@test "missing source ref fails and local failures prevent online calls" {
+  run "$CLI" diagnose --app-ref refs/heads/not-present --output json
+  assert_not_ready
+  assert_check ethelapp FAIL
+  : >"$TOOL_LOG"
+  run "$CLI" diagnose --location eastus --output json
+  assert_not_ready
+  assert_check "online checks" UNKNOWN
+  ! grep -Eq 'account show|auth login|auth token|deployment group what-if|vm list' "$TOOL_LOG"
 }
 
 @test "region and configuration validation do not echo unsafe selected values" {
@@ -80,32 +176,43 @@ PROVISION_POSTGRES="false"'
   run "$CLI" diagnose --output json
   assert_not_ready
   assert_check "application region" FAIL
-  assert_check "AI region" FAIL
   assert_check "AKS Kubernetes version" FAIL
   assert_check "PostgreSQL version" FAIL
   assert_check "PostgreSQL SKU selection" FAIL
   assert_check "PostgreSQL SKU tier" FAIL
-  assert_check "AI mode" FAIL
   ! printf '%s\n' "$output" | jq -r '.checks[].detail' | grep -q SENSITIVE
 }
 
-@test "administrator password requires a secret reference only when PostgreSQL is enabled" {
+@test "[heavy] PostgreSQL defaults to an internally managed secret and rejects plaintext credentials" {
   local secret expected
-  for secret in '' 'SENSITIVE-password' 'akvs://sub/vault/key/extra' 'akvs://sub/vault/key'; do
+  for secret in '' 'SENSITIVE-password' 'akvs://sub/vault/key/extra' 'akvs://11111111-1111-1111-1111-111111111111/vault/key'; do
     expected=FAIL
-    [[ $secret != akvs://sub/vault/key ]] || expected=PASS
+    [[ -n "$secret" && $secret != akvs://11111111-1111-1111-1111-111111111111/vault/key ]] || expected=PASS
     export AZD_VALUES="PROVISION_POSTGRES=\"true\"
 POSTGRES_ADMIN_PASSWORD=\"$secret\""
     run "$CLI" diagnose --output json
-    assert_not_ready
     assert_check "PostgreSQL administrator secret" "$expected"
     ! printf '%s\n' "$output" | grep -Eq 'SENSITIVE-password|akvs://|sub/vault'
   done
   export AZD_VALUES=''
   run "$CLI" diagnose --output json
-  assert_check "PostgreSQL provisioning phase" UNKNOWN
+  assert_check "PostgreSQL administrator secret" PASS
+  ! printf '%s\n' "$output" | grep -q 'Set PROVISION_POSTGRES=false'
+  export AZD_VALUES='PROVISION_POSTGRES="maybe"'
+  run "$CLI" diagnose --output json
+  assert_check "PostgreSQL administrator secret" PASS
 }
 
+@test "diagnose reports actionable remediation and help links instead of completed progress" {
+  export AZD_VALUES='AZURE_LOCATION="eastus"'
+  run "$CLI" diagnose --output json
+  assert_not_ready
+  printf '%s\n' "$output" | jq -e '
+    all(.checks[] | select(.status != "PASS");
+      (.remediation.action | length > 0) and (.remediation.url | startswith("https://"))) and
+    any(.next_steps[]; contains("Select an allowed EU region")) and
+    all(.next_steps[]; (startswith("Checking") or startswith("Compiling")) | not)'
+}
 @test "failed or empty local builds and rendering are not successful checks and never leak stderr" {
   cat >"$TOOLS/az" <<'STUB'
 #!/usr/bin/env bash
@@ -139,25 +246,23 @@ STUB
   grep -q '^kubectl kustomize ' "$TOOL_LOG"
 }
 
-@test "read-only Azure checks verify context targets providers versions SKUs and the eight-vCPU boundary" {
+@test "[heavy] read-only Azure checks verify context versions SKUs and the eight-vCPU minimum" {
   select_azure_targets
   run "$CLI" diagnose --check-azure --output json
-  assert_not_ready
+  [ "$status" -eq 0 ]
   local name
   for name in "Azure context" "azd subscription target" "azd tenant target" \
-    Microsoft.Compute "AKS regional version" "app node SKU" "regional vCPU quota" \
+    "AKS regional version" "app node SKU" "regional vCPU quota" \
     "app VM family vCPU quota" "PostgreSQL regional SKU"; do
     assert_check "$name" PASS
   done
-  assert_check "AKS Automatic and capacity" UNKNOWN
-  assert_check "PostgreSQL version and quota" UNKNOWN
   ! printf '%s\n' "$output" | grep -Eq '11111111-|22222222-'
   ! grep '^az ' "$TOOL_LOG" | grep -v '\[dynamic-install=no\]$'
-  ! grep -Eq 'login|account set|register|extension (add|update)|quota list|acr build|deploy|apply|unexpected curl' "$TOOL_LOG"
+  ! grep -Eq '^az (login|account set|deployment group create|group create)|register|extension (add|update)|acr build|apply|unexpected curl' "$TOOL_LOG"
   ! grep -Eq '^az (feature|extension) ' "$TOOL_LOG"
 }
 
-@test "mismatched or missing selected targets block subscription-scoped Azure requests" {
+@test "[heavy] mismatched or missing selected targets block subscription-scoped Azure requests" {
   select_azure_targets
   set_response account '{"id":"33333333-3333-3333-3333-333333333333","tenantId":"22222222-2222-2222-2222-222222222222","state":"Enabled"}'
   run "$CLI" diagnose --check-azure --output json
@@ -166,7 +271,8 @@ STUB
   assert_check "Azure prerequisite scope" UNKNOWN
   ! grep -q 'provider list' "$TOOL_LOG"
   ! printf '%s\n' "$output" | grep -Eq '11111111-|22222222-|33333333-'
-  export AZD_VALUES='PROVISION_POSTGRES="false"'
+  export AZD_VALUES='AZURE_ENV_NAME="fixture"
+AZURE_RESOURCE_GROUP="rg-fixture"'
   run "$CLI" diagnose --check-azure --output json
   assert_check "azd subscription target" UNKNOWN
   assert_check "azd tenant target" UNKNOWN
@@ -179,13 +285,11 @@ STUB
   run "$CLI" diagnose --check-azure --managed-domain --output json
   assert_not_ready
   assert_check "azd environment" UNKNOWN
-  assert_check "azd subscription target" UNKNOWN
-  assert_check "azd tenant target" UNKNOWN
-  assert_check "Azure prerequisite scope" UNKNOWN
+  assert_check "online checks" UNKNOWN
   ! grep -Eq 'account show|provider list|aks get-versions|vm list-|flexible-server|feature show|extension list' "$TOOL_LOG"
 }
 
-@test "malformed and incomplete Azure context never imply an enabled subscription" {
+@test "[heavy] malformed and incomplete Azure context never imply an enabled subscription" {
   select_azure_targets
   local response
   for response in null '[]' '{"id":"11111111-1111-1111-1111-111111111111"}'; do
@@ -202,7 +306,7 @@ STUB
   ! printf '%s\n' "$output" | grep -q SENSITIVE
 }
 
-@test "absent preview restrictions family tier or usage metadata stays UNKNOWN" {
+@test "[heavy] absent preview restrictions family tier or usage metadata stays UNKNOWN" {
   select_azure_targets
   set_response providers '[{"namespace":"Microsoft.Compute"}]'
   set_response aks '{"orchestrators":[{"orchestratorType":"Kubernetes","orchestratorVersion":"1.36.4"}]}'
@@ -212,13 +316,13 @@ STUB
   run "$CLI" diagnose --check-azure --output json
   assert_not_ready
   local name
-  for name in Microsoft.Compute "AKS regional version" "app node SKU" \
+  for name in "AKS regional version" "app node SKU" \
     "regional vCPU quota" "app VM family vCPU quota" "PostgreSQL regional SKU"; do
     assert_check "$name" UNKNOWN
   done
 }
 
-@test "known preview restriction insufficient quota and wrong PostgreSQL tier fail" {
+@test "[heavy] known preview restriction insufficient quota and wrong PostgreSQL tier fail" {
   select_azure_targets
   set_response providers '[{"namespace":"Microsoft.Compute","registrationState":"NotRegistered"}]'
   set_response aks '{"orchestrators":[{"orchestratorType":"Kubernetes","orchestratorVersion":"1.36.4","isPreview":true}]}'
@@ -228,13 +332,13 @@ STUB
   run "$CLI" diagnose --check-azure --output json
   assert_not_ready
   local name
-  for name in Microsoft.Compute "AKS regional version" "app node SKU" \
+  for name in "AKS regional version" "app node SKU" \
     "regional vCPU quota" "app VM family vCPU quota" "PostgreSQL regional SKU"; do
     assert_check "$name" FAIL
   done
 }
 
-@test "duplicate quota records and zone restrictions are ambiguous, not successful" {
+@test "[heavy] duplicate quota records and zone restrictions are ambiguous, not successful" {
   select_azure_targets
   set_response skus '[{"name":"Standard_D8as_v5","resourceType":"virtualMachines","family":"standardDASv5Family","restrictions":[{"type":"Zone"}]}]'
   set_response usage '[{"name":{"value":"cores"},"limit":16,"currentValue":0},{"name":{"value":"cores"},"limit":16,"currentValue":0}]'
@@ -245,12 +349,12 @@ STUB
   assert_check "app VM family vCPU quota" UNKNOWN
 }
 
-@test "modern AKS minor and explicit patch metadata are checked without assuming preview defaults" {
+@test "[heavy] modern AKS minor and explicit patch metadata are checked without assuming preview defaults" {
   select_azure_targets
   export AZD_VALUES="$AZD_VALUES"$'\nAKS_KUBERNETES_VERSION="1.36.4"'
   set_response aks '{"values":[{"version":"1.36","isPreview":false,"patchVersions":{"1.36.4":{}}}]}'
   run "$CLI" diagnose --check-azure --output json
-  assert_not_ready
+  [ "$status" -eq 0 ]
   assert_check "AKS regional version" PASS
   local response
   for response in \
@@ -263,34 +367,33 @@ STUB
   done
 }
 
-@test "PostgreSQL capability editions supply an explicit SKU tier without inferring missing metadata" {
+@test "[heavy] PostgreSQL capability editions supply an explicit SKU tier without inferring missing metadata" {
   select_azure_targets
   set_response postgres '{"value":[{"supportedServerEditions":[{"name":"GeneralPurpose","supportedServerSkus":[{"name":"Standard_D2s_v3"}]}]}]}'
   run "$CLI" diagnose --check-azure --output json
-  assert_not_ready
+  [ "$status" -eq 0 ]
   assert_check "PostgreSQL regional SKU" PASS
   set_response postgres '[{"supportedServerEditions":[{"supportedServerSkus":[{"name":"Standard_D2s_v3"}]}]}]'
   run "$CLI" diagnose --check-azure --output json
   assert_check "PostgreSQL regional SKU" UNKNOWN
 }
 
-@test "failed Azure requests remain UNKNOWN and never disclose tool stderr" {
+@test "[heavy] failed Azure requests remain UNKNOWN and never disclose tool stderr" {
   select_azure_targets
-  export AZURE_FAIL=providers AZURE_MALFORMED=usage
+  export AZURE_FAIL=preview AZURE_MALFORMED=usage
   run "$CLI" diagnose --check-azure --output json
   assert_not_ready
-  assert_check providers UNKNOWN
+  assert_check "deployment preview" UNKNOWN
   assert_check "compute quota" UNKNOWN
   ! printf '%s\n' "$output" | grep -q SENSITIVE
 }
 
-@test "managed-domain queries are opt-in and never register features or install extensions" {
+@test "[heavy] managed-domain queries are opt-in and never register features or install extensions" {
   select_azure_targets
   run "$CLI" diagnose --check-azure --managed-domain --output json
-  assert_not_ready
+  [ "$status" -eq 0 ]
   assert_check "managed domain feature" PASS
   assert_check "aks-preview extension" PASS
-  assert_check "managed domain prerequisites" UNKNOWN
   grep -q 'feature show' "$TOOL_LOG"
   grep -q 'extension list' "$TOOL_LOG"
   ! grep -Eq 'feature register|extension (add|update)|account set|unexpected curl' "$TOOL_LOG"

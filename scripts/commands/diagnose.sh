@@ -31,32 +31,114 @@ diagnose_azure_query() {
   fi
 }
 
+diagnose_has_blockers() {
+  local name status detail
+  while IFS= read -r -d '' name && IFS= read -r -d '' status && IFS= read -r -d '' detail; do
+    [[ $status == PASS ]] || return 0
+  done <"$work/checks.records"
+  return 1
+}
+
+diagnose_identity() {
+  local subscription=$1 tenant=$2 source token_file
+  for source in az azd; do
+    token_file="$work/diagnose-$source-token.json"
+    if [[ $source == az ]]; then
+      if ! run_capture "$token_file" 30 env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no \
+        az account get-access-token --resource https://management.azure.com/ --subscription "$subscription" \
+        --output json --only-show-errors; then
+        report_add "deployment identity" UNKNOWN "Cannot obtain an Azure CLI management token for the selected subscription."
+        return 1
+      fi
+    elif ! run_capture "$token_file" 30 env AZD_NON_INTERACTIVE=true \
+      azd auth token --scope https://management.azure.com/.default --tenant-id "$tenant" --output json --no-prompt; then
+      report_add "deployment identity" UNKNOWN "Cannot obtain an azd management token for the selected tenant."
+      return 1
+    fi
+    if ! jq -Sc '
+      (.accessToken // .token) | strings | split(".") |
+      select(length == 3) | .[1] | gsub("-"; "+") | gsub("_"; "/") |
+      . + ("=" * ((4 - (length % 4)) % 4)) | @base64d | fromjson |
+      {oid, tid} | select(all(.[]; type == "string" and
+        test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))) |
+      with_entries(.value |= ascii_downcase)' "$token_file" >"$work/diagnose-$source-principal.json" 2>/dev/null ||
+      [[ ! -s "$work/diagnose-$source-principal.json" ]]; then
+      report_add "deployment identity" UNKNOWN "Cannot verify the Azure CLI and azd identity from their management tokens."
+      rm -f -- "$token_file"
+      return 1
+    fi
+    rm -f -- "$token_file"
+  done
+  if ! cmp -s "$work/diagnose-az-principal.json" "$work/diagnose-azd-principal.json"; then
+    report_add "deployment identity" FAIL "Azure CLI and azd use different principals or tenants; sign in to both with the same deployment identity."
+    return 1
+  fi
+  report_add "deployment identity" PASS "Azure CLI and azd use the same deployment principal and tenant."
+}
+
+diagnose_preview() {
+  local subscription=$1 group=$2 postgres=true
+  local pg_version=${settings[POSTGRES_VERSION]} sku=${settings[POSTGRES_SKU_NAME]} tier=${settings[POSTGRES_SKU_TIER]}
+  if [[ $skip_postgres == true ]]; then
+    postgres=false
+    pg_version=${setting_defaults[POSTGRES_VERSION]}
+    sku=${setting_defaults[POSTGRES_SKU_NAME]}
+    tier=${setting_defaults[POSTGRES_SKU_TIER]}
+  fi
+  jq -n --arg name "${env_values[AZURE_ENV_NAME]}" \
+    --arg location "${settings[AZURE_LOCATION]}" --arg aks "${settings[AKS_KUBERNETES_VERSION]}" \
+    --arg pg_version "$pg_version" --arg sku "$sku" --arg tier "$tier" --arg pg "$postgres" '
+      { "$schema":"https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+        contentVersion:"1.0.0.0", parameters:{
+          environmentName:{value:$name}, location:{value:$location}, kubernetesVersion:{value:$aks},
+          postgresVersion:{value:$pg_version}, postgresSkuName:{value:$sku}, postgresSkuTier:{value:$tier},
+          provisionPostgres:{value:$pg}, postgresAdminPassword:{value:"PreviewOnly123!NotARealPassword"}
+        }}' >"$work/preview-parameters.json"
+  chmod 600 "$work/preview-parameters.json"
+  if ! run_capture "$work/preview.json" 180 env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no \
+    AZURE_CORE_COLLECT_TELEMETRY=no az deployment group what-if \
+    --resource-group "$group" --subscription "$subscription" --template-file "$work/diagnose-template.txt" \
+    --parameters "@$work/preview-parameters.json" --validation-level Provider \
+    --no-pretty-print --no-prompt true --output json --only-show-errors; then
+    if grep -Eiq 'AuthorizationFailed|Forbidden|LinkedAuthorizationFailed' "$work/command.err"; then
+      report_add "deployment preview" FAIL "Azure denied the what-if request; verify deployment and role-assignment permissions for the selected resource group."
+    elif grep -Eiq 'ResourceGroupNotFound|ResourceGroupNotFoundForSubscription' "$work/command.err"; then
+      report_add "deployment preview" FAIL "The selected resource group does not exist in the selected subscription."
+    else
+      report_add "deployment preview" UNKNOWN "Azure what-if failed or timed out; inspect the deployment preview directly. No resources were changed."
+    fi
+  elif jq -e 'type == "object" and (.changes | type == "array") and
+    any(.changes[]; .changeType == "Delete")' "$work/preview.json" >/dev/null 2>&1; then
+    report_add "deployment preview" FAIL "Azure what-if reports a resource deletion; review the planned changes before provisioning."
+  elif ! jq -e 'type == "object" and (.error == null) and (.status == null or .status == "Succeeded") and (.changes | type == "array") and
+    all(.changes[]; (.changeType | type == "string") and .changeType != "Ignore" and .changeType != "Unsupported")' \
+    "$work/preview.json" >/dev/null 2>&1; then
+    report_add "deployment preview" UNKNOWN "Azure what-if returned incomplete, ignored or unsupported changes; deployment permissions and resources were not fully verified."
+  else
+    report_add "deployment preview" PASS "Azure what-if accepted the selected infrastructure; secret access and live capacity remain unverified."
+  fi
+}
+
 diagnose_regions() {
   local policy="$root/config/eu-data-boundary-regions.txt"
-  local key name region line allowed
+  local region=${settings[AZURE_LOCATION]} line allowed=false
   if [[ ! -r $policy || ! -f $policy ]]; then
     report_add regions FAIL "The checked-in EU region policy cannot be read."
     return
   fi
-  for key in AZURE_LOCATION AZURE_AI_LOCATION; do
-    name="application region"
-    [[ $key != AZURE_AI_LOCATION ]] || name="AI region"
-    region=${settings[$key]}
-    allowed=false
-    while IFS= read -r line || [[ -n $line ]]; do
-      line=${line#"${line%%[![:space:]]*}"}
-      line=${line%"${line##*[![:space:]]}"}
-      [[ -n $line && $line != \#* && $line == "$region" ]] && allowed=true
-    done <"$policy"
-    if [[ -z $region ]]; then
-      report_add "$name" UNKNOWN "Select a region explicitly."
-    elif [[ $allowed == true ]]; then
-      report_add "$name" PASS "The selected region is in the EU policy; service availability is not established."
-      [[ $key != AZURE_LOCATION ]] || diagnose_location=$region
-    else
-      report_add "$name" FAIL "The selected region is not in the checked-in EU policy."
-    fi
-  done
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    [[ -n $line && $line != \#* && $line == "$region" ]] && allowed=true
+  done <"$policy"
+  if [[ -z $region ]]; then
+    report_add "application region" UNKNOWN "Select a region explicitly."
+  elif [[ $allowed == true ]]; then
+    report_add "application region" PASS "The selected region is in the EU policy; service availability is not established."
+    diagnose_location=$region
+  else
+    report_add "application region" FAIL "The selected region is not in the checked-in EU policy."
+  fi
 }
 
 diagnose_live() {
@@ -68,7 +150,17 @@ diagnose_live() {
     report_add "Azure prerequisite scope" UNKNOWN "Target-dependent Azure checks were skipped because the selected azd environment could not be read completely."
     return
   fi
-  report_step "Checking read-only Azure prerequisites"
+  if [[ -z ${env_values[AZURE_ENV_NAME]:-} ]]; then
+    report_add "azd environment" FAIL "Select or create an azd environment before running preflight."
+    return
+  fi
+  if ! run_capture "$work/diagnose-azd-auth.json" 30 env AZD_NON_INTERACTIVE=true \
+    azd auth login --check-status --no-prompt --output json ||
+    ! jq -e '.status == "success"' "$work/diagnose-azd-auth.json" >/dev/null 2>&1; then
+    report_add "azd authentication" FAIL "azd is not signed in or its authentication could not be verified."
+    return
+  fi
+  report_add "azd authentication" PASS "azd authentication is available; access to the selected target is checked separately."
   if run_capture "$work/diagnose-context.json" 90 \
     env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_CORE_COLLECT_TELEMETRY=no \
     az account show --output json --only-show-errors; then
@@ -101,8 +193,13 @@ diagnose_live() {
     report_add "Azure prerequisite scope" UNKNOWN "Subscription-scoped checks require an enabled context and matching selected azd subscription and tenant targets."
     return
   fi
+  diagnose_identity "$subscription" "${env_values[AZURE_TENANT_ID]}" || return
 
-  diagnose_azure_query providers provider_checks provider list --subscription "$subscription"
+  if [[ -z ${env_values[AZURE_RESOURCE_GROUP]:-} ]]; then
+    report_add "resource group" FAIL "Set AZURE_RESOURCE_GROUP in the selected azd environment to an existing resource group."
+  else
+    diagnose_preview "$subscription" "${env_values[AZURE_RESOURCE_GROUP]}"
+  fi
   if [[ $managed_domain == true ]]; then
     diagnose_azure_query "managed domain feature" managed_domain_check feature show \
       --namespace Microsoft.ContainerService --name DefaultDomainPreview --subscription "$subscription"
@@ -142,27 +239,26 @@ diagnose_live() {
     report_add "regional vCPU quota" UNKNOWN "The compute usage query failed or timed out."
     report_add "app VM family vCPU quota" UNKNOWN "The compute usage query failed or timed out."
   fi
-  if run_capture "$work/diagnose-postgres.json" 90 \
+  if [[ $skip_postgres != true ]] && run_capture "$work/diagnose-postgres.json" 90 \
     env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_CORE_COLLECT_TELEMETRY=no \
     az postgres flexible-server list-skus --location "$diagnose_location" --subscription "$subscription" --output json --only-show-errors; then
     diagnose_checks "PostgreSQL regional SKU" 'postgres_sku_check($sku; $tier)' \
       --arg sku "${settings[POSTGRES_SKU_NAME]}" --arg tier "${settings[POSTGRES_SKU_TIER]}" "$work/diagnose-postgres.json"
-  else
+  elif [[ $skip_postgres != true ]]; then
     report_add "PostgreSQL regional SKU" UNKNOWN "The PostgreSQL SKU query failed or timed out."
   fi
-  report_add "AKS Automatic and capacity" UNKNOWN "Version and SKU listings do not establish Automatic regional support, network quotas, system/surge or gateway headroom, or live allocation."
-  report_add "PostgreSQL version and quota" UNKNOWN "Regional version support, pgvector availability, quota and allocation require separate verification."
 }
 
 command_diagnose() {
   local tool missing=false bicep=false
   local diagnose_location=""
   local -A available=()
-  report_step "Checking local tools and configuration"
   if [[ -n ${SETTINGS_ERROR:-} ]]; then
     report_add "azd environment" UNKNOWN "Cannot fully read the selected azd environment; inspect its configuration directly."
   fi
-  for tool in git az azd kubectl kubelogin; do
+  local -a required=(git az azd kubectl kubelogin cmp)
+  if [[ $skip_postgres != true && -z ${env_values[POSTGRES_ADMIN_PASSWORD]:-} ]]; then required+=(openssl tr); fi
+  for tool in "${required[@]}"; do
     if command -v "$tool" >/dev/null 2>&1; then
       available[$tool]=true
       report_add "$tool" PASS "Available on PATH."
@@ -171,6 +267,16 @@ command_diagnose() {
       report_add "$tool" FAIL "Install the required tool and ensure it is on PATH."
     fi
   done
+  if [[ ${available[git]} == true ]]; then
+    if run_capture "$work/diagnose-version.txt" 20 git --version && [[ -s $work/diagnose-version.txt ]]; then
+      report_add "Git version" PASS "Git responds to its version command."
+    else report_add "Git version" FAIL "Git did not respond to its version command."; fi
+  fi
+  if [[ ${available[openssl]-} == true ]]; then
+    if run_capture "$work/diagnose-version.txt" 20 openssl version && [[ -s $work/diagnose-version.txt ]]; then
+      report_add "OpenSSL version" PASS "OpenSSL responds to its version command."
+    else report_add "OpenSSL version" FAIL "OpenSSL did not respond to its version command."; fi
+  fi
   if [[ ${available[azd]} == true ]]; then
     if run_capture "$work/diagnose-version.txt" 20 azd version && [[ -s $work/diagnose-version.txt ]]; then
       report_add "azd version" PASS "The installed tool responds to its version command."
@@ -211,15 +317,16 @@ command_diagnose() {
   diagnose_regions
   # A potential plaintext password must not appear in jq's process arguments.
   diagnose_checks configuration \
-    '{aks: $aks, pg_version: $pg_version, pg_sku: $pg_sku, pg_tier: $pg_tier, ai_mode: $ai_mode, phase: $phase, secret: $secret} | configuration_checks' -n \
+    '{aks: $aks, pg_version: $pg_version, pg_sku: $pg_sku, pg_tier: $pg_tier, ai_mode: $ai_mode, phase: "true", secret: $secret} |
+     configuration_checks | select(.name != "AI model compatibility" and .name != "AI mode") |
+     select($skip != "true" or (.name | startswith("PostgreSQL") | not) or .name == "PostgreSQL administrator secret")' -n \
     --arg aks "${settings[AKS_KUBERNETES_VERSION]}" \
     --arg pg_version "${settings[POSTGRES_VERSION]}" \
     --arg pg_sku "${settings[POSTGRES_SKU_NAME]}" --arg pg_tier "${settings[POSTGRES_SKU_TIER]}" \
     --arg ai_mode "${settings[AZURE_AI_MODE]}" \
-    --arg phase "${env_values[PROVISION_POSTGRES]-}" \
+    --arg skip "$skip_postgres" \
     --rawfile secret <(printf '%s' "${env_values[POSTGRES_ADMIN_PASSWORD]-}")
   if [[ $bicep == true ]]; then
-    report_step "Compiling infrastructure and rendering manifests"
     if run_capture "$work/diagnose-template.txt" 60 env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no \
       AZURE_CORE_COLLECT_TELEMETRY=no az bicep build --file "$root/infra/main.bicep" --stdout \
       && [[ -s $work/diagnose-template.txt ]]; then
@@ -249,27 +356,13 @@ command_diagnose() {
       diagnose_checks "kubectl version" 'kubectl_version_check($target)' \
         --arg target "${settings[AKS_KUBERNETES_VERSION]}" "$work/diagnose-kubectl.json"
     else
-      report_add "kubectl version" UNKNOWN "Cannot inspect the client version; compatibility is not verified."
+      report_add "kubectl version" FAIL "Cannot run kubectl to inspect its client version."
     fi
   fi
-  if [[ $check_refs == true || $app_ref_set == true || $flow_ref_set == true ]]; then
-    command_refs
-  else
-    report_add "source refs" UNKNOWN "Run diagnose --check-refs to verify both selected sources."
+  if diagnose_has_blockers; then
+    report_add "online checks" UNKNOWN "Source and Azure checks were skipped until local blockers are resolved."
+    return
   fi
-  report_add "application workloads" FAIL "Application Deployments, Services, probes, bootstrap Jobs, NetworkPolicies, Gateway and HTTPRoute are not implemented."
-  report_add "application bootstrap" UNKNOWN "Installation model catalog, derivation registry, OIDC, separate database roles, grants and DSN handoff are not implemented or verified."
-  report_add "source image builds" UNKNOWN "Clean source image builds and immutable digests are not verified."
-  report_add "public hostname and TLS" UNKNOWN "Customer hostname/certificate or explicitly opted-in managed-domain Gateway configuration is not verified."
-  if [[ $managed_domain == true ]]; then
-    report_add "managed domain prerequisites" UNKNOWN "Preview consent, regional support, Gateway and add-on configuration remain unverified."
-  fi
-  if [[ $check_azure == true ]]; then
-    if [[ ${available[az]} == true ]]; then
-      diagnose_live
-    else
-      report_add "Azure context" UNKNOWN "Read-only Azure checks require Azure CLI; no sign-in or context changes were attempted."
-    fi
-  fi
-  report_add "Azure readiness" UNKNOWN "Full permissions, services, model compatibility, network and system/surge headroom, and live capacity are not verified."
+  command_refs
+  diagnose_live
 }
