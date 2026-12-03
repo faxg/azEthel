@@ -19,7 +19,7 @@ walk(if type == "string" then clean else . end)
       (.checks[] | if $rich then
         "### \(.status)  \(.name | literal)\n\n\(.detail | literal)\n"
       else "\(.status + "       " | .[0:7]) \(.name): \(.detail)" end),
-      (if .command == "doctor" or .command == "refs" then
+      (if .command == "diagnose" or .command == "refs" then
         if .ready then "\nAll requested checks passed."
         else "\nNot ready to deploy. FAIL and UNKNOWN checks need attention." end
       else empty end), ""
@@ -38,7 +38,7 @@ walk(if type == "string" then clean else . end)
       else empty end),
       (.exclusions[] | "- UNKNOWN " + literal), "",
       "TOTAL UNKNOWN: this is a partial baseline, not a total for the final deployed footprint.", ""
-    elif .command == "doctor" then
+    elif .command == "diagnose" then
       "Cost estimate: not run automatically; run ./azethel estimate.", ""
     else empty end
   elif $section == "steps" then

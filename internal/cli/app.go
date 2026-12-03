@@ -67,7 +67,7 @@ func (a *App) Execute(ctx context.Context, request Request) int {
 			return 1
 		}
 		return 0
-	case "doctor", "refs", "estimate", "price":
+	case "diagnose", "refs", "estimate", "price":
 	default:
 		fmt.Fprintln(a.errOut, "Error: unknown check-worker operation.")
 		return 2
@@ -101,7 +101,7 @@ func (a *App) Execute(ctx context.Context, request Request) int {
 func (a *App) runReport(ctx context.Context, request Request) report {
 	name := request.Command
 	r := report{Command: name, Checks: []Check{}, Settings: []Setting{}, NextSteps: []string{}}
-	options := doctorOptions{
+	options := diagnoseOptions{
 		checkRefs: request.CheckRefs, checkAzure: request.CheckAzure,
 		managedDomain: request.ManagedDomain, appRef: request.AppRef, flowRef: request.FlowRef,
 	}
@@ -120,8 +120,8 @@ func (a *App) runReport(ctx context.Context, request Request) report {
 	}
 	settings, values := resolveSettings(env, request.Overrides)
 	r.Settings = settings
-	if name == "doctor" {
-		r.Checks = a.doctorChecks(ctx, options, values, env, envErr)
+	if name == "diagnose" {
+		r.Checks = a.diagnoseChecks(ctx, options, values, env, envErr)
 		r.NextSteps = nextSteps(r.Checks, options.checkRefs || options.appRef != nil || options.flowRef != nil)
 	} else {
 		r.Command, r.Settings = "estimate", nil
@@ -146,6 +146,6 @@ func (a *App) runReport(ctx context.Context, request Request) report {
 		cancel()
 		r.Cost = &estimate
 	}
-	r.Ready = name == "doctor" && allPassed(r.Checks)
+	r.Ready = name == "diagnose" && allPassed(r.Checks)
 	return r
 }

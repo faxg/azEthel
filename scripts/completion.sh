@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 completion() {
-  local commands='doctor refs estimate menu az azd version completion'
+  local commands='diagnose refs estimate menu ui az azd version completion'
   local options='--help --output --no-color --no-progress --location --ai-location --kubernetes-version --postgres-version --postgres-sku-name --postgres-sku-tier --ai-mode --app-ref --flow-ref --check-refs --check-azure --managed-domain'
   case "$1" in
     bash)

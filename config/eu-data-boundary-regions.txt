@@ -5,7 +5,7 @@
 # https://azure.microsoft.com/explore/global-infrastructure/geographies
 #
 # This is a deployment policy allowlist, not proof that every Azure service is
-# available or covered identically in every region. `azethel doctor` and the
+# available or covered identically in every region. `azethel diagnose` and the
 # deployment preflight must validate the selected services and processing SKU.
 
 austriaeast

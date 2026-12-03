@@ -26,19 +26,17 @@ the target; planned behavior is not evidence that a deployment path exists.
 ### Verified checkpoint
 
 - **Repository:** [faxg/azEthel](https://github.com/faxg/azEthel), branch `main`.
-  The historical published Python-image baseline checked for this handoff was
-  `d7b87c4` (`prep done`). The replacement Go/Features image has not been built
-  or accepted. Commit and push the current container and documentation changes
-  before rebuilding the Codespace.
-- **CLI:** `doctor`, `refs`, `estimate`, and raw `az`/`azd` passthrough use a
+  The current Dev Container image has not been built or accepted. Commit and
+  push intended changes before rebuilding the Codespace.
+- **CLI:** `diagnose`, `refs`, `estimate`, and raw `az`/`azd` passthrough use a
   Bash + Gum public entry point. Gum supplies the ASCII-logo styling, guided
   menu, report formatting, static summary tables and animated progress.
+  With no arguments, the CLI shows help; `menu` and its `ui` alias open the menu.
   The private Go JSON worker preserves tested validation, bounded subprocesses,
   HTTP handling and exact-decimal pricing; it has no UI or CLI framework.
   Shell completion, version reporting and `--output json` remain available.
   Raw passthrough output and exit codes are preserved.
-  `doctor` returns nonzero for FAIL or UNKNOWN results. Python CLI sources,
-  packaging, dependencies, tests, and the obsolete Bash lifecycle tool were removed.
+  `diagnose` returns nonzero for FAIL or UNKNOWN results.
 - **Developer environment:** the shared
   [devcontainer configuration](../.devcontainer/devcontainer.json) and
   [Dockerfile](../.devcontainer/Dockerfile) use a digest-pinned Microsoft Go 1.27
@@ -63,16 +61,11 @@ the target; planned behavior is not evidence that a deployment path exists.
   privileged mode, host Docker socket, or Azure/Kubernetes credential-directory
   mounts are configured. Startup does not sign in, register providers,
   provision resources, or apply manifests.
-- **Historical local evidence (previous Python image):** that Linux x86-64
-  image built successfully. All **51
-  tests**, `pip check`, CLI help and Azure passthrough, Bicep compilation,
-  Kustomize rendering, and tool-version checks passed with the real checkout
-  mounted read-only and network access disabled. The repository launcher also
-  passed from a login shell. These results do not validate the replacement
-  Go/Features image. The native Go regression suite and builds pass in the
-  current workspace, but a fresh image build, automatic setup,
-  and complete rebuilt-container gate remain pending. ARM64 and hosted
-  Codespaces acceptance remain unverified.
+- **Local validation:** post-create setup, Go worker and shell regression
+  tests, race tests, vet, module verification, and ShellCheck pass in the
+  current workspace. This does not validate the Dev Container image:
+  a fresh build, automatic setup in that image, and its complete acceptance
+  gate remain pending. ARM64 and hosted Codespaces acceptance remain unverified.
 - **Infrastructure:** `azure.yaml` is infrastructure-only and references
   `infra/main.bicep`. Its network, shared resources, identities, AKS, and
   optional PostgreSQL modules are connected. PostgreSQL remains deliberately
@@ -90,7 +83,7 @@ the target; planned behavior is not evidence that a deployment path exists.
 ### Switching to Codespaces
 
 1. Commit and push all intended changes to `main`. Codespaces reads the
-   published repository, not this Windows checkout's uncommitted files.
+   published repository, not uncommitted local files.
 2. [Create a Codespace](https://codespaces.new/faxg/azEthel?quickstart=1)
    from `main`, or connect VS Code to it. Wait for the image build and editor
    extension installation to finish. An existing Codespace needs the latest
@@ -124,15 +117,15 @@ manifests without explicit operator approval.
 For later read-only Azure checks, authenticate `az` and `azd` separately using
 the approved flow, confirm subscription and tenant, and configure matching azd
 targets as described in the [README](../README.md#staged-infrastructure-provisioning).
-The CLI defaults do not persist azd configuration. `./azethel doctor --check-azure`
+The CLI defaults do not persist azd configuration. `./azethel diagnose --check-azure`
 does not switch contexts or make Azure changes; required UNKNOWN results
 remain blockers. Raw passthrough commands do not enforce deployment gates.
 
 ### Next development steps
 
-1. Rebuild the Go/Features container, wait for automatic Gum CLI/worker setup,
+1. Rebuild the Dev Container, wait for automatic Gum CLI/worker setup,
    then confirm the hosted Codespaces gate and Copilot availability. Record
-   actual results separately from the historical Python-image evidence.
+   actual results; local tests alone do not accept a rebuilt container.
 2. Resolve the [ETHEL inputs](ethel-alignment.md): version-compatible model
    catalog and derivation/document-processing configuration, separate
    migration/runtime database roles and secure key/bootstrap handoff,
@@ -769,7 +762,7 @@ streams, working directory, environment, arguments, signals and exit status.
 ### 9.2 Subscription checks
 
 The following is the required future guarded deployment preflight, not a
-claim that every check is implemented. `./azethel doctor` currently implements
+claim that every check is implemented. `./azethel diagnose` currently implements
 the partial, read-only checks described in the checkpoint above; there is no
 deployment entry point that enforces the full list yet.
 
@@ -820,7 +813,7 @@ Provider set:
 Report **pass / fail / unknown** with remediation. Missing tools, project
 artifacts, invalid refs, known incompatibilities and unverifiable required
 settings block deployment. Distinguish quota/permission query failure from a
-negative result. Live capacity cannot be guaranteed. `doctor` performs no
+negative result. Live capacity cannot be guaranteed. `diagnose` performs no
 registration or other writes; previews and provider registrations require
 explicit operator consent. `--dry-run` prints scope and intended work without
 mutations, and does not stand in for Azure what-if.
@@ -829,7 +822,7 @@ mutations, and does not stand in for Azure what-if.
 
 The future guarded workflow must stop before partial application deployment
 when the following conditions hold. Today's raw `./azethel azd up` is not that
-workflow and does not automatically run `doctor`:
+workflow and does not automatically run `diagnose`:
 
 - required tools, IaC, workload files or configuration are missing;
 - role assignments cannot be created;
@@ -854,9 +847,9 @@ not implement this orchestration or automatically enforce these gates.
 ```mermaid
 flowchart LR
     User[Operator] --> CLI[azethel CLI]
-    CLI --> Doctor[doctor<br/>tools, auth, project, regions]
-    Doctor -->|valid| AZD[Azure Developer CLI]
-    Doctor -->|actionable failure| Stop[Stop before Azure changes]
+    CLI --> Diagnose[diagnose<br/>tools, auth, project, regions]
+    Diagnose -->|valid| AZD[Azure Developer CLI]
+    Diagnose -->|actionable failure| Stop[Stop before Azure changes]
 
     AZD --> Up[azd up]
     AZD --> AppDeploy[azd deploy ethelapp]
@@ -1026,8 +1019,7 @@ azEthel/
 Still planned: model/derivation configuration, Foundry provisioning,
 bootstrap image/package and Jobs, application workloads, and deployment hooks.
 Shared ACR, Key Vault, monitoring, and Storage are currently grouped in
-`shared.bicep`, not separate modules. The obsolete Bash lifecycle tool and
-Python implementation have been removed.
+`shared.bicep`, not separate modules.
 
 Keep one command runner with bounded timeouts, cancellation, actionable
 errors, and secret redaction. Avoid retrying uncertain mutations. Keep prompts
@@ -1044,7 +1036,7 @@ selected AI region. Separate fixed and usage-based costs; clearly label
 unknowns instead of presenting a false total. Bound log retention and use
 explicit teardown for disposable environments.
 
-Implementation status: `doctor` (when a region is explicitly selected) and
+Implementation status: `diagnose` (when a region is explicitly selected) and
 the standalone `estimate` command price the Linux app node at 730 hours/month
 and currently matchable AKS Automatic charges, ACR Basic, 50 GB Hot LRS Blob
 data, 5 GB Log Analytics ingestion, 128 GB PostgreSQL storage, and compute for
@@ -1084,13 +1076,10 @@ kubectl version --client --output json
 kubelogin --version
 ```
 
-All commands must exit zero; Azure CLI output must be valid JSON. The
-previous Python-based Linux x86-64 image passed its gate with 51 tests on
-2026-12-03; those results are historical, not acceptance of the replacement
-Go/Features image. Its build and full gate remain pending. Wait for automatic
-setup, run the gate in the rebuilt container, and confirm Copilot is installed
-and usable. A
-successful gate establishes developer-tooling readiness only, not Azure RBAC,
+All commands must exit zero; Azure CLI output must be valid JSON. The current
+image build and full gate remain pending. Wait for automatic setup, run the
+gate in the rebuilt container, and confirm Copilot is installed and usable.
+A successful gate establishes developer-tooling readiness only, not Azure RBAC,
 capacity, source image build success, or application deployment readiness.
 ARM64 and hosted Codespaces results remain unverified until actually run.
 
@@ -1162,10 +1151,9 @@ ARM64 and hosted Codespaces results remain unverified until actually run.
 
 ### Phase 3 - Static validation
 
-- [x] Record historical Python-image Linux x86-64 build/acceptance results:
-  all 51 tests, launcher smoke including login-shell invocation, Bicep build,
-  and Kustomize render. These do not accept the replacement image.
-- [ ] Build the Go/Features image, wait for automatic Gum CLI/worker setup,
+- [x] Validate local Gum CLI/worker setup, regression and race tests, vet,
+  module checksums, and ShellCheck. These do not accept the container image.
+- [ ] Build the Dev Container image, wait for automatic Gum CLI/worker setup,
   and pass the complete developer-environment gate.
 - [ ] Re-run the developer-environment gate in hosted Codespaces and confirm
   Copilot installation/sign-in. ARM64 has not been tested.

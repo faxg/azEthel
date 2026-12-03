@@ -11,12 +11,12 @@ import (
 	"time"
 )
 
-type doctorOptions struct {
+type diagnoseOptions struct {
 	checkRefs, checkAzure, managedDomain bool
 	appRef, flowRef                      *string
 }
 
-func (a *App) doctorChecks(ctx context.Context, options doctorOptions, v, env map[string]string, envErr error) []Check {
+func (a *App) diagnoseChecks(ctx context.Context, options diagnoseOptions, v, env map[string]string, envErr error) []Check {
 	var checks []Check
 	add := func(name string, status Status, detail string) { checks = append(checks, Check{name, status, detail}) }
 	available := map[string]bool{}
@@ -137,7 +137,7 @@ func (a *App) doctorChecks(ctx context.Context, options doctorOptions, v, env ma
 	if options.checkRefs || options.appRef != nil || options.flowRef != nil {
 		checks = append(checks, sourceChecks(ctx, a.runner, a.sources, options.appRef, options.flowRef)...)
 	} else {
-		add("source refs", Unknown, "Run doctor --check-refs to verify both selected sources.")
+		add("source refs", Unknown, "Run diagnose --check-refs to verify both selected sources.")
 	}
 	if options.checkAzure && ctx.Err() == nil {
 		permittedLocation := ""
@@ -178,7 +178,7 @@ func nextSteps(checks []Check, sourceRequested bool) []string {
 		steps = append(steps, "Check Bicep CLI; installation help:\n  "+bicepInstallURL)
 	}
 	if !sourceRequested {
-		steps = append(steps, "Verify source refs: ./azethel doctor --check-refs (keep your other options).")
+		steps = append(steps, "Verify source refs: ./azethel diagnose --check-refs (keep your other options).")
 	} else if sourceFailed {
 		steps = append(steps, "Resolve the source errors above and rerun the same command.")
 	}

@@ -52,10 +52,10 @@ may include its own Python runtime; that is managed by its installer, not azEthe
 The first build and automatic setup require internet access and may take
 several minutes. For an existing Codespace or Dev Container, run **Codespaces:
 Rebuild Container** or **Dev Containers: Rebuild Container**; setup runs
-automatically afterward. Changing the configuration does not add Go to the
-current running container. Previous Python-image acceptance results do not
-validate this new image. Codespaces prebuilds can amortize image creation
-without adding unrelated tools.
+automatically afterward. Changing the configuration does not update a running
+container. A fresh image build and complete rebuilt-container acceptance gate
+remain unverified. Codespaces prebuilds can amortize image creation without
+adding unrelated tools.
 
 GitHub Copilot and Copilot Chat are declared for automatic editor extension
 installation in new Codespaces and Dev Containers. Sign in with an entitled
@@ -82,14 +82,30 @@ azd environment in [staged infrastructure provisioning](#staged-infrastructure-p
 The root `azethel` script owns command flow and uses Gum for terminal UX:
 branding, menus, Markdown rendering, tables, and animated progress.
 The existing validation, HTTP, Git, and exact-decimal pricing logic lives in
-the private `.build/azethel-core` JSON worker. There is no custom Go terminal
-framework, Cobra dependency, or build on invocation. Shell edits take effect
+the private `.build/azethel-core` JSON worker. The worker has no terminal UI or
+CLI framework, and there is no build on invocation. Shell edits take effect
 immediately; rebuild the worker explicitly after changing Go sources.
 Public commands need Bash and jq; terminal styling and menus also need Gum.
 Go is needed only for development/setup, not normal invocation.
 Rebuild the container after changing tool versions. The restricted Docker build context contains only the
 Dockerfile, not application sources, local credentials, Git history, or host
 environments. Go builds read sources from the mounted checkout.
+
+The maintained project layout is:
+
+| Path | Purpose |
+|---|---|
+| [`azethel`](azethel), [`scripts/`](scripts/) | Bash/Gum commands, completion, and jq report rendering |
+| [`cmd/azethel-core/`](cmd/azethel-core/), [`internal/cli/`](internal/cli/), [`go.mod`](go.mod), [`go.sum`](go.sum) | Private Go checks/pricing worker, regression tests, and module dependencies |
+| [`.build/`](.build/) | Generated worker executable; rebuilt by post-create setup |
+| [`.devcontainer/`](.devcontainer/) | Tool installation and checkout setup |
+| [`config/`](config/) | Shared regional policy |
+| [`azure.yaml`](azure.yaml), [`infra/`](infra/), [`k8s/`](k8s/) | azd entry point, Bicep modules, and Kustomize manifests |
+| [`.azure/`](.azure/) | Tracked architecture documents and ignored local azd environment state |
+
+The only project runtime build artifact is `.build/azethel-core`
+(`.build/azethel-core.exe` on Windows). Local azd environment files are not
+disposable build artifacts; preserve them and keep them out of source control.
 
 Startup never signs in, registers providers, provisions Azure resources,
 or applies Kubernetes manifests. No host Docker socket or Azure/Kubernetes
@@ -98,7 +114,7 @@ container; sign-in state is not guaranteed to survive rebuilding. Codespaces
 and later Azure deployments may incur charges.
 
 **Tooling-ready is not deployment-ready:** the application workloads and
-other deployment gates described above remain unfinished. `./azethel doctor`
+other deployment gates described above remain unfinished. `./azethel diagnose`
 still reports those blockers; do not provision or apply the overlay yet.
 The following optional local acceptance checks validate a rebuilt container
 after automatic setup; they are not required setup steps. No Azure sign-in
@@ -150,7 +166,7 @@ go build -o .build/azethel-core.exe ./cmd/azethel-core
 
 Use the public `./azethel` script, not the internal worker directly. The worker
 accepts JSON requests on stdin and emits JSON reports; it has no user-facing
-command parser or UI. Keep the checkout available for `doctor`'s project/policy
+command parser or UI. Keep the checkout available for `diagnose`'s project/policy
 checks and run from the checkout or a subdirectory. See [go.mod](go.mod) and
 [go.sum](go.sum) for the worker's module requirements and checksums.
 
@@ -160,20 +176,20 @@ From the checkout root:
 
 ```bash
 ./azethel --help
-./azethel doctor
-./azethel doctor --check-refs
+./azethel diagnose
+./azethel diagnose --check-refs
 ./azethel menu
 ```
 
-Start with `doctor` to see tool and readiness checks; add `--check-refs` to
+Start with `diagnose` to see tool and readiness checks; add `--check-refs` to
 verify the pinned App and Flow source refs over Git. Neither command signs in
 or changes Azure resources. If a region is supplied by option or environment,
-`doctor` also queries the public Azure Retail Prices API; with the default
+`diagnose` also queries the public Azure Retail Prices API; with the default
 region it skips the lookup to keep the initial check quick. Run
 `./azethel estimate` to look up prices. No Azure subscription is needed for
 these first checks.
 
-The read-only `doctor` and `estimate` commands use these initial defaults:
+The read-only `diagnose` and `estimate` commands use these initial defaults:
 
 | Setting | Default |
 |---|---|
@@ -191,10 +207,10 @@ models are not implemented or verified. Check versions, quotas, model
 availability, and regional support before deployment.
 
 Results are summarized as **PASS** (checked), **FAIL** (needs attention), or
-**UNKNOWN** (not verified). `doctor` exits nonzero if any check is FAIL or
+**UNKNOWN** (not verified). `diagnose` exits nonzero if any check is FAIL or
 UNKNOWN. In this unfinished project, missing workloads and unverified
 deployment inputs are expected; do not provision or apply the overlay.
-Follow the displayed next steps and use `./azethel doctor --help` for options.
+Follow the displayed next steps and use `./azethel diagnose --help` for options.
 
 For the full local tool check, install [Git](https://git-scm.com/install/),
 [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) 2.86.0 or
@@ -202,7 +218,7 @@ later with [Bicep](https://learn.microsoft.com/azure/azure-resource-manager/bice
 [Azure Developer CLI](https://aka.ms/install-azd),
 [kubectl](https://kubernetes.io/docs/tasks/tools/), and
 [kubelogin](https://azure.github.io/kubelogin/install.html).
-You can run `doctor` before installing them; its next steps link directly to
+You can run `diagnose` before installing them; its next steps link directly to
 installation instructions for missing tools and Bicep troubleshooting.
 
 For source checks alone, use
@@ -217,24 +233,25 @@ source layout, not image build success or runtime compatibility.
 Interactive commands display an ASCII logo and use Gum's styled Markdown,
 readiness summary tables, and animated spinners around real work. There are no
 artificial splash-screen delays or handwritten animation loops.
-Running `./azethel` in an interactive terminal opens a Gum menu; `./azethel menu`
-opens it explicitly, with a region input for estimates. The menu exposes only
-existing read-only operations; it never signs in or starts deployments.
-Without an interactive terminal, no arguments prints help instead of prompting.
+Running `./azethel` without arguments always shows help. Use `./azethel menu`
+or its alias `./azethel ui` to open the Gum menu explicitly, with a region input
+for estimates. The menu exposes only existing read-only operations; it never
+signs in or starts deployments. The ASCII logo appears once, with the subtitle
+`Ethel on Azure / command line tools`; there are no additional taglines.
 Redirected output stays plain, with no animation, color, or runtime logo.
 `NO_COLOR` or `--no-color` disables color; `--no-progress` disables animation;
-`TERM=dumb` selects plain output. Explicit commands remain noninteractive.
+`TERM=dumb` selects plain output. Report commands remain noninteractive.
 
 For automation, reports support `--output json` (or `-o json`) without Gum.
 JSON stdout contains exactly one report with `command`, `ready`, `settings`
 (including each value's source), `checks`, optional `cost`, and `next_steps`.
 Secrets and subscription/tenant IDs are not included. `estimate` is informational:
 it exits zero even when individual prices or the total remain UNKNOWN; `ready`
-is always false for estimates. `doctor` and `refs` exit 1 for FAIL or UNKNOWN,
+is always false for estimates. `diagnose` and `refs` exit 1 for FAIL or UNKNOWN,
 usage errors exit 2, and interrupted commands exit 130.
 
 ```bash
-./azethel doctor --output json
+./azethel diagnose --output json
 ./azethel estimate --output json
 ./azethel version
 ./azethel --version
@@ -268,7 +285,7 @@ install them automatically.
 These are **raw passthrough commands**, not the planned guarded deployment
 workflow: `./azethel azd provision`, `./azethel azd up`, and
 `./azethel azd down` perform the same potentially chargeable or destructive
-operations as their native counterparts, without running `doctor` first.
+operations as their native counterparts, without running `diagnose` first.
 The deployment gates and two-phase secret setup below still apply; application
 deployment is not ready.
 
@@ -276,7 +293,7 @@ For optional, read-only subscription checks, use the displayed defaults or
 override any settings:
 
 ```bash
-./azethel doctor --check-refs --check-azure \
+./azethel diagnose --check-refs --check-azure \
   --location westeurope --ai-location westeurope \
   --kubernetes-version 1.36 --postgres-version 16 \
   --postgres-sku-name Standard_D2s_v3 --postgres-sku-tier GeneralPurpose \
@@ -296,9 +313,9 @@ allocation, and workload configuration can remain `UNKNOWN`. A successful
 quota/SKU check never guarantees capacity. The managed-domain preview check
 (`--managed-domain`) does not grant consent, install extensions, or register
 anything. No command silently changes refs, sizes, regions, providers, or
-features. Options passed to `doctor` do not configure `azd`.
+features. Options passed to `diagnose` do not configure `azd`.
 
-`doctor` also shows a monthly Azure retail cost estimate when a region is
+`diagnose` also shows a monthly Azure retail cost estimate when a region is
 explicitly selected in an option or environment. Run the same read-only
 estimate separately with `./azethel estimate`; it uses the displayed
 environment values or defaults unless options override them. It prices
@@ -345,7 +362,7 @@ azd env set POSTGRES_ADMIN_PASSWORD ""
 azd provision
 ```
 
-Run `doctor --check-azure` with the same explicit values before provisioning.
+Run `diagnose --check-azure` with the same explicit values before provisioning.
 Regional service support, permissions, quotas, and availability must be
 reviewed; read-only checks do not register providers or guarantee capacity.
 
@@ -387,8 +404,7 @@ workflow until deployment readiness is complete.
 
 `azure.yaml` is infrastructure-only. There is no `azethel up`, application
 build/deploy hook, or successful app smoke test yet. See the plan for the
-remaining gates, including the synchronous chat timeout risk. The obsolete
-Bash lifecycle implementation and Python CLI have been removed.
+remaining gates, including the synchronous chat timeout risk.
 
 Readiness collection is shared separately from Gum presentation so a future
 deployment entry point can reuse it. A Deploy to Azure button would still need
