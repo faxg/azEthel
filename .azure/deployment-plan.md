@@ -2,8 +2,8 @@
 
 > **Status:** Architecture approved; development tooling implemented and locally
 > validated. The Codespaces/Dev Container installs Azure/Kubernetes tools;
-> post-create setup validates the Gum shell CLI and builds its private JSON
-> check worker. Source checks, azd/Bicep
+> post-create setup validates the Bash/Gum CLI with shell-native tests.
+> Source checks, azd/Bicep
 > foundation, staged PostgreSQL secret parameter, Kustomize namespace/static
 > app-node pool, and partial read-only Azure preflight exist. Foundry,
 > application workloads, secure DB/bootstrap automation, and full deployment
@@ -14,7 +14,7 @@
 > **ETHEL alignment:** See the [open questions and deviations log](ethel-alignment.md).
 
 Revised: 2026-12-03. Infrastructure decisions are unchanged; the operator CLI
-now uses Bash + Gum with a private JSON check worker. This plan includes the
+now uses Bash + Gum and native tools directly, without a private worker. This plan includes the
 current development checkpoint and Codespaces handoff.
 
 ## Current implementation and Codespaces handoff
@@ -32,38 +32,39 @@ the target; planned behavior is not evidence that a deployment path exists.
   Bash + Gum public entry point. Gum supplies the ASCII-logo styling, guided
   menu, report formatting, static summary tables and animated progress.
   With no arguments, the CLI shows help; `menu` and its `ui` alias open the menu.
-  The private Go JSON worker preserves tested validation, bounded subprocesses,
-  HTTP handling and exact-decimal pricing; it has no UI or CLI framework.
+  Sourced Bash handlers own bounded tool execution, refs and readiness.
+  jq checks structured responses and computes explicitly approximate prices.
+  Pricing runs only through `estimate`, never implicitly through `diagnose`.
   Shell completion, version reporting and `--output json` remain available.
   Raw passthrough output and exit codes are preserved.
   `diagnose` returns nonzero for FAIL or UNKNOWN results.
 - **Developer environment:** the shared
   [devcontainer configuration](../.devcontainer/devcontainer.json) and
-  [Dockerfile](../.devcontainer/Dockerfile) use a digest-pinned Microsoft Go 1.27
-  Bookworm image. Exact-version Features install Azure CLI/Bicep, azd,
+  [Dockerfile](../.devcontainer/Dockerfile) use a digest-pinned general-purpose
+  Microsoft Bookworm image. Exact-version Features install Azure CLI/Bicep, azd,
   and kubectl; the Dockerfile adds checksum-verified Azure kubelogin and
-  Gum 2.0.2, plus jq and ShellCheck. Helm and Minikube are disabled. The automatic
-  [post-create hook](../.devcontainer/setup.sh) downloads and verifies Go modules,
-  lints the shell, runs regression tests, builds the JSON worker, and
+  Gum 2.0.2, plus jq, curl, coreutils, ShellCheck and Bats-core.
+  Helm and Minikube are disabled. The automatic
+  [post-create hook](../.devcontainer/setup.sh) lints the composed shell
+  application, runs Bats/real-Gum regression tests, and
   smoke-tests CLI help and version as `vscode`.
   `waitFor: postCreateCommand` prevents attachment before setup completes.
   No manual setup, activation, Python feature, or venv is needed.
   Azure CLI may retain its own installer-managed Python runtime.
 - **Portable invocation:** use `./azethel` from the repository root. Bash and
   jq provide command flow and structured data; Gum owns terminal presentation.
-  Normal invocation never runs Go or downloads dependencies. Setup builds
-  `.build/azethel-core` once; rebuild it explicitly after Go edits.
-  Missing dependencies fail with actionable instructions. Go modules and
-  checksums are checked in; only the private worker needs Go during development.
+  There is no Go source, worker, module manifest, or build step.
+  Missing dependencies fail with actionable instructions; source edits apply
+  immediately. Source pins and build contracts live in `config/sources.json`.
 - **Isolation:** image installation runs as root; development runs as the
   non-root `vscode` user, with `sudo` available. The restricted build context
   excludes host environments, Git history, and local configuration. No
   privileged mode, host Docker socket, or Azure/Kubernetes credential-directory
   mounts are configured. Startup does not sign in, register providers,
   provision resources, or apply manifests.
-- **Local validation:** post-create setup, Go worker and shell regression
-  tests, race tests, vet, module verification, and ShellCheck pass in the
-  current workspace. This does not validate the Dev Container image:
+- **Validation gate:** post-create setup uses `bash tests/run.sh` for composed
+  ShellCheck analysis and Bats CLI/domain/PTY tests. Local validation does not
+  validate the Dev Container image:
   a fresh build, automatic setup in that image, and its complete acceptance
   gate remain pending. ARM64 and hosted Codespaces acceptance remain unverified.
 - **Infrastructure:** `azure.yaml` is infrastructure-only and references
@@ -80,6 +81,74 @@ the target; planned behavior is not evidence that a deployment path exists.
   source-image build/deploy hooks, `azethel up`, a Deploy to Azure button,
   and successful end-to-end application smoke tests.
 
+### Shell-only CLI refactor
+
+The CLI removes the private Go worker in favor of direct Bash/Gum composition
+with existing command-line tools. The following policy governs intentional
+changes rather than requiring exact reproduction of the former implementation.
+
+Refactoring policy:
+
+- Prefer a simple, maintainable target design over strict compatibility.
+  Breaking command, schema, output, and calculation changes are allowed when
+  justified; current code and tests are references, not an immutable contract.
+- Retain, adapt, or retire tests according to intended behavior. Explain
+  removed coverage; do not weaken assertions merely to conceal a failure.
+- Pricing may be explicitly approximate and partial, using jq arithmetic.
+  Exact-decimal parity is not required; do not add bc or a special jq build
+  solely to emulate the old worker. Define rounding and test realistic
+  examples with suitable tolerances. Invalid or ambiguous prices remain
+  UNKNOWN, not a zero or an invented total.
+- Prefer explicit command responsibilities: diagnose for readiness, refs for
+  source verification, estimate for pricing. Diagnose no longer performs
+  implicit price lookups or staged worker/pricing requests.
+- Preserve confidentiality, read-only checks, bounded execution, raw
+  passthrough integrity, and honest reporting of unverified prerequisites.
+  Do not replace the Go worker with another language worker or framework.
+- Log meaningful implementation changes here: status/date, affected area,
+  old/new behavior, rationale/tradeoffs, tests added/adapted/retired, actual
+  verification, and remaining limitations. Report breaking changes and
+  outstanding decisions at delivery.
+
+#### CLI refactoring change log
+
+| Date | Status | Change | Rationale / verification |
+|---|---|---|---|
+| 2026-12-03 | Planning policy updated | Replace parity-at-all-costs with explicit target behavior and documented breaking changes. | Avoid preserving complexity solely for old tests; no runtime or test changes made. |
+| 2026-12-03 | Implemented | Replace the Go worker/JSON request protocol with sourced Bash handlers and jq response filters. | No custom worker, build, Go dependency, or alternate runtime path; shell-native CLI/domain tests replace Go-specific tests. |
+| 2026-12-03 | Implemented | Use explicitly approximate jq pricing without a mandatory decimal toolchain. | Floating-point results are planning estimates, not exact billing amounts; exact-decimal implementation-specific assertions are retired in favor of realistic calculations and invalid/ambiguous response tests. |
+| 2026-12-03 | Implemented | Mark cost JSON `approximate: true`; round displayed amounts to nearest cent and the subtotal from unrounded amounts. | VM matching uses `armSkuName`. PostgreSQL compute maps D-series to GeneralPurpose and E-series to MemoryOptimized only, with exact mapped product selection; other families/tier mismatches remain UNKNOWN. Supported parsing bounds are 1-256 cores and version numbers 1-99. Numeric representations over 128 characters, exponents outside -100 to 100, or monetary values/subtotals above USD 1e12 are rejected. |
+| 2026-12-03 | Implemented | Bound pricing to one 120-second deadline with trusted-host HTTP validation. | Up to 20 pages per lookup, five-hop redirect chains and 8 MiB aggregate response bodies per lookup (at most 56 MiB across seven lookups). Expiry stops requests and returns all-UNKNOWN pricing without a subtotal; failed or ambiguous service lookups otherwise leave genuine partial prices available. Clock/HTTP fixtures test budgets, pagination, redirects, failures and numeric edge cases without long sleeps. |
+| 2026-12-03 | Implemented | Make estimate the sole pricing command; remove implicit diagnose pricing. | Removes staged price/report choreography. The former readiness-before-price ordering test is replaced by a no-pricing-call assertion. |
+| 2026-12-03 | Implemented | Version JSON drops Go runtime metadata and adds `ux: gum`. | Reports the shell application rather than a removed backend; version output has independent shell coverage. |
+| 2026-12-03 | Implemented | Move source pins and build markers into `config/sources.json`. | One authoritative data manifest; local Git fixtures cover annotated tags, SHAs, ambiguity, moved pins, hostile refs and missing contracts. |
+| 2026-12-03 | Implemented | Consolidate local/Azure readiness checks; remove redundant ACR-help and quota-extension probes. | Uses VM regional/family usage directly. Legacy/current AKS and flat/nested PostgreSQL responses are supported; missing, ambiguous or malformed metadata stays UNKNOWN. Unresolved workload/model/bootstrap gates remain blockers. |
+| 2026-12-03 | Implemented | Apply selected azd settings only after the allowlisted snapshot parses successfully; block live Azure checks on environment errors. | No evaluation, partial target, ID disclosure or raw stderr. Explicit empty options remain distinct from omitted options. Shell tests cover malformed snapshots, context matching, secret redaction and no pricing calls. |
+| 2026-12-03 | Implemented | Supervise bounded native commands and clean their timeout process groups on cancellation. | Gum still animates actual work. Real-Gum Ctrl-C and headless SIGTERM tests verify child termination, private-file cleanup and no partial report. Bash 4.4+ is required for associative arrays and reliable empty-array handling under nounset. |
+| 2026-12-03 | Implemented | Retire Go production/unit/RPC tests, module manifests and generated worker binary. | Behavioral coverage moves to Bats CLI, source, readiness, pricing and terminal tests. Private request/worker-build tests and exact-decimal string assertions are obsolete; public JSON, passthrough and failure/safety checks remain. |
+| 2026-12-03 | Implemented; image acceptance pending | General-purpose pinned container base; Bats/ShellCheck setup instead of Go downloads/builds. | Existing Azure/Gum pins retained. Fresh-image, ARM64, hosted Codespaces and Git Bash acceptance remain separate gates; no container runtime is available in this workspace. |
+| 2026-12-03 | Live smoke verified | Match the observed PostgreSQL compute product name, distinct from its storage product name. | The public API uses `PostgreSQL Flexible Server` for compute and `PostgreSQL Flex Server` for storage. A live-shape fixture covers the primary rate and duplicate-primary rejection. An actual default-region estimate priced all eight supported items; the total correctly remained UNKNOWN. |
+
+#### Local refactor acceptance
+
+- Post-create setup passed composed ShellCheck analysis, Bash syntax checks,
+  all **48 Bats tests**, and help/version smokes with the Go compiler excluded
+  from PATH and all project Go files/worker artifacts removed.
+- Actual read-only `diagnose --output json` produced one valid report, no
+  pricing, `ready: false`, and exit 1. Its application-workload failure and
+  unverified deployment prerequisites are expected, not hidden.
+- An actual public-API estimate priced all eight supported items, including
+  default PostgreSQL compute. It remained approximate and partial, with an
+  UNKNOWN total; no Azure authentication or resource mutation was performed.
+- Thirty isolated Linux headless help invocations measured **6.5 ms median,
+  8.4 ms p95**, versus the pre-refactor 6 ms / 9 ms baseline. No build,
+  download, persistent cache or artificial delay runs on launch.
+- `git diff --check` and stale worker/build-reference checks passed.
+- **Still pending:** a fresh Dev Container build and complete rebuilt-image
+  acceptance. This shared workspace has no Docker, Podman or Dev Container
+  executable. Hosted Codespaces, ARM64 and Windows/Git Bash acceptance are
+  also unverified. Shared host tooling and local azd state were preserved.
+
 ### Switching to Codespaces
 
 1. Commit and push all intended changes to `main`. Codespaces reads the
@@ -89,7 +158,7 @@ the target; planned behavior is not evidence that a deployment path exists.
    extension installation to finish. An existing Codespace needs the latest
    commits and **Codespaces: Rebuild Container**.
 3. The configuration declares `GitHub.copilot` and `GitHub.copilot-chat`
-   alongside Go, Bicep, and Kubernetes extensions. This is the supported
+   alongside Bicep and Kubernetes extensions. This is the supported
    [VS Code extension configuration](https://code.visualstudio.com/docs/devcontainers/containers#_managing-extensions),
    not a Copilot binary or credential baked into the Docker image. Sign in
    with an entitled GitHub account if prompted; organization policies still
@@ -99,7 +168,7 @@ the target; planned behavior is not evidence that a deployment path exists.
    [developer-environment acceptance gate](#developer-environment) from the
    repository root before Azure authentication or deployment. The image
    build installs tools; the post-create hook validates the Gum shell and
-   tests/builds its Go check worker.
+   runs shell-native regression tests; no application compilation is needed.
 5. This local Copilot SDK conversation, machine-local tools, and customizations
    are not guaranteed to transfer. Start a fresh chat with the prompt below
    if necessary. Do not copy tokens or local credential directories.
@@ -123,7 +192,7 @@ remain blockers. Raw passthrough commands do not enforce deployment gates.
 
 ### Next development steps
 
-1. Rebuild the Dev Container, wait for automatic Gum CLI/worker setup,
+1. Rebuild the Dev Container, wait for automatic Bash/Gum test setup,
    then confirm the hosted Codespaces gate and Copilot availability. Record
    actual results; local tests alone do not accept a rebuilt container.
 2. Resolve the [ETHEL inputs](ethel-alignment.md): version-compatible model
@@ -741,22 +810,22 @@ string, or token is an output.
 
 | Tool | Requirement | Current observation |
 |---|---|---|
-| Bash 4+, Gum 2.0.2, jq 1.6+ | Public CLI flow, rich terminal UX and JSON processing | Container installs Gum with verified amd64/arm64 checksums, plus jq and ShellCheck |
-| Go 1.26+ | Build/test the private JSON check worker during setup or after Go edits | Container Go 1.27; normal CLI invocation never builds or runs Go tooling |
+| Bash 4.4+, Gum 2.0.2, jq 1.6+, GNU coreutils | Direct shell flow, rich terminal UX, bounded commands and JSON processing | Container installs Gum with verified amd64/arm64 checksums plus jq/coreutils |
+| curl | Public retail pricing in estimate | Explicit bounded HTTPS requests; no pricing in diagnose |
+| ShellCheck, Bats-core 1.5+, util-linux script | Development validation and real-terminal tests | Shared `bash tests/run.sh` entry point; no compiler required |
 | Azure CLI | At least 2.86.0 for current local checks | Container pins and verified 2.94.0 |
 | Azure Developer CLI | Pin against the tested project and eventual hooks | Container pins and verified 1.40.1; deployment hooks remain unbuilt |
 | Bicep | Compile the checked-in infrastructure | Container pins and verified 0.49.2 through Azure CLI |
-| Git | Required for ref resolution and clean archives | 2.56.1 observed in the digest-pinned base image |
+| Git | Required for ref resolution and clean archives | Included in the general-purpose base; fresh image version/acceptance still pending |
 | `kubectl`, `kubelogin` | Compatible with selected AKS version and Entra exec auth | Container pins and verified 1.36.7 / 0.2.22; live cluster compatibility/access remain unverified |
 | Docker | Host prerequisite for a local Dev Container; not installed inside it | Codespaces supplies its host runtime. Future remote image builds still require ACR Tasks eligibility; no silent local-build fallback |
 
 Use `./azethel` from the checkout root. The shell composes Gum commands rather
-than implementing terminal components. The prebuilt `.build/azethel-core`
-worker accepts one JSON request and emits one JSON response; it owns checks,
-not the user experience. Gum is not required for redirected/JSON output.
-Build explicitly with `go build -o .build/azethel-core ./cmd/azethel-core`
-after changing Go sources. Shell edits apply immediately.
-Raw passthrough uses shell `exec`, without Gum or worker involvement, preserving
+than implementing terminal components. Command handlers call existing tools;
+jq filters validate responses and assemble one report for Gum/plain/JSON output.
+Gum is not required for redirected/JSON output. Shell edits apply immediately;
+there is no worker protocol or build step.
+Raw passthrough uses shell `exec`, without Gum involvement, preserving
 streams, working directory, environment, arguments, signals and exit status.
 
 ### 9.2 Subscription checks
@@ -766,7 +835,7 @@ claim that every check is implemented. `./azethel diagnose` currently implements
 the partial, read-only checks described in the checkpoint above; there is no
 deployment entry point that enforces the full list yet.
 
-Before creating chargeable resources, the shared Go preflight must:
+Before creating chargeable resources, the shared preflight must:
 
 1. verifies Azure CLI and `azd` authentication and active subscription;
 2. validates both selected regions against the checked-in EU Data Boundary
@@ -991,15 +1060,16 @@ azEthel/
 ├── .gitattributes
 ├── azethel
 ├── azure.yaml
-├── go.mod
-├── go.sum
 ├── README.md
-├── cmd/azethel-core/
 ├── scripts/
+│   ├── cli.sh, ui.sh, runtime.sh, settings.sh, report.sh
+│   ├── commands/ (diagnose, refs, estimate)
+│   ├── filters/ (checks and prices)
 │   ├── completion.sh
 │   └── report.jq
 ├── config/
-│   └── eu-data-boundary-regions.txt
+│   ├── eu-data-boundary-regions.txt
+│   └── sources.json
 ├── infra/
 │   ├── main.bicep
 │   ├── main.parameters.json
@@ -1013,7 +1083,7 @@ azEthel/
 │   ├── base/
 │   └── overlays/
 │       └── azure-demo/
-└── internal/cli/ (private Go check worker and CLI regression tests)
+└── tests/ (Bats CLI/domain/real-Gum regression tests)
 ```
 
 Still planned: model/derivation configuration, Foundry provisioning,
@@ -1036,8 +1106,8 @@ selected AI region. Separate fixed and usage-based costs; clearly label
 unknowns instead of presenting a false total. Bound log retention and use
 explicit teardown for disposable environments.
 
-Implementation status: `diagnose` (when a region is explicitly selected) and
-the standalone `estimate` command price the Linux app node at 730 hours/month
+Implementation status: only the standalone `estimate` command looks up prices.
+It prices the Linux app node at 730 hours/month
 and currently matchable AKS Automatic charges, ACR Basic, 50 GB Hot LRS Blob
 data, 5 GB Log Analytics ingestion, 128 GB PostgreSQL storage, and compute for
 the selected PostgreSQL SKU/tier. Only unambiguous prices contribute to a
@@ -1060,13 +1130,9 @@ activation is needed. The following optional acceptance checks run from the
 repository root, without signing in to Azure or provisioning anything:
 
 ```bash
-go version
-go test -race ./...
-go vet ./...
-go mod verify
+bash tests/run.sh
 gum --version
 jq --version
-shellcheck azethel scripts/completion.sh .devcontainer/setup.sh
 ./azethel --help
 ./azethel az version --output json
 ./azethel azd version
@@ -1135,10 +1201,10 @@ ARM64 and hosted Codespaces results remain unverified until actually run.
 ### Phase 2 - Implement the first vertical slice
 
 - [x] Confirm the intended repository: `faxg/azEthel`, branch `main`.
-- [x] Implement the Gum shell CLI, private JSON check worker, source checks, read-only defaults,
+- [x] Implement the direct Bash/Gum CLI, source checks, read-only defaults,
   partial Azure context/SKU checks, and partial retail cost estimator.
-- [x] Configure the pinned Go Dev Container, tool Features, and declared
-  Copilot editor extensions; configure automatic Gum CLI/worker setup with no
+- [x] Configure the pinned general-purpose Dev Container, tool Features, and declared
+  Copilot editor extensions; configure automatic Bash/Gum validation with no
   startup Azure authentication or provisioning.
 - [x] Connect infrastructure-only `azure.yaml`, clean Bicep, and staged
   PostgreSQL administrator-secret parameters.
@@ -1151,9 +1217,9 @@ ARM64 and hosted Codespaces results remain unverified until actually run.
 
 ### Phase 3 - Static validation
 
-- [x] Validate local Gum CLI/worker setup, regression and race tests, vet,
-  module checksums, and ShellCheck. These do not accept the container image.
-- [ ] Build the Dev Container image, wait for automatic Gum CLI/worker setup,
+- [x] Replace Go testing/build setup with Bats behavioral/PTY tests and composed
+  ShellCheck analysis. Local checks do not accept the container image.
+- [ ] Build the Dev Container image, wait for automatic Bash/Gum validation,
   and pass the complete developer-environment gate.
 - [ ] Re-run the developer-environment gate in hosted Codespaces and confirm
   Copilot installation/sign-in. ARM64 has not been tested.

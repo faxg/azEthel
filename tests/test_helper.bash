@@ -1,0 +1,64 @@
+bats_require_minimum_version 1.5.0
+
+setup_cli() {
+  REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
+  TEST_ROOT="$BATS_TEST_TMPDIR/project"
+  TOOLS="$BATS_TEST_TMPDIR/tools"
+  mkdir -p "$TEST_ROOT" "$TOOLS"
+  cp "$REPO_ROOT/azethel" "$TEST_ROOT/azethel"
+  cp -R "$REPO_ROOT/scripts" "$REPO_ROOT/config" "$REPO_ROOT/infra" "$REPO_ROOT/k8s" "$TEST_ROOT/"
+  cp "$REPO_ROOT/azure.yaml" "$TEST_ROOT/"
+  CLI="$TEST_ROOT/azethel"
+  TOOL_LOG="$BATS_TEST_TMPDIR/tools.log"
+  export CLI TEST_ROOT TOOLS TOOL_LOG
+  export PATH="$TOOLS:$PATH" TERM=dumb
+  unset AZURE_SUBSCRIPTION_ID AZURE_TENANT_ID AZURE_LOCATION AZURE_AI_LOCATION
+  unset POSTGRES_ADMIN_PASSWORD PROVISION_POSTGRES AZD_VALUES AZURE_AI_MODE
+  unset AKS_KUBERNETES_VERSION POSTGRES_VERSION POSTGRES_SKU_NAME POSTGRES_SKU_TIER
+  cat >"$TOOLS/azd" <<'STUB'
+#!/usr/bin/env bash
+printf 'azd %s\n' "$*" >>"$TOOL_LOG"
+if [[ -n "${CANCEL_PIDFILE:-}" ]]; then printf '%s\n' "$$" >"$CANCEL_PIDFILE"; exec sleep "$TOOL_DELAY"; fi
+if [[ -n "${TOOL_DELAY:-}" ]]; then sleep "$TOOL_DELAY"; fi
+case "$*" in
+  'env get-values') printf '%s\n' "${AZD_VALUES:-}" ;;
+  version) printf 'azd version fixture\n' ;;
+  *) exit 9 ;;
+esac
+STUB
+  cat >"$TOOLS/az" <<'STUB'
+#!/usr/bin/env bash
+printf 'az %s\n' "$*" >>"$TOOL_LOG"
+case "$*" in
+  'version --output json') printf '{"azure-cli":"2.94.0"}\n' ;;
+  'bicep version') printf 'Bicep CLI version fixture\n' ;;
+  'bicep build '*) printf '{}\n' ;;
+  'acr build --help') printf 'ACR build fixture\n' ;;
+  *) exit 9 ;;
+esac
+STUB
+  cat >"$TOOLS/kubectl" <<'STUB'
+#!/usr/bin/env bash
+printf 'kubectl %s\n' "$*" >>"$TOOL_LOG"
+case "$*" in
+  'version --client '*) printf '{"clientVersion":{"minor":"36+"}}\n' ;;
+  'kustomize '*) printf 'kind: Namespace\n' ;;
+  *) exit 9 ;;
+esac
+STUB
+  cat >"$TOOLS/kubelogin" <<'STUB'
+#!/usr/bin/env bash
+printf 'kubelogin fixture\n'
+STUB
+  cat >"$TOOLS/curl" <<'STUB'
+#!/usr/bin/env bash
+printf 'unexpected curl\n' >>"$TOOL_LOG"
+exit 7
+STUB
+  cat >"$TOOLS/go" <<'STUB'
+#!/usr/bin/env bash
+printf 'Go must not run\n' >&2
+exit 99
+STUB
+  chmod +x "$CLI" "$TOOLS/az" "$TOOLS/azd" "$TOOLS/kubectl" "$TOOLS/kubelogin" "$TOOLS/curl" "$TOOLS/go"
+}

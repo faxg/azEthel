@@ -1,0 +1,32 @@
+{
+  "Count": 2,
+  "NextPageLink": null,
+  "Items": [
+    {
+      "productName": "Azure Database for PostgreSQL Flexible Server General Purpose Dsv3 Series Compute",
+      "skuName": "1 vCore",
+      "armSkuName": "AzureDB_PostgreSQL_Flexible_Server_General_Purpose_Dsv3Series_Compute",
+      "meterName": "vCore",
+      "unitOfMeasure": "1 Hour",
+      "retailPrice": 0.1015,
+      "currencyCode": "USD",
+      "type": "Consumption",
+      "isPrimaryMeterRegion": true,
+      "tierMinimumUnits": 0,
+      "armRegionName": "westeurope"
+    },
+    {
+      "productName": "Azure Database for PostgreSQL Flexible Server General Purpose Dsv3 Series Compute",
+      "skuName": "vCore",
+      "armSkuName": "AzureDB_PostgreSQL_Flexible_Server_General_Purpose_Dsv3Series_Compute",
+      "meterName": "vCore",
+      "unitOfMeasure": "1 Hour",
+      "retailPrice": 0.1015,
+      "currencyCode": "USD",
+      "type": "Consumption",
+      "isPrimaryMeterRegion": false,
+      "tierMinimumUnits": 0,
+      "armRegionName": "westeurope"
+    }
+  ]
+}

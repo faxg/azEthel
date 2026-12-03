@@ -1,4 +1,3 @@
-.build/
 .env
 .azure/*
 !.azure/deployment-plan.md

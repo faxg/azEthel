@@ -30,24 +30,25 @@ checkout. On Windows, prefer a container-volume checkout over a OneDrive or
 Windows bind mount.
 
 The [container configuration](.devcontainer/devcontainer.json) uses Microsoft's
-digest-pinned Go 1.27 Bookworm Dev Container image, with Git and Go tooling.
+digest-pinned general-purpose Bookworm Dev Container image, with Git and Bash.
 Exact-version Dev Container Features add Azure CLI 2.94.0,
 Bicep 0.49.2, Azure Developer CLI 1.40.1, and kubectl 1.36.7 (including
 Kustomize). Helm and Minikube are disabled. No Docker-in-Docker or host Docker socket is needed.
 The [Dockerfile](.devcontainer/Dockerfile) adds Azure kubelogin 0.2.22 and
 [Gum](https://github.com/charmbracelet/gum) 2.0.2 with verified amd64/arm64
-checksums, plus jq and ShellCheck. Feature installers are maintained upstream.
+checksums, plus jq, curl, GNU coreutils, ShellCheck, and Bats-core.
+Feature installers are maintained upstream.
 
 Features run after the Dockerfile build. The
 [post-create setup](.devcontainer/setup.sh) then runs automatically as `vscode`,
-checks the shell with ShellCheck, downloads and verifies Go modules, runs the
-regression tests, builds the private JSON check worker, and smoke-tests CLI help
-and version output. VS Code waits for this step
+checks the composed shell application with ShellCheck, runs the Bats regression
+and real-Gum terminal tests, and smoke-tests CLI help and version output.
+There is no application build or language-worker installation. VS Code waits for this step
 before attaching; errors fail setup rather than reporting a ready environment.
 No manual setup commands or activation are needed.
 
-azEthel needs no Python package, virtual environment, or interpreter. Azure CLI
-may include its own Python runtime; that is managed by its installer, not azEthel.
+azEthel has no Go or Python application dependency. Azure CLI may include its
+own Python runtime; that is managed by its installer, not azEthel.
 
 The first build and automatic setup require internet access and may take
 several minutes. For an existing Codespace or Dev Container, run **Codespaces:
@@ -81,30 +82,30 @@ azd environment in [staged infrastructure provisioning](#staged-infrastructure-p
 
 The root `azethel` script owns command flow and uses Gum for terminal UX:
 branding, menus, Markdown rendering, tables, and animated progress.
-The existing validation, HTTP, Git, and exact-decimal pricing logic lives in
-the private `.build/azethel-core` JSON worker. The worker has no terminal UI or
-CLI framework, and there is no build on invocation. Shell edits take effect
-immediately; rebuild the worker explicitly after changing Go sources.
-Public commands need Bash and jq; terminal styling and menus also need Gum.
-Go is needed only for development/setup, not normal invocation.
+Sourced Bash command handlers compose existing tools directly; jq validates
+structured responses, builds reports, and calculates approximate prices.
+There is no private worker, custom terminal framework, or build step.
+Shell edits take effect immediately. Reports need Bash, jq, and GNU timeout;
+terminal styling and menus also need Gum. Estimates need curl and source
+verification needs Git. Missing Azure/Kubernetes tools are readiness results,
+not an excuse to claim deployment readiness.
 Rebuild the container after changing tool versions. The restricted Docker build context contains only the
 Dockerfile, not application sources, local credentials, Git history, or host
-environments. Go builds read sources from the mounted checkout.
+environments. Setup tests the mounted checkout.
 
 The maintained project layout is:
 
 | Path | Purpose |
 |---|---|
 | [`azethel`](azethel), [`scripts/`](scripts/) | Bash/Gum commands, completion, and jq report rendering |
-| [`cmd/azethel-core/`](cmd/azethel-core/), [`internal/cli/`](internal/cli/), [`go.mod`](go.mod), [`go.sum`](go.sum) | Private Go checks/pricing worker, regression tests, and module dependencies |
-| [`.build/`](.build/) | Generated worker executable; rebuilt by post-create setup |
+| [`scripts/commands/`](scripts/commands/), [`scripts/filters/`](scripts/filters/) | Readiness, refs, and estimates with pure jq response checks |
+| [`tests/`](tests/) | Bats fixtures, CLI/source/pricing checks, and real-Gum terminal tests |
 | [`.devcontainer/`](.devcontainer/) | Tool installation and checkout setup |
-| [`config/`](config/) | Shared regional policy |
+| [`config/`](config/) | Shared regional policy and authoritative source pins/build contracts |
 | [`azure.yaml`](azure.yaml), [`infra/`](infra/), [`k8s/`](k8s/) | azd entry point, Bicep modules, and Kustomize manifests |
 | [`.azure/`](.azure/) | Tracked architecture documents and ignored local azd environment state |
 
-The only project runtime build artifact is `.build/azethel-core`
-(`.build/azethel-core.exe` on Windows). Local azd environment files are not
+There are no project runtime build artifacts. Local azd environment files are not
 disposable build artifacts; preserve them and keep them out of source control.
 
 Startup never signs in, registers providers, provisions Azure resources,
@@ -121,13 +122,9 @@ after automatic setup; they are not required setup steps. No Azure sign-in
 is required:
 
 ```bash
-go version
-go test -race ./...
-go vet ./...
-go mod verify
+bash tests/run.sh
 gum --version
 jq --version
-shellcheck azethel scripts/completion.sh .devcontainer/setup.sh
 ./azethel --help
 ./azethel az version --output json
 ./azethel azd version
@@ -143,32 +140,23 @@ the overlay.
 
 ## CLI setup without a container
 
-Install Bash 4+, [Gum 2.0.2](https://github.com/charmbracelet/gum#installation),
-[jq 1.6+](https://jqlang.org/download/), and
-[Go 1.26+](https://go.dev/dl/). From the checkout root in Bash
-(Git Bash on Windows):
+Install Bash 4.4+, [Gum 2.0.2](https://github.com/charmbracelet/gum#installation),
+[jq 1.6+](https://jqlang.org/download/), GNU coreutils (`timeout`), curl, and Git.
+Azure tools are needed for their corresponding readiness checks or passthrough,
+not to display help. Development tests additionally need ShellCheck, Bats-core 1.5+,
+and the util-linux `script` PTY helper. From the checkout root:
 
 ```bash
 ./azethel --help
-go build -o .build/azethel-core ./cmd/azethel-core
-go test ./...
 ./azethel menu
+bash tests/run.sh
 ```
 
-Help, completion and raw Azure passthrough do not need the worker. For other
-commands, build it once and rebuild after editing Go code. A missing worker is
-an explicit setup error, never a hidden compilation or automatic download.
-On Windows, use an `.exe` suffix:
-
-```bash
-go build -o .build/azethel-core.exe ./cmd/azethel-core
-```
-
-Use the public `./azethel` script, not the internal worker directly. The worker
-accepts JSON requests on stdin and emits JSON reports; it has no user-facing
-command parser or UI. Keep the checkout available for `diagnose`'s project/policy
-checks and run from the checkout or a subdirectory. See [go.mod](go.mod) and
-[go.sum](go.sum) for the worker's module requirements and checksums.
+Help and completion do not need the reporting tools; raw Azure passthrough
+needs only the selected native tool. Nothing compiles or downloads on launch.
+Keep the checkout available for the sourced modules and project/policy checks.
+Windows/Git Bash requires equivalent GNU utilities; its full acceptance, as
+well as ARM64 and hosted Codespaces acceptance, remains unverified.
 
 ### Start here
 
@@ -183,10 +171,9 @@ From the checkout root:
 
 Start with `diagnose` to see tool and readiness checks; add `--check-refs` to
 verify the pinned App and Flow source refs over Git. Neither command signs in
-or changes Azure resources. If a region is supplied by option or environment,
-`diagnose` also queries the public Azure Retail Prices API; with the default
-region it skips the lookup to keep the initial check quick. Run
-`./azethel estimate` to look up prices. No Azure subscription is needed for
+or changes Azure resources. `diagnose` never looks up prices; run
+`./azethel estimate` explicitly for approximate public retail prices.
+No Azure subscription is needed for
 these first checks.
 
 The read-only `diagnose` and `estimate` commands use these initial defaults:
@@ -218,8 +205,8 @@ later with [Bicep](https://learn.microsoft.com/azure/azure-resource-manager/bice
 [Azure Developer CLI](https://aka.ms/install-azd),
 [kubectl](https://kubernetes.io/docs/tasks/tools/), and
 [kubelogin](https://azure.github.io/kubelogin/install.html).
-You can run `diagnose` before installing them; its next steps link directly to
-installation instructions for missing tools and Bicep troubleshooting.
+You can run `diagnose` before installing them; its results identify missing
+tools. The links above provide installation instructions.
 
 For source checks alone, use
 `./azethel refs`; pass `--app-ref`
@@ -247,7 +234,8 @@ JSON stdout contains exactly one report with `command`, `ready`, `settings`
 (including each value's source), `checks`, optional `cost`, and `next_steps`.
 Secrets and subscription/tenant IDs are not included. `estimate` is informational:
 it exits zero even when individual prices or the total remain UNKNOWN; `ready`
-is always false for estimates. `diagnose` and `refs` exit 1 for FAIL or UNKNOWN,
+is always false and `cost.approximate` is true for estimates.
+`diagnose` and `refs` exit 1 for FAIL or UNKNOWN,
 usage errors exit 2, and interrupted commands exit 130.
 
 ```bash
@@ -260,6 +248,9 @@ source <(./azethel completion bash)
 
 Completion scripts are also available for `zsh`, `fish`, and `powershell`.
 Completions suggest command and option names; they do not query Azure.
+Version JSON contains `version`, `os`, `arch`, and `ux`; the former Go runtime
+metadata has been removed. See the [refactoring change log](.azure/deployment-plan.md#cli-refactoring-change-log)
+for deliberate behavior and test changes.
 Put `az` or `azd` immediately after `azethel`; all following flags belong to
 that tool, not azEthel.
 
@@ -315,9 +306,8 @@ quota/SKU check never guarantees capacity. The managed-domain preview check
 anything. No command silently changes refs, sizes, regions, providers, or
 features. Options passed to `diagnose` do not configure `azd`.
 
-`diagnose` also shows a monthly Azure retail cost estimate when a region is
-explicitly selected in an option or environment. Run the same read-only
-estimate separately with `./azethel estimate`; it uses the displayed
+Pricing is exclusively an explicit, read-only `./azethel estimate` operation;
+it uses the displayed
 environment values or defaults unless options override them. It prices
 one Linux `Standard_D8as_v5` app node and includes currently matchable AKS
 Automatic charges, ACR Basic, 50 GB of Hot LRS Blob data, 5 GB of monthly Log
@@ -332,7 +322,19 @@ and sufficient PostgreSQL backup allowance.
 
 Prices are in USD, pay-as-you-go, excluding taxes and discounts, and are read
 from the public Azure Retail Prices API. The estimate is not a quote or a
-full-footprint forecast. Network or pricing ambiguity is reported as
+full-footprint forecast. Calculations use jq floating-point arithmetic and
+rounded display amounts, not the former exact-decimal worker: results are
+approximate, not billing-accurate. Display amounts round to the nearest cent;
+the subtotal rounds the sum of unrounded supported amounts.
+PostgreSQL compute supports D-series/GeneralPurpose and
+E-series/MemoryOptimized mappings only; unsupported or mismatched selections
+stay UNKNOWN.
+
+Pricing has one shared 120-second budget, bounded HTTPS requests, at most
+20 pages per lookup, five-hop redirect chains, and 8 MiB of response bodies
+per lookup. Redirects and pagination must remain on `prices.azure.com`.
+Deadline exhaustion returns an explicit all-UNKNOWN estimate, without a subtotal.
+Network or pricing ambiguity is reported as
 `UNKNOWN`; the CLI does not substitute a cached or fabricated price.
 
 ## Staged infrastructure provisioning

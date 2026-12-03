@@ -20,7 +20,7 @@ The reported 600+ participants are not a concurrency or availability baseline.
 | PostgreSQL authentication details unconfirmed | Password auth enabled alongside Entra, with the bootstrap administrator Entra-backed | Both pinned source contracts require password DSNs; no Entra-token DSN support was found |
 | Tested ACR images, private manifest Git and manual preview/apply; Flux planned | Fetch and build user-selected App and Flow refs, deploy by digest, record commits and digests | Simple standalone redeploy; no promotion workflow or Flux in v1 |
 | Separate staging/production planned | One isolated, disposable demonstrator | No production or HA claims |
-| Internal operator workflow | Bash + Gum CLI with a private JSON check worker and shared preflight | Reuse Gum's terminal UX, preserve tested validation/JSON reports, and avoid builds on invocation |
+| Internal operator workflow | Bash + Gum commands composing native tools and jq directly | Reuse Gum's UX without a custom worker/build; explicit approximate pricing and shell-native regression tests |
 
 ## Open questions
 

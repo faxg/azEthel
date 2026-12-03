@@ -1,4 +1,6 @@
 /azethel text eol=lf
 *.sh text eol=lf
 *.jq text eol=lf
+*.bats text eol=lf
+*.bash text eol=lf
 /.devcontainer/Dockerfile text eol=lf

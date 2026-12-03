@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -eu
+printf 'az %s [dynamic-install=%s]\n' "$*" "${AZURE_EXTENSION_USE_DYNAMIC_INSTALL-unset}" >>"$TOOL_LOG"
+case "$*" in
+  'version --output json') printf '{"azure-cli":"2.94.0"}\n'; exit ;;
+  'bicep version') printf 'Bicep CLI fixture\n'; exit ;;
+  'bicep build '*) printf '{}\n'; exit ;;
+  'account show --output json --only-show-errors') key=account ;;
+  'provider list --subscription '*) key=providers ;;
+  'aks get-versions --location '*) key=aks ;;
+  'vm list-skus --location '*) key=skus ;;
+  'vm list-usage --location '*) key=usage ;;
+  'postgres flexible-server list-skus --location '*) key=postgres ;;
+  'feature show --namespace Microsoft.ContainerService --name DefaultDomainPreview --subscription '*) key=feature ;;
+  'extension list --output json --only-show-errors') key=extensions ;;
+  *) printf 'SENSITIVE unexpected arguments\n' >&2; exit 97 ;;
+esac
+[[ $* == *' --output json --only-show-errors' ]] || exit 98
+if [[ ${AZURE_FAIL-} == "$key" ]]; then
+  printf 'SENSITIVE password tenant subscription arguments\n' >&2
+  exit 7
+fi
+if [[ ${AZURE_MALFORMED-} == "$key" ]]; then
+  printf '{ malformed SENSITIVE response\n'
+  exit
+fi
+jq --arg key "$key" '.[$key]' "$AZURE_RESPONSES"

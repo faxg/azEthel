@@ -27,7 +27,7 @@ walk(if type == "string" then clean else . end)
   elif $section == "cost" then
     if .cost then
       .cost |
-      ("Monthly Azure retail estimate (USD, pay-as-you-go; excludes taxes and discounts)" | heading),
+      ("Monthly Azure retail estimate (approximate USD, pay-as-you-go; excludes taxes and discounts)" | heading),
       "Price lookup time: \(.retrieved_at)", "",
       (.assumptions[] | "- " + literal), "",
       (.items[] | if .status == "PASS" then
@@ -39,7 +39,7 @@ walk(if type == "string" then clean else . end)
       (.exclusions[] | "- UNKNOWN " + literal), "",
       "TOTAL UNKNOWN: this is a partial baseline, not a total for the final deployed footprint.", ""
     elif .command == "diagnose" then
-      "Cost estimate: not run automatically; run ./azethel estimate.", ""
+      "Pricing is separate: run ./azethel estimate for an approximate partial estimate.", ""
     else empty end
   elif $section == "steps" then
     if (.next_steps | length) > 0 then

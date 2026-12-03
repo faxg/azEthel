@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/devcontainers/go:2.3.7-1.27-bookworm@sha256:57d71ff964ee9ece1e8158b7379a5a0922f9a709a5aa2109115f7546be430bd7
+FROM mcr.microsoft.com/devcontainers/base:2.2.7-bookworm@sha256:06701e75787b0b948709e803f95b42cabf37607b1c308c57471d6f0252149d87
 
 USER root
 
@@ -9,7 +9,7 @@ ENV AZURE_BICEP_USE_BINARY_FROM_PATH=true
 
 RUN set -eu; \
     apt-get update; \
-    apt-get install -y --no-install-recommends unzip jq shellcheck; \
+    apt-get install -y --no-install-recommends unzip jq shellcheck bats curl coreutils util-linux; \
     rm -rf /var/lib/apt/lists; \
     architecture="$(dpkg --print-architecture)"; \
     case "$architecture" in \

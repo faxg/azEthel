@@ -1,0 +1,42 @@
+{
+  "account": {
+    "id": "11111111-1111-1111-1111-111111111111",
+    "tenantId": "22222222-2222-2222-2222-222222222222",
+    "state": "Enabled"
+  },
+  "providers": [
+    {"namespace": "Microsoft.Authorization", "registrationState": "Registered"},
+    {"namespace": "Microsoft.Compute", "registrationState": "Registered"},
+    {"namespace": "Microsoft.ContainerRegistry", "registrationState": "Registered"},
+    {"namespace": "Microsoft.ContainerService", "registrationState": "Registered"},
+    {"namespace": "Microsoft.CognitiveServices", "registrationState": "Registered"},
+    {"namespace": "Microsoft.DBforPostgreSQL", "registrationState": "Registered"},
+    {"namespace": "Microsoft.Insights", "registrationState": "Registered"},
+    {"namespace": "Microsoft.KeyVault", "registrationState": "Registered"},
+    {"namespace": "Microsoft.ManagedIdentity", "registrationState": "Registered"},
+    {"namespace": "Microsoft.Network", "registrationState": "Registered"},
+    {"namespace": "Microsoft.OperationalInsights", "registrationState": "Registered"},
+    {"namespace": "Microsoft.PolicyInsights", "registrationState": "Registered"},
+    {"namespace": "Microsoft.Storage", "registrationState": "Registered"}
+  ],
+  "aks": {
+    "orchestrators": [
+      {"orchestratorType": "Kubernetes", "orchestratorVersion": "1.36.4", "isPreview": false}
+    ]
+  },
+  "skus": [
+    {
+      "name": "Standard_D8as_v5",
+      "resourceType": "virtualMachines",
+      "family": "standardDASv5Family",
+      "restrictions": []
+    }
+  ],
+  "usage": [
+    {"name": {"value": "cores"}, "limit": 16, "currentValue": 8},
+    {"name": {"value": "standardDASv5Family"}, "limit": 16, "currentValue": 8}
+  ],
+  "postgres": [{"name": "Standard_D2s_v3", "tier": "GeneralPurpose"}],
+  "feature": {"properties": {"state": "Registered"}},
+  "extensions": [{"name": "aks-preview"}]
+}

@@ -1,0 +1,121 @@
+#!/usr/bin/env bats
+load test_helper
+setup() { setup_cli; }
+
+@test "help, version, completion and validation do not need a worker or report tools" {
+  run "$CLI"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'menu, ui'* ]]
+  [[ "$output" == *'Diagnose never looks up prices'* ]]
+  run "$CLI" version --output json
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e '.version == "dev" and .ux == "gum" and (has("go") | not)'
+  for shell in bash zsh fish powershell; do
+    run "$CLI" completion "$shell"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *diagnose* && "$output" == *ui* ]]
+  done
+  for args in 'diagnoes' 'diagnose --output=yaml' 'refs --location=x' 'diagnose --location' 'diagnose --check-refs=maybe' 'menu' 'ui'; do
+    read -r -a words <<<"$args"
+    run "$CLI" "${words[@]}"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *Error:* ]]
+  done
+}
+
+@test "raw passthrough preserves arguments, environment, cwd, streams and exit" {
+  cat >"$TOOLS/az" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$PWD" "$SENTINEL" "$@"
+cat
+printf 'native stderr\n' >&2
+exit 7
+STUB
+  export SENTINEL=preserved
+  run bash -c 'cd "$TEST_ROOT"; printf "stdin\n" | "$CLI" az query "a value" >"$TEST_ROOT/out" 2>"$TEST_ROOT/err"'
+  [ "$status" -eq 7 ]
+  [ "$(cat "$TEST_ROOT/out")" = "$(printf '%s\n' "$TEST_ROOT" preserved query 'a value' stdin)" ]
+  [ "$(cat "$TEST_ROOT/err")" = 'native stderr' ]
+}
+
+@test "raw signal termination and missing tools are explicit" {
+  printf '#!/usr/bin/env bash\nkill -TERM $$\n' >"$TOOLS/az"
+  run "$CLI" az
+  [ "$status" -eq 143 ]
+  mkdir "$BATS_TEST_TMPDIR/empty"
+  run /bin/bash "$CLI" azd --help
+  [ "$status" -ne 0 ]
+  run -127 env PATH="$BATS_TEST_TMPDIR/empty" /bin/bash "$CLI" azd secret-value
+  [ "$status" -eq 127 ]
+  [[ "$output" != *secret-value* ]]
+}
+
+@test "settings honor explicit empty options and selected azd targets without evaluation" {
+  export AZD_VALUES=$'AZURE_LOCATION="northeurope"\nAZURE_SUBSCRIPTION_ID="selected-target"\nUNRELATED="private"'
+  AZD_VALUES+=$(printf '\nPOSTGRES_SKU_NAME="$(touch %s/evaluated)"' "$TEST_ROOT")
+  export AZURE_LOCATION=westeurope
+  run "$CLI" diagnose --location= --output json
+  [ "$status" -eq 1 ]
+  printf '%s' "$output" | jq -e '.settings[] | select(.name == "AZURE_LOCATION") | .value == "" and .source == "option"'
+  [[ "$output" != *selected-target* && "$output" != *private* ]]
+  [ ! -e "$TEST_ROOT/evaluated" ]
+  [ "$(grep -c 'azd env get-values' "$TOOL_LOG")" -eq 1 ]
+}
+
+@test "an invalid azd snapshot does not apply its partial settings or target" {
+  export AZD_VALUES=$'AZURE_LOCATION="northeurope"\nAZURE_SUBSCRIPTION_ID="partial-target"\nAZURE_AI_LOCATION="unterminated'
+  run bash -c '
+    set -euo pipefail
+    source "$TEST_ROOT/scripts/runtime.sh"
+    source "$TEST_ROOT/scripts/settings.sh"
+    runtime_init
+    declare -A overrides=()
+    settings_load
+    [[ -n "$SETTINGS_ERROR" && ! ${env_values[AZURE_SUBSCRIPTION_ID]+present} ]]
+    [[ "${settings[AZURE_LOCATION]}" == westeurope ]]
+  '
+  [ "$status" -eq 0 ]
+}
+
+@test "bounded execution redacts stderr and handles a timeout" {
+  run bash -c '
+    set -euo pipefail
+    source "$TEST_ROOT/scripts/runtime.sh"
+    runtime_init
+    if run_capture "$work/out" 0.05 bash -c "printf private >&2; exec sleep 5"; then exit 9; fi
+    printf "%s" "$RUN_ERROR"
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'time limit'* && "$output" != *private* ]]
+}
+
+@test "headless cancellation terminates children without publishing a partial report" {
+  mkdir "$BATS_TEST_TMPDIR/runtime"
+  export TMPDIR="$BATS_TEST_TMPDIR/runtime" TOOL_DELAY=5 CANCEL_PIDFILE="$BATS_TEST_TMPDIR/child.pid"
+  run timeout 4 bash -c '
+    "$CLI" diagnose --output json >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" &
+    pid=$!
+    for (( i=0; i<200; i++ )); do
+      [[ ! -s "$CANCEL_PIDFILE" ]] || break
+      sleep 0.01
+    done
+    kill -TERM "$pid"
+    wait "$pid"
+  '
+  [ "$status" -eq 143 ]
+  [ -s "$CANCEL_PIDFILE" ]
+  child=$(cat "$CANCEL_PIDFILE")
+  ! kill -0 "$child" 2>/dev/null
+  [ ! -s "$TEST_ROOT/out" ]
+  [ -z "$(find "$TMPDIR" -mindepth 1 -print -quit)" ]
+}
+
+@test "post-create setup stops when shell acceptance fails" {
+  mkdir "$TEST_ROOT/.devcontainer" "$TEST_ROOT/tests"
+  cp "$REPO_ROOT/.devcontainer/setup.sh" "$TEST_ROOT/.devcontainer/"
+  printf '#!/usr/bin/env bash\nexit 42\n' >"$TEST_ROOT/tests/run.sh"
+  printf '#!/usr/bin/env bash\ntouch "$TEST_ROOT/smoke-ran"\n' >"$CLI"
+  run /bin/bash "$TEST_ROOT/.devcontainer/setup.sh"
+  [ "$status" -eq 42 ]
+  [ ! -e "$TEST_ROOT/smoke-ran" ]
+}

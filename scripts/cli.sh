@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+
+usage() {
+  if [[ "${rich:-false}" == false ]]; then printf 'azEthel\n\n'; fi
+  cat <<'HELP'
+## Usage
+    ./azethel [command] [options]
+
+## Commands
+    diagnose     Check tools, configuration and deployment readiness (read-only)
+    refs         Fetch and verify App and Flow source refs
+    estimate     Look up an approximate, partial monthly Azure retail estimate
+    menu, ui     Open the guided operator menu (terminal only)
+    az / azd     Run the installed Azure tool unchanged (raw passthrough)
+    version      Show CLI version information
+    completion   Generate bash, zsh, fish or powershell completion
+
+## Global options
+    -h, --help            Show help without running checks
+    -o, --output FORMAT   text (default) or json
+    --no-color           Disable color; also honors NO_COLOR
+    --no-progress        Disable Gum animation
+
+Diagnose never looks up prices; use estimate explicitly.
+Raw az/azd commands can change or delete resources; no deployment gates apply.
+HELP
+  case "$command_name" in
+    diagnose|estimate)
+      cat <<'HELP'
+
+## Settings (options > environment > defaults; never saved to azd)
+    --location REGION               Application region (default: westeurope)
+    --postgres-sku-name SKU          Default: Standard_D2s_v3
+    --postgres-sku-tier TIER         Default: GeneralPurpose
+HELP
+      if [[ "$command_name" == diagnose ]]; then
+        cat <<'HELP'
+    --ai-location REGION            AI region (default: westeurope)
+    --kubernetes-version VERSION    Default: 1.36
+    --postgres-version VERSION      Default: 16
+    --ai-mode MODE                  managed (default), existing or disabled
+    --check-refs                    Verify both sources over Git
+    --check-azure                   Inspect Azure context, providers, SKU and quota
+    --managed-domain                Inspect preview registration with --check-azure
+HELP
+      fi ;;
+  esac
+  case "$command_name" in
+    diagnose|refs)
+      printf '%s\n' '    --app-ref REF                   App branch, tag or full commit SHA' \
+        '    --flow-ref REF                  Flow branch, tag or full commit SHA' ;;
+  esac
+}
+
+cli_parse() {
+  command_name='' output=text help=false no_progress=false
+  check_refs=false check_azure=false managed_domain=false
+  app_ref_set=false flow_ref_set=false app_ref='' flow_ref=''
+  declare -gA overrides=()
+  local -a positionals=() domain_flags=()
+  local flag value key
+  while (( $# )); do
+    flag=${1%%=*}
+    case "$flag" in
+      -h|--help) help=true; shift ;;
+      --version|-v) command_name=version; shift ;;
+      -o?*) output=${1#-o}; output=${output#=}; shift ;;
+      --no-color|--no-progress|--check-refs|--check-azure|--managed-domain)
+        value=true
+        [[ "$1" != *=* ]] || value=${1#*=}
+        [[ "$value" == true || "$value" == false ]] || die 2 "$flag expects true or false."
+        case "$flag" in
+          --no-color) [[ "$value" == false ]] || export NO_COLOR=1 ;;
+          --no-progress) no_progress=$value ;;
+          --check-refs) check_refs=$value; domain_flags+=("$flag") ;;
+          --check-azure) check_azure=$value; domain_flags+=("$flag") ;;
+          --managed-domain) managed_domain=$value; domain_flags+=("$flag") ;;
+        esac
+        shift ;;
+      -o|--output|--location|--ai-location|--kubernetes-version|--postgres-version|--postgres-sku-name|--postgres-sku-tier|--ai-mode|--app-ref|--flow-ref)
+        if [[ "$1" == *=* ]]; then value=${1#*=}; shift
+        else (( $# >= 2 )) || die 2 "$flag requires a value."; value=$2; shift 2; fi
+        case "$flag" in
+          -o|--output) output=$value; continue ;;
+          --app-ref) app_ref=$value; app_ref_set=true ;;
+          --flow-ref) flow_ref=$value; flow_ref_set=true ;;
+          *)
+            case "$flag" in
+              --location) key=AZURE_LOCATION ;; --ai-location) key=AZURE_AI_LOCATION ;;
+              --kubernetes-version) key=AKS_KUBERNETES_VERSION ;; --postgres-version) key=POSTGRES_VERSION ;;
+              --postgres-sku-name) key=POSTGRES_SKU_NAME ;; --postgres-sku-tier) key=POSTGRES_SKU_TIER ;;
+              --ai-mode) key=AZURE_AI_MODE ;;
+            esac
+            overrides[$key]=$value ;;
+        esac
+        domain_flags+=("$flag") ;;
+      --) shift; positionals+=("$@"); break ;;
+      -*) die 2 "Unknown option: $flag. Run ./azethel --help." ;;
+      *) if [[ -z "$command_name" ]]; then command_name=$1; else positionals+=("$1"); fi; shift ;;
+    esac
+  done
+  [[ "$output" == text || "$output" == json ]] || die 2 "--output must be text or json."
+  case "$command_name" in
+    ''|diagnose|refs|estimate|menu|ui|version|completion|help) ;;
+    *) die 2 "Unknown command. Run ./azethel --help." ;;
+  esac
+  if [[ "$command_name" == help ]]; then
+    (( ${#positionals[@]} <= 1 )) || die 2 "Use: ./azethel help [command]"
+    command_name=${positionals[0]:-}
+    case "$command_name" in
+      ''|diagnose|refs|estimate|menu|ui|version|completion|az|azd) ;;
+      *) die 2 "Unknown help command." ;;
+    esac
+    positionals=()
+    help=true
+  fi
+  [[ "$command_name" != ui ]] || command_name=menu
+  [[ -n "$command_name" ]] || help=true
+  if [[ "$command_name" != completion && ${#positionals[@]} -gt 0 ]]; then die 2 "Unexpected argument. Run ./azethel --help."; fi
+  for flag in "${domain_flags[@]}"; do
+    case "$command_name:$flag" in
+      diagnose:*|refs:--app-ref|refs:--flow-ref|estimate:--location|estimate:--postgres-sku-name|estimate:--postgres-sku-tier) ;;
+      *) die 2 "$flag is not supported by this command." ;;
+    esac
+  done
+  completion_shell=${positionals[0]:-}
+  if [[ "$command_name" == completion && ${#positionals[@]} != 1 && "$help" != true ]]; then
+    die 2 "Use: ./azethel completion bash|zsh|fish|powershell"
+  fi
+}

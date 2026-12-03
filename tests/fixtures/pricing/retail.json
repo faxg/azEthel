@@ -1,0 +1,15 @@
+{
+  "Items": [
+    {"productName":"Virtual Machines Dasv5 Series","skuName":"D8as v5","armSkuName":"Standard_D8as_v5","meterName":"D8as v5","armRegionName":"westeurope","unitOfMeasure":"1 Hour","retailPrice":0.42,"tierMinimumUnits":0,"type":"Consumption","isPrimaryMeterRegion":true,"currencyCode":"USD"},
+    {"productName":"Virtual Machines Dasv5 Series Windows","skuName":"D8as v5","armSkuName":"Standard_D8as_v5","meterName":"D8as v5","armRegionName":"westeurope","unitOfMeasure":"1 Hour","retailPrice":0.9,"tierMinimumUnits":0,"type":"Consumption","isPrimaryMeterRegion":true,"currencyCode":"USD"},
+    {"productName":"Virtual Machines Dasv5 Series","skuName":"D8as v5 Spot","armSkuName":"Standard_D8as_v5","meterName":"D8as v5 Spot","armRegionName":"westeurope","unitOfMeasure":"1 Hour","retailPrice":0.1,"tierMinimumUnits":0,"type":"Consumption","isPrimaryMeterRegion":true,"currencyCode":"USD"},
+    {"productName":"Azure Kubernetes Service - Automatic","skuName":"","meterName":"Automatic Hosted Control Plane","armRegionName":"westeurope","unitOfMeasure":"1 Hour","retailPrice":0.1,"tierMinimumUnits":0,"type":"Consumption","isPrimaryMeterRegion":true,"currencyCode":"USD"},
+    {"productName":"Azure Kubernetes Service - Automatic","skuName":"","meterName":"Automatic General Purpose","armRegionName":"westeurope","unitOfMeasure":"1 Hour","retailPrice":0.01,"tierMinimumUnits":0,"type":"Consumption","isPrimaryMeterRegion":true,"currencyCode":"USD"},
+    {"productName":"Blob Storage","skuName":"Hot LRS","meterName":"Hot LRS Data Stored","armRegionName":"westeurope","unitOfMeasure":"1 GB/Month","retailPrice":0.02,"tierMinimumUnits":0,"type":"Consumption","isPrimaryMeterRegion":true,"currencyCode":"USD"},
+    {"productName":"Log Analytics","skuName":"Analytics Logs","meterName":"Analytics Logs Data Ingestion","armRegionName":"westeurope","unitOfMeasure":"1 GB","retailPrice":2,"tierMinimumUnits":0,"type":"Consumption","isPrimaryMeterRegion":true,"currencyCode":"USD"},
+    {"productName":"Azure Database for PostgreSQL Flex Server Storage","skuName":"Storage","meterName":"Storage Data Stored","armRegionName":"westeurope","unitOfMeasure":"1 GB/Month","retailPrice":0.1,"tierMinimumUnits":0,"type":"Consumption","isPrimaryMeterRegion":true,"currencyCode":"USD"},
+    {"productName":"Azure Database for PostgreSQL Flexible Server General Purpose Dsv3 Series Compute","skuName":"","meterName":"vCore","armRegionName":"westeurope","unitOfMeasure":"1 Hour","retailPrice":0.05,"tierMinimumUnits":0,"type":"Consumption","isPrimaryMeterRegion":true,"currencyCode":"USD"},
+    {"productName":"Container Registry","skuName":"Basic","meterName":"Basic Registry Unit","armRegionName":"Global","unitOfMeasure":"1/Day","retailPrice":0.25,"tierMinimumUnits":0,"type":"Consumption","isPrimaryMeterRegion":true,"currencyCode":"USD"}
+  ],
+  "NextPageLink": null
+}
