@@ -19,11 +19,7 @@ func TestLauncherAndRawPassthrough(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	binary := filepath.Join(dir, "azethel")
-	build := exec.Command("go", "-C", root, "build", "-o", binary, "./cmd/azethel")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, output)
-	}
+	binary := filepath.Join(root, "azethel")
 	tools := filepath.Join(dir, "tools")
 	if err := os.Mkdir(tools, 0755); err != nil {
 		t.Fatal(err)
@@ -84,7 +80,7 @@ func TestLauncherAndRawPassthrough(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cmd := exec.Command(binary, "azd", "env", "set", "PRIVATE", "not-for-logs")
+			cmd := exec.Command("bash", binary, "azd", "env", "set", "PRIVATE", "not-for-logs")
 			cmd.Env = append(os.Environ(), "PATH="+empty)
 			output, err := cmd.CombinedOutput()
 			var exit *exec.ExitError
@@ -121,9 +117,18 @@ func TestContainerSetupBuildsAndStopsOnFailure(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		dir := t.TempDir()
 		writeFixture(t, dir, ".devcontainer/setup.sh", string(hook))
+		writeFixture(t, dir, "azethel", "#!/bin/sh\nprintf 'shell %s\\n' \"$*\" >>\"$TEST_LOG\"\n")
+		if err := os.Chmod(filepath.Join(dir, "azethel"), 0755); err != nil {
+			t.Fatal(err)
+		}
 		tools := filepath.Join(dir, "tools")
 		if err := os.Mkdir(tools, 0755); err != nil {
 			t.Fatal(err)
+		}
+		for _, tool := range []string{"gum", "jq", "shellcheck"} {
+			if err := os.WriteFile(filepath.Join(tools, tool), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+				t.Fatal(err)
+			}
 		}
 		goStub := `#!/bin/sh
 printf '%s\n' "$*" >>"$TEST_LOG"
@@ -160,7 +165,7 @@ fi
 		if fail && len(lines) != 1 {
 			t.Fatalf("continued after failure: %s", commands)
 		}
-		if !fail && (len(lines) != 5 || lines[4] != "native --help" || !strings.Contains(lines[2], "test ./...")) {
+		if !fail && (len(lines) != 6 || lines[4] != "shell --help" || lines[5] != "shell version --output json" || !strings.Contains(lines[2], "test ./...")) {
 			t.Fatalf("setup skipped validation: %s", commands)
 		}
 	}

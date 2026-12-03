@@ -8,7 +8,7 @@ deployment has been run.
 See the [current checkpoint](.azure/deployment-plan.md#current-implementation-and-codespaces-handoff)
 for what to resume next.
 
-The native Go CLI, azd/Bicep foundation, source-ref checks, read-only Azure
+The Gum-powered shell CLI, azd/Bicep foundation, source-ref checks, read-only Azure
 preflight, and Kustomize namespace/static app-node pool exist. Application
 workloads, Foundry deployment, and bootstrap are not ready: the ETHEL-owned
 model/derivation configuration, database role/bootstrap contract, public
@@ -34,14 +34,15 @@ digest-pinned Go 1.27 Bookworm Dev Container image, with Git and Go tooling.
 Exact-version Dev Container Features add Azure CLI 2.94.0,
 Bicep 0.49.2, Azure Developer CLI 1.40.1, and kubectl 1.36.7 (including
 Kustomize). Helm and Minikube are disabled. No Docker-in-Docker or host Docker socket is needed.
-The small [Dockerfile](.devcontainer/Dockerfile) only adds Azure kubelogin
-0.2.22 with verified amd64/arm64 checksums. Feature installers are maintained upstream; the remaining tools
-are no longer installed by hand here.
+The [Dockerfile](.devcontainer/Dockerfile) adds Azure kubelogin 0.2.22 and
+[Gum](https://github.com/charmbracelet/gum) 2.0.2 with verified amd64/arm64
+checksums, plus jq and ShellCheck. Feature installers are maintained upstream.
 
 Features run after the Dockerfile build. The
 [post-create setup](.devcontainer/setup.sh) then runs automatically as `vscode`,
-downloads and verifies Go modules, runs the Go tests, builds the native binary,
-and smoke-tests CLI help. VS Code waits for this step
+checks the shell with ShellCheck, downloads and verifies Go modules, runs the
+regression tests, builds the private JSON check worker, and smoke-tests CLI help
+and version output. VS Code waits for this step
 before attaching; errors fail setup rather than reporting a ready environment.
 No manual setup commands or activation are needed.
 
@@ -78,10 +79,14 @@ sign-in flow; if device-code login is blocked, use the tools' browser login
 instead. Review the active subscription and tenant before configuring the
 azd environment in [staged infrastructure provisioning](#staged-infrastructure-provisioning).
 
-The root launcher incrementally builds `.build/azethel` with Go, then executes
-it without changing the caller's working directory. Source edits take effect on
-the next invocation; build errors stop launch rather than running a stale binary.
-The compiled binary can run directly without Go or Bash.
+The root `azethel` script owns command flow and uses Gum for terminal UX:
+branding, menus, Markdown rendering, tables, and animated progress.
+The existing validation, HTTP, Git, and exact-decimal pricing logic lives in
+the private `.build/azethel-core` JSON worker. There is no custom Go terminal
+framework, Cobra dependency, or build on invocation. Shell edits take effect
+immediately; rebuild the worker explicitly after changing Go sources.
+Public commands need Bash and jq; terminal styling and menus also need Gum.
+Go is needed only for development/setup, not normal invocation.
 Rebuild the container after changing tool versions. The restricted Docker build context contains only the
 Dockerfile, not application sources, local credentials, Git history, or host
 environments. Go builds read sources from the mounted checkout.
@@ -104,6 +109,9 @@ go version
 go test -race ./...
 go vet ./...
 go mod verify
+gum --version
+jq --version
+shellcheck azethel scripts/completion.sh .devcontainer/setup.sh
 ./azethel --help
 ./azethel az version --output json
 ./azethel azd version
@@ -119,25 +127,32 @@ the overlay.
 
 ## CLI setup without a container
 
-Install [Go 1.26+](https://go.dev/dl/). From the checkout root in Bash (Git Bash on Windows):
+Install Bash 4+, [Gum 2.0.2](https://github.com/charmbracelet/gum#installation),
+[jq 1.6+](https://jqlang.org/download/), and
+[Go 1.26+](https://go.dev/dl/). From the checkout root in Bash
+(Git Bash on Windows):
 
 ```bash
 ./azethel --help
+go build -o .build/azethel-core ./cmd/azethel-core
 go test ./...
+./azethel menu
 ```
 
-The source launcher uses Go's build cache and fetches missing modules on the first
-build. No activation or Python installation is needed. To build a standalone
-binary (also works from PowerShell; use an `.exe` suffix on Windows):
+Help, completion and raw Azure passthrough do not need the worker. For other
+commands, build it once and rebuild after editing Go code. A missing worker is
+an explicit setup error, never a hidden compilation or automatic download.
+On Windows, use an `.exe` suffix:
 
 ```bash
-go build -trimpath -o .build/azethel ./cmd/azethel
+go build -o .build/azethel-core.exe ./cmd/azethel-core
 ```
 
-Keep the checkout available for `doctor`'s project/policy checks. Run the binary
-from the checkout or a subdirectory. `refs`, `estimate`, help, and passthrough
-do not require the project files. See [go.mod](go.mod) and [go.sum](go.sum) for
-the module requirements and checksums.
+Use the public `./azethel` script, not the internal worker directly. The worker
+accepts JSON requests on stdin and emits JSON reports; it has no user-facing
+command parser or UI. Keep the checkout available for `doctor`'s project/policy
+checks and run from the checkout or a subdirectory. See [go.mod](go.mod) and
+[go.sum](go.sum) for the worker's module requirements and checksums.
 
 ### Start here
 
@@ -147,6 +162,7 @@ From the checkout root:
 ./azethel --help
 ./azethel doctor
 ./azethel doctor --check-refs
+./azethel menu
 ```
 
 Start with `doctor` to see tool and readiness checks; add `--check-refs` to
@@ -198,19 +214,24 @@ source layout, not image build success or runtime compatibility.
 
 ### One CLI for azEthel and Azure tools
 
-Help includes a one-line ASCII `azEthel` banner. Interactive native commands use
-colored status labels, section dividers, width-aware wrapping, a compact banner,
-and spinner progress on stderr. Redirected output stays plain, with no animation,
-color, or runtime banner. `NO_COLOR` or `--no-color` disables color;
-`--no-progress` disables animation; `TERM=dumb` disables both.
+Interactive commands display an ASCII logo and use Gum's styled Markdown,
+readiness summary tables, and animated spinners around real work. There are no
+artificial splash-screen delays or handwritten animation loops.
+Running `./azethel` in an interactive terminal opens a Gum menu; `./azethel menu`
+opens it explicitly, with a region input for estimates. The menu exposes only
+existing read-only operations; it never signs in or starts deployments.
+Without an interactive terminal, no arguments prints help instead of prompting.
+Redirected output stays plain, with no animation, color, or runtime logo.
+`NO_COLOR` or `--no-color` disables color; `--no-progress` disables animation;
+`TERM=dumb` selects plain output. Explicit commands remain noninteractive.
 
-For automation, native reports support `--output json` (or `-o json`).
+For automation, reports support `--output json` (or `-o json`) without Gum.
 JSON stdout contains exactly one report with `command`, `ready`, `settings`
 (including each value's source), `checks`, optional `cost`, and `next_steps`.
 Secrets and subscription/tenant IDs are not included. `estimate` is informational:
 it exits zero even when individual prices or the total remain UNKNOWN; `ready`
 is always false for estimates. `doctor` and `refs` exit 1 for FAIL or UNKNOWN,
-usage errors exit 2, and interrupted native commands exit 130.
+usage errors exit 2, and interrupted commands exit 130.
 
 ```bash
 ./azethel doctor --output json
@@ -221,6 +242,7 @@ source <(./azethel completion bash)
 ```
 
 Completion scripts are also available for `zsh`, `fish`, and `powershell`.
+Completions suggest command and option names; they do not query Azure.
 Put `az` or `azd` immediately after `azethel`; all following flags belong to
 that tool, not azEthel.
 
@@ -368,7 +390,7 @@ build/deploy hook, or successful app smoke test yet. See the plan for the
 remaining gates, including the synchronous chat timeout risk. The obsolete
 Bash lifecycle implementation and Python CLI have been removed.
 
-Readiness collection is shared separately from CLI reporting so a future
+Readiness collection is shared separately from Gum presentation so a future
 deployment entry point can reuse it. A Deploy to Azure button would still need
 to orchestrate the staged secret setup, builds, and Kubernetes rollout; it is
 not implemented.

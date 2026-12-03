@@ -3,12 +3,13 @@ FROM mcr.microsoft.com/devcontainers/go:2.3.7-1.27-bookworm@sha256:57d71ff964ee9
 USER root
 
 ARG KUBELOGIN_VERSION=0.2.22
+ARG GUM_VERSION=2.0.2
 
 ENV AZURE_BICEP_USE_BINARY_FROM_PATH=true
 
 RUN set -eu; \
     apt-get update; \
-    apt-get install -y --no-install-recommends unzip; \
+    apt-get install -y --no-install-recommends unzip jq shellcheck; \
     rm -rf /var/lib/apt/lists; \
     architecture="$(dpkg --print-architecture)"; \
     case "$architecture" in \
@@ -24,5 +25,20 @@ RUN set -eu; \
     install -m 0755 "bin/linux_${architecture}/kubelogin" /usr/local/bin/kubelogin; \
     cd /; \
     rm -rf /tmp/azethel-kubelogin
+
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+        amd64) architecture=x86_64; gum_sha=d842e06d93dbed90af48cb8dd10698db6f22e331fc40346bb37bbc753109edc2 ;; \
+        arm64) architecture=arm64; gum_sha=8ebf8b54ec1e8c81f2bb58b59ff9b70998186a4d11375f0cf357b80e0ccfa1d5 ;; \
+        *) echo "Unsupported Gum architecture" >&2; exit 1 ;; \
+    esac; \
+    mkdir /tmp/azethel-gum; \
+    cd /tmp/azethel-gum; \
+    curl -fsSL "https://github.com/charmbracelet/gum/releases/download/v${GUM_VERSION}/gum_${GUM_VERSION}_Linux_${architecture}.tar.gz" -o gum.tar.gz; \
+    printf '%s\n' "$gum_sha  gum.tar.gz" | sha256sum --check; \
+    tar -xzf gum.tar.gz; \
+    install -m 0755 "gum_${GUM_VERSION}_Linux_${architecture}/gum" /usr/local/bin/gum; \
+    cd /; \
+    rm -rf /tmp/azethel-gum
 
 USER vscode

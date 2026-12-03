@@ -1,15 +1,335 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+die() {
+  local code=$1
+  shift
+  printf 'Error: %s\n' "$*" >&2
+  exit "$code"
+}
+
+# Native tools must retain their arguments, streams, working directory and signals.
+case "${1:-}" in
+  az|azd)
+    tool=$1
+    shift
+    command -v "$tool" >/dev/null 2>&1 || die 127 "Install $tool and ensure it is on PATH."
+    shopt -s execfail
+    if exec "$tool" "$@"; then exit 0; fi
+    die 126 "Could not start $tool; check its installation and permissions."
+    ;;
+esac
+
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-if ! command -v go >/dev/null 2>&1; then
-  printf '%s\n' 'Go is required for the source launcher. Install Go (see README.md), or run a prebuilt azethel binary.' >&2
-  exit 127
+core="$root/.build/azethel-core"
+[[ ! -f "$core.exe" || -f "$core" ]] || core="$core.exe"
+command_name='' output=text help=false no_progress=false
+request_args=()
+domain_flags=()
+positionals=()
+
+usage() {
+  cat <<'HELP'
+==[ azEthel ]==
+
+# Your Ethel-on-Azure operator companion
+
+Check readiness, verify sources, and understand costs before touching Azure.
+
+## Usage
+    ./azethel [command] [options]
+
+## Commands
+    doctor       Check tools, configuration and deployment readiness (read-only)
+    refs         Fetch and verify pinned App and Flow source refs
+    estimate     Look up a partial monthly Azure retail estimate
+    menu         Open the guided operator menu (terminal only)
+    az / azd     Run the installed Azure tool unchanged (raw passthrough)
+    version      Show CLI and check-worker versions
+    completion   Generate bash, zsh, fish or powershell completion
+
+## Global options
+    -h, --help            Show help without running checks
+    -o, --output FORMAT   text (default) or json
+    --no-color           Disable color; also honors NO_COLOR
+    --no-progress        Disable Gum animation
+
+## Start here / no Azure sign-in required
+    ./azethel doctor
+    ./azethel doctor --check-refs
+    ./azethel estimate --location westeurope
+
+Raw az/azd commands can change or delete resources; no deployment gates apply.
+HELP
+  case "$command_name" in
+    doctor|estimate)
+      cat <<'HELP'
+
+## Settings (options > environment > defaults; never saved to azd)
+    --location REGION               Application region (default: westeurope)
+    --postgres-sku-name SKU          Default: Standard_D2s_v3
+    --postgres-sku-tier TIER         Default: GeneralPurpose
+HELP
+      if [[ "$command_name" == doctor ]]; then
+        cat <<'HELP'
+    --ai-location REGION            AI region (default: westeurope)
+    --kubernetes-version VERSION    Default: 1.36
+    --postgres-version VERSION      Default: 16
+    --ai-mode MODE                  managed (default), existing or disabled
+    --check-refs                    Verify both sources over Git
+    --check-azure                   Inspect Azure context, providers, SKU and quota
+    --managed-domain                Inspect preview registration with --check-azure
+HELP
+      fi
+      ;;
+  esac
+  case "$command_name" in
+    doctor|refs)
+      cat <<'HELP'
+    --app-ref REF                   App branch, tag or full commit SHA
+    --flow-ref REF                  Flow branch, tag or full commit SHA
+HELP
+      ;;
+  esac
+}
+
+while (( $# )); do
+  flag=${1%%=*}
+  case "$flag" in
+    -h|--help) help=true; shift ;;
+    -o?*) output=${1#-o}; output=${output#=}; shift ;;
+    --version|-v) command_name=version; shift ;;
+    --no-color|--no-progress)
+      value=true
+      [[ "$1" != *=* ]] || value=${1#*=}
+      [[ "$value" == true || "$value" == false ]] || die 2 "$flag expects true or false."
+      if [[ "$flag" == --no-progress ]]; then no_progress=$value
+      elif [[ "$value" == true ]]; then export NO_COLOR=1; fi
+      shift
+      ;;
+    --check-refs|--check-azure|--managed-domain)
+      value=true
+      [[ "$1" != *=* ]] || value=${1#*=}
+      [[ "$value" == true || "$value" == false ]] || die 2 "$flag expects true or false."
+      key=${flag#--}
+      request_args+=(--argjson "${key//-/_}" "$value")
+      domain_flags+=("$flag")
+      shift
+      ;;
+    -o|--output|--location|--ai-location|--kubernetes-version|--postgres-version|--postgres-sku-name|--postgres-sku-tier|--ai-mode|--app-ref|--flow-ref)
+      if [[ "$1" == *=* ]]; then
+        value=${1#*=}
+        shift
+      else
+        (( $# >= 2 )) || die 2 "$flag requires a value."
+        value=$2
+        shift 2
+      fi
+      case "$flag" in
+        -o|--output) output=$value; continue ;;
+        --location) key=AZURE_LOCATION ;;
+        --ai-location) key=AZURE_AI_LOCATION ;;
+        --kubernetes-version) key=AKS_KUBERNETES_VERSION ;;
+        --postgres-version) key=POSTGRES_VERSION ;;
+        --postgres-sku-name) key=POSTGRES_SKU_NAME ;;
+        --postgres-sku-tier) key=POSTGRES_SKU_TIER ;;
+        --ai-mode) key=AZURE_AI_MODE ;;
+        --app-ref) key=app_ref ;;
+        --flow-ref) key=flow_ref ;;
+      esac
+      request_args+=(--arg "$key" "$value")
+      domain_flags+=("$flag")
+      ;;
+    --)
+      shift
+      positionals+=("$@")
+      break
+      ;;
+    -*) die 2 "Unknown option: $flag. Run ./azethel --help." ;;
+    *)
+      if [[ -z "$command_name" ]]; then command_name=$1; else positionals+=("$1"); fi
+      shift
+      ;;
+  esac
+done
+
+[[ "$output" == text || "$output" == json ]] || die 2 "--output must be text or json."
+case "$command_name" in
+  ''|doctor|refs|estimate|menu|version|completion|help) ;;
+  *) die 2 "Unknown command. Run ./azethel --help." ;;
+esac
+if [[ "$command_name" == help ]]; then
+  (( ${#positionals[@]} <= 1 )) || die 2 "Use: ./azethel help [command]"
+  command_name=${positionals[0]:-}
+  case "$command_name" in
+    ''|doctor|refs|estimate|menu|version|completion|az|azd) ;;
+    *) die 2 "Unknown help command." ;;
+  esac
+  positionals=()
+  help=true
+fi
+if [[ "$command_name" != completion && ${#positionals[@]} -gt 0 ]]; then
+  die 2 "Unexpected argument. Run ./azethel $command_name --help."
+fi
+for flag in "${domain_flags[@]}"; do
+  case "$command_name:$flag" in
+    doctor:*|refs:--app-ref|refs:--flow-ref|estimate:--location|estimate:--postgres-sku-name|estimate:--postgres-sku-tier) ;;
+    *) die 2 "$flag is not supported by this command." ;;
+  esac
+done
+
+rich=false columns=80
+if [[ -t 1 && "${TERM:-}" != dumb && "$output" == text && "$command_name" != completion && "$command_name" != version ]]; then
+  command -v gum >/dev/null 2>&1 || die 127 "Gum is required for terminal output. Install Gum 2.0.2: https://github.com/charmbracelet/gum#installation"
+  read -r _ columns < <(stty size </dev/tty) || die 1 "Could not read the terminal size."
+  (( columns > 0 )) || columns=80
+  rich=true
 fi
 
-binary="$root/.build/azethel"
-if [[ "$(go env GOOS)" == "windows" ]]; then
-  binary="${binary}.exe"
+markdown() {
+  gum format | gum style --no-strip-ansi --width "$columns"
+}
+
+logo() {
+  local art
+  art=$(cat <<'LOGO'
+              _____ _   _          _
+   __ _ ____ | ____| |_| |__   ___| |
+  / _` |_  / |  _| | __| '_ \ / _ \ |
+ | (_| |/ /  | |___| |_| | | |  __/ |
+  \__,_/___| |_____|\__|_| |_|\___|_|
+LOGO
+)
+  (( columns >= 40 )) || art='==[ azEthel ]=='
+  gum style --foreground 81 --bold --width "$columns" "$art"
+  gum style --foreground 245 --width "$columns" 'Ethel on Azure / inspect first, deploy deliberately'
+}
+
+if [[ "$help" == true ]]; then
+  if [[ "$rich" == true ]]; then logo; usage | markdown; else usage; fi
+  exit 0
 fi
-go -C "$root" build -o "$binary" ./cmd/azethel
-exec "$binary" "$@"
+
+if [[ "$command_name" == completion ]]; then
+  (( ${#positionals[@]} == 1 )) || die 2 "Use: ./azethel completion bash|zsh|fish|powershell"
+  # shellcheck source=scripts/completion.sh
+  source "$root/scripts/completion.sh"
+  completion "${positionals[0]}"
+  exit 0
+fi
+
+if [[ -z "$command_name" ]]; then
+  if [[ "$rich" == true && -t 0 ]]; then command_name=menu; else usage; exit 0; fi
+fi
+
+if [[ "$command_name" == menu ]]; then
+  [[ "$rich" == true && -t 0 && -t 2 ]] || die 2 "The menu needs an interactive terminal. Use ./azethel --help or an explicit command."
+  logo
+  if selection=$(gum choose --header 'What would you like to do?' --cursor.foreground 81 \
+    'Check readiness' 'Estimate monthly costs' 'Verify source refs' 'Show help' 'Exit'); then
+    case "$selection" in
+      'Check readiness') command_name=doctor ;;
+      'Estimate monthly costs')
+        command_name=estimate
+        if location=$(gum input --header 'Application region (read-only estimate)' --value "${AZURE_LOCATION:-westeurope}"); then
+          request_args+=(--arg AZURE_LOCATION "$location")
+        else exit 130; fi
+        ;;
+      'Verify source refs') command_name=refs ;;
+      'Show help') usage | markdown; exit 0 ;;
+      Exit) exit 0 ;;
+      *) die 1 "Gum returned an unexpected menu selection." ;;
+    esac
+  else exit 130; fi
+fi
+
+command -v jq >/dev/null 2>&1 || die 127 "Install jq 1.6 or later and ensure it is on PATH."
+[[ -x "$core" ]] || die 127 "The check worker is missing. Run bash .devcontainer/setup.sh (or rebuild the container). Launch never builds automatically."
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/azethel.XXXXXXXX")
+cleanup() {
+  rm -f -- "$work/request.json" "$work/report.json" "$work/price.json"
+  rmdir -- "$work"
+}
+trap cleanup EXIT
+trap 'printf "Interrupted.\n" >&2; exit 130' INT
+trap 'exit 143' TERM
+
+run_worker() {
+  local title=$1 target=$2 status
+  if [[ "$rich" == true && "$no_progress" == false && -t 2 ]]; then
+    # shellcheck disable=SC2016
+    if gum spin --spinner dot --spinner.foreground 81 --title "$title" \
+      --show-stdout --show-error -- bash -c 'exec "$1" <"$2"' bash "$core" "$work/request.json" >"$target"; then
+      status=0
+    else
+      status=$?
+      cat "$target" >&2
+    fi
+  else
+    if "$core" <"$work/request.json" >"$target"; then status=0; else status=$?; fi
+  fi
+  (( status == 0 )) || die "$status" "The check worker could not complete."
+  jq -se --arg operation "$command_name" 'length == 1 and (.[0] | type == "object" and (
+    if $operation == "version" then (.version | type == "string")
+    else (.command | type == "string") and (.ready | type == "boolean")
+      and (.settings | type == "array") and (.checks | type == "array")
+      and (.next_steps | type == "array")
+    end))' "$target" >/dev/null || die 1 "The check worker returned invalid JSON."
+}
+
+render() {
+  if [[ "$rich" == true ]]; then
+    jq -r --arg section "$1" --argjson rich true -f "$root/scripts/report.jq" "$2" | markdown
+  else
+    jq -r --arg section "$1" --argjson rich false -f "$root/scripts/report.jq" "$2"
+  fi
+}
+
+jq -n "${request_args[@]}" --arg command "$command_name" \
+  --argjson skip_pricing "$([[ "$command_name" == doctor && "$output" == text ]] && printf true || printf false)" '
+  $ARGS.named as $args | {
+    command: $args.command,
+    check_refs: ($args.check_refs // false),
+    check_azure: ($args.check_azure // false),
+    managed_domain: ($args.managed_domain // false),
+    app_ref: ($args.app_ref // null),
+    flow_ref: ($args.flow_ref // null),
+    skip_pricing: $args.skip_pricing,
+    overrides: ($args | with_entries(select(.key | test("^[A-Z_]+$"))))
+  }' >"$work/request.json"
+
+if [[ "$rich" == true && "$command_name" != version ]]; then logo; fi
+case "$command_name" in
+  doctor) title='Checking tools, configuration and deployment readiness' ;;
+  refs) title='Fetching and verifying App and Flow source refs' ;;
+  estimate) title='Looking up current Azure retail prices' ;;
+  version) title='Reading version information' ;;
+esac
+run_worker "$title" "$work/report.json"
+if [[ "$output" == json ]]; then
+  cat "$work/report.json"
+elif [[ "$command_name" == version ]]; then
+  jq -r '"azEthel " + .version, (.go + " / " + .os + "/" + .arch), "UX: Gum (shell-first)"' "$work/report.json"
+else
+  render settings "$work/report.json"
+  if [[ "$rich" == true && "$columns" -ge 28 ]] && jq -e '.checks | length > 0' "$work/report.json" >/dev/null; then
+    jq -r '["PASS","FAIL","UNKNOWN"], ([.checks[] | .status] as $s |
+      ["PASS","FAIL","UNKNOWN"] | map(. as $state | [$s[] | select(. == $state)] | length)) | @csv' \
+      "$work/report.json" | gum table --print --border rounded --header.foreground 81
+  fi
+  render checks "$work/report.json"
+  if [[ "$command_name" == doctor ]] && jq -e '.settings[] | select(.name == "AZURE_LOCATION" and .source != "default")' "$work/report.json" >/dev/null; then
+    jq '{command:"price", overrides:(.settings | map({key:.name,value:.value}) | from_entries)}' \
+      "$work/report.json" >"$work/request.json"
+    run_worker 'Looking up current Azure retail prices' "$work/price.json"
+    render cost "$work/price.json"
+  else
+    render cost "$work/report.json"
+  fi
+  render steps "$work/report.json"
+fi
+
+if [[ "$command_name" == doctor || "$command_name" == refs ]]; then
+  jq -e '.ready == true' "$work/report.json" >/dev/null || exit 1
+fi

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"net/url"
 	"os/exec"
 	"path/filepath"
@@ -84,10 +85,15 @@ func TestSourceFailuresDoNotHideOtherSource(t *testing.T) {
 	bad.name, bad.files = "ethelapp", []string{"absent"}
 	src.name = "ethelflow"
 	app.sources = []source{bad, src}
-	if code := app.Execute(t.Context(), []string{"refs"}); code != 1 {
+	if code := app.Execute(t.Context(), Request{Command: "refs"}); code != 0 {
 		t.Fatalf("code %d: %s", code, out)
 	}
-	for _, expected := range []string{"FAIL    ethelapp", "PASS    ethelflow", src.commit, "rerun this command"} {
+	var r report
+	if err := json.Unmarshal(out.Bytes(), &r); err != nil || r.Ready ||
+		findCheck(t, r.Checks, "ethelapp").Status != Fail || findCheck(t, r.Checks, "ethelflow").Status != Pass {
+		t.Fatalf("lost source failure: %v %+v", err, r)
+	}
+	for _, expected := range []string{src.commit, "rerun this command"} {
 		if !strings.Contains(out.String(), expected) {
 			t.Errorf("missing %q: %s", expected, out)
 		}

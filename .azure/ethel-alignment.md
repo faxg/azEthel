@@ -1,6 +1,6 @@
 # ETHEL alignment and open questions
 
-Updated 2026-12-02. Based on Stefan's reported demonstrator setup, the public
+Updated 2026-12-03. Based on Stefan's reported demonstrator setup, the public
 source contracts, and public Git tags. No follow-up or private deployment
 artifacts received. Keep this log current as answers arrive.
 
@@ -20,7 +20,7 @@ The reported 600+ participants are not a concurrency or availability baseline.
 | PostgreSQL authentication details unconfirmed | Password auth enabled alongside Entra, with the bootstrap administrator Entra-backed | Both pinned source contracts require password DSNs; no Entra-token DSN support was found |
 | Tested ACR images, private manifest Git and manual preview/apply; Flux planned | Fetch and build user-selected App and Flow refs, deploy by digest, record commits and digests | Simple standalone redeploy; no promotion workflow or Flux in v1 |
 | Separate staging/production planned | One isolated, disposable demonstrator | No production or HA claims |
-| Internal operator workflow | Native Go CLI with root Bash source launcher and shared preflight | Standalone binary, readable terminal output, JSON reports and actionable failures |
+| Internal operator workflow | Bash + Gum CLI with a private JSON check worker and shared preflight | Reuse Gum's terminal UX, preserve tested validation/JSON reports, and avoid builds on invocation |
 
 ## Open questions
 

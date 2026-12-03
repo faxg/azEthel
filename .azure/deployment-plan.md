@@ -2,18 +2,20 @@
 
 > **Status:** Architecture approved; development tooling implemented and locally
 > validated. The Codespaces/Dev Container installs Azure/Kubernetes tools;
-> post-create setup tests and builds the native Go CLI. Source checks, azd/Bicep
+> post-create setup validates the Gum shell CLI and builds its private JSON
+> check worker. Source checks, azd/Bicep
 > foundation, staged PostgreSQL secret parameter, Kustomize namespace/static
 > app-node pool, and partial read-only Azure preflight exist. Foundry,
 > application workloads, secure DB/bootstrap automation, and full deployment
 > gates remain incomplete. No Azure deployment or resource changes were made.
 >
 > **Target:** Development/demonstrator, not production HA  
-> **Lifecycle:** Go CLI, `azd` and clean Bicep, with Kustomize for workloads
+> **Lifecycle:** Bash + Gum CLI, `azd` and clean Bicep, with Kustomize for workloads
 > **ETHEL alignment:** See the [open questions and deviations log](ethel-alignment.md).
 
-Revised: 2026-12-03. Architecture decisions are unchanged; this plan now
-includes the current development checkpoint and Codespaces handoff.
+Revised: 2026-12-03. Infrastructure decisions are unchanged; the operator CLI
+now uses Bash + Gum with a private JSON check worker. This plan includes the
+current development checkpoint and Codespaces handoff.
 
 ## Current implementation and Codespaces handoff
 
@@ -28,28 +30,33 @@ the target; planned behavior is not evidence that a deployment path exists.
   `d7b87c4` (`prep done`). The replacement Go/Features image has not been built
   or accepted. Commit and push the current container and documentation changes
   before rebuilding the Codespace.
-- **CLI:** `doctor`, `refs`, `estimate`, and raw `az`/`azd` passthrough are
-  implemented in Go, with Cobra commands, Lip Gloss terminal styling, bounded
-  progress, width-aware wrapping, shell completion, version reporting, and
-  `--output json`. Raw passthrough output and exit codes are preserved.
+- **CLI:** `doctor`, `refs`, `estimate`, and raw `az`/`azd` passthrough use a
+  Bash + Gum public entry point. Gum supplies the ASCII-logo styling, guided
+  menu, report formatting, static summary tables and animated progress.
+  The private Go JSON worker preserves tested validation, bounded subprocesses,
+  HTTP handling and exact-decimal pricing; it has no UI or CLI framework.
+  Shell completion, version reporting and `--output json` remain available.
+  Raw passthrough output and exit codes are preserved.
   `doctor` returns nonzero for FAIL or UNKNOWN results. Python CLI sources,
   packaging, dependencies, tests, and the obsolete Bash lifecycle tool were removed.
 - **Developer environment:** the shared
   [devcontainer configuration](../.devcontainer/devcontainer.json) and
   [Dockerfile](../.devcontainer/Dockerfile) use a digest-pinned Microsoft Go 1.27
   Bookworm image. Exact-version Features install Azure CLI/Bicep, azd,
-  and kubectl; the small Dockerfile retains only the checksum-verified Azure
-  kubelogin installer. Helm and Minikube are disabled. The automatic
+  and kubectl; the Dockerfile adds checksum-verified Azure kubelogin and
+  Gum 2.0.2, plus jq and ShellCheck. Helm and Minikube are disabled. The automatic
   [post-create hook](../.devcontainer/setup.sh) downloads and verifies Go modules,
-  runs tests, builds the native binary, and smoke-tests CLI help as `vscode`.
+  lints the shell, runs regression tests, builds the JSON worker, and
+  smoke-tests CLI help and version as `vscode`.
   `waitFor: postCreateCommand` prevents attachment before setup completes.
   No manual setup, activation, Python feature, or venv is needed.
   Azure CLI may retain its own installer-managed Python runtime.
-- **Portable invocation:** use `./azethel` from the repository root.
-  It incrementally builds `.build/azethel` using Go and executes it without
-  changing the caller's directory. The binary also runs directly without Go
-  or Bash. Source edits take effect on the next launcher invocation; failed
-  builds do not run a stale binary. Go modules and checksums are checked in.
+- **Portable invocation:** use `./azethel` from the repository root. Bash and
+  jq provide command flow and structured data; Gum owns terminal presentation.
+  Normal invocation never runs Go or downloads dependencies. Setup builds
+  `.build/azethel-core` once; rebuild it explicitly after Go edits.
+  Missing dependencies fail with actionable instructions. Go modules and
+  checksums are checked in; only the private worker needs Go during development.
 - **Isolation:** image installation runs as root; development runs as the
   non-root `vscode` user, with `sudo` available. The restricted build context
   excludes host environments, Git history, and local configuration. No
@@ -98,7 +105,8 @@ the target; planned behavior is not evidence that a deployment path exists.
 4. Wait for automatic post-create setup after rebuilding, then run the
    [developer-environment acceptance gate](#developer-environment) from the
    repository root before Azure authentication or deployment. The image
-   build installs tools; the post-create hook tests and builds the Go CLI.
+   build installs tools; the post-create hook validates the Gum shell and
+   tests/builds its Go check worker.
 5. This local Copilot SDK conversation, machine-local tools, and customizations
    are not guaranteed to transfer. Start a fresh chat with the prompt below
    if necessary. Do not copy tokens or local credential directories.
@@ -122,7 +130,7 @@ remain blockers. Raw passthrough commands do not enforce deployment gates.
 
 ### Next development steps
 
-1. Rebuild the Go/Features container, wait for automatic Go CLI setup,
+1. Rebuild the Go/Features container, wait for automatic Gum CLI/worker setup,
    then confirm the hosted Codespaces gate and Copilot availability. Record
    actual results separately from the historical Python-image evidence.
 2. Resolve the [ETHEL inputs](ethel-alignment.md): version-compatible model
@@ -740,7 +748,8 @@ string, or token is an output.
 
 | Tool | Requirement | Current observation |
 |---|---|---|
-| Go 1.26+; Bash for the source launcher | Build the native CLI; standalone binaries need neither Go nor Bash | Container Go 1.27; pinned Go modules and checksums, no Python CLI dependencies |
+| Bash 4+, Gum 2.0.2, jq 1.6+ | Public CLI flow, rich terminal UX and JSON processing | Container installs Gum with verified amd64/arm64 checksums, plus jq and ShellCheck |
+| Go 1.26+ | Build/test the private JSON check worker during setup or after Go edits | Container Go 1.27; normal CLI invocation never builds or runs Go tooling |
 | Azure CLI | At least 2.86.0 for current local checks | Container pins and verified 2.94.0 |
 | Azure Developer CLI | Pin against the tested project and eventual hooks | Container pins and verified 1.40.1; deployment hooks remain unbuilt |
 | Bicep | Compile the checked-in infrastructure | Container pins and verified 0.49.2 through Azure CLI |
@@ -748,13 +757,14 @@ string, or token is an output.
 | `kubectl`, `kubelogin` | Compatible with selected AKS version and Entra exec auth | Container pins and verified 1.36.7 / 0.2.22; live cluster compatibility/access remain unverified |
 | Docker | Host prerequisite for a local Dev Container; not installed inside it | Codespaces supplies its host runtime. Future remote image builds still require ACR Tasks eligibility; no silent local-build fallback |
 
-Use `./azethel` from the checkout root. The thin Bash launcher locates the
-checkout, incrementally builds `.build/azethel` with Go, and passes arguments,
-streams, working directory, environment, and exit status unchanged. Missing Go
-or a failed build stops launch with an explicit error. Go may fetch missing
-modules on the first build. Use `go.mod` and `go.sum`. Keep Go command execution,
-validation, and presentation separate enough to test with fake subprocesses
-and HTTP transports. Raw passthrough uses native process replacement on Unix.
+Use `./azethel` from the checkout root. The shell composes Gum commands rather
+than implementing terminal components. The prebuilt `.build/azethel-core`
+worker accepts one JSON request and emits one JSON response; it owns checks,
+not the user experience. Gum is not required for redirected/JSON output.
+Build explicitly with `go build -o .build/azethel-core ./cmd/azethel-core`
+after changing Go sources. Shell edits apply immediately.
+Raw passthrough uses shell `exec`, without Gum or worker involvement, preserving
+streams, working directory, environment, arguments, signals and exit status.
 
 ### 9.2 Subscription checks
 
@@ -991,7 +1001,10 @@ azEthel/
 ├── go.mod
 ├── go.sum
 ├── README.md
-├── cmd/azethel/
+├── cmd/azethel-core/
+├── scripts/
+│   ├── completion.sh
+│   └── report.jq
 ├── config/
 │   └── eu-data-boundary-regions.txt
 ├── infra/
@@ -1007,7 +1020,7 @@ azEthel/
 │   ├── base/
 │   └── overlays/
 │       └── azure-demo/
-└── internal/cli/ (Go implementation and regression tests)
+└── internal/cli/ (private Go check worker and CLI regression tests)
 ```
 
 Still planned: model/derivation configuration, Foundry provisioning,
@@ -1059,6 +1072,9 @@ go version
 go test -race ./...
 go vet ./...
 go mod verify
+gum --version
+jq --version
+shellcheck azethel scripts/completion.sh .devcontainer/setup.sh
 ./azethel --help
 ./azethel az version --output json
 ./azethel azd version
@@ -1130,10 +1146,10 @@ ARM64 and hosted Codespaces results remain unverified until actually run.
 ### Phase 2 - Implement the first vertical slice
 
 - [x] Confirm the intended repository: `faxg/azEthel`, branch `main`.
-- [x] Implement the root launcher, native Go CLI, source checks, read-only defaults,
+- [x] Implement the Gum shell CLI, private JSON check worker, source checks, read-only defaults,
   partial Azure context/SKU checks, and partial retail cost estimator.
 - [x] Configure the pinned Go Dev Container, tool Features, and declared
-  Copilot editor extensions; configure automatic Go CLI setup with no
+  Copilot editor extensions; configure automatic Gum CLI/worker setup with no
   startup Azure authentication or provisioning.
 - [x] Connect infrastructure-only `azure.yaml`, clean Bicep, and staged
   PostgreSQL administrator-secret parameters.
@@ -1149,7 +1165,7 @@ ARM64 and hosted Codespaces results remain unverified until actually run.
 - [x] Record historical Python-image Linux x86-64 build/acceptance results:
   all 51 tests, launcher smoke including login-shell invocation, Bicep build,
   and Kustomize render. These do not accept the replacement image.
-- [ ] Build the Go/Features image, wait for automatic Go CLI setup,
+- [ ] Build the Go/Features image, wait for automatic Gum CLI/worker setup,
   and pass the complete developer-environment gate.
 - [ ] Re-run the developer-environment gate in hosted Codespaces and confirm
   Copilot installation/sign-in. ARM64 has not been tested.

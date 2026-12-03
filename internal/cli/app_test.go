@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -52,25 +51,16 @@ func testApp(t *testing.T) (*App, *bytes.Buffer, *bytes.Buffer) {
 	return app, &out, &errOut
 }
 
-func TestHelpAndValidationDoNotRunChecks(t *testing.T) {
-	for _, args := range [][]string{nil, {"--help"}, {"doctor", "--help"}, {"refs", "--help"}, {"estimate", "--help"}} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			app, out, errOut := testApp(t)
-			if code := app.Execute(t.Context(), args); code != 0 || errOut.Len() > 0 {
-				t.Fatalf("code %d: %s", code, errOut)
-			}
-			if !strings.Contains(out.String(), banner) || strings.Contains(out.String(), "\x1b") {
-				t.Fatalf("unclean help: %s", out)
-			}
-			if len(args) == 0 && !strings.Contains(out.String(), "Start here") {
-				t.Fatal("missing quick start")
-			}
-		})
-	}
-	for _, args := range [][]string{{"doctro"}, {"doctor", "--output", "yaml"}, {"doctor", "extra"}, {"refs", "--location", "westeurope"}} {
+func TestWorkerRejectsUnknownOperationsAndSettings(t *testing.T) {
+	value := "invalid"
+	for _, request := range []Request{
+		{Command: "doctro"},
+		{Command: "doctor", Overrides: map[string]*string{"UNKNOWN": &value}},
+		{Command: "doctor", Overrides: map[string]*string{"AZURE_LOCATION": nil}},
+	} {
 		app, _, errOut := testApp(t)
-		if code := app.Execute(t.Context(), args); code != 2 || errOut.Len() == 0 {
-			t.Fatalf("%v: expected usage error, got %d: %s", args, code, errOut)
+		if code := app.Execute(t.Context(), request); code != 2 || errOut.Len() == 0 {
+			t.Fatalf("%v: expected usage error, got %d: %s", request, code, errOut)
 		}
 	}
 }
@@ -79,12 +69,12 @@ func TestDoctorJSONPreservesBlockersAndDoesNotExposeEnvironment(t *testing.T) {
 	app, out, errOut := testApp(t)
 	env := map[string]string{"POSTGRES_ADMIN_PASSWORD": "private-password", "PROVISION_POSTGRES": "true", "AZURE_SUBSCRIPTION_ID": "private-id"}
 	app.lookup = func(key string) (string, bool) { value, ok := env[key]; return value, ok }
-	code := app.Execute(t.Context(), []string{"doctor", "--output", "json"})
+	code := app.Execute(t.Context(), Request{Command: "doctor"})
 	var r report
 	if err := json.Unmarshal(out.Bytes(), &r); err != nil {
 		t.Fatalf("invalid JSON: %v\n%s", err, out)
 	}
-	if code != 1 || r.Ready || errOut.Len() > 0 {
+	if code != 0 || r.Ready || errOut.Len() > 0 {
 		t.Fatalf("code=%d ready=%v stderr=%s", code, r.Ready, errOut)
 	}
 	for _, name := range []string{"application workloads", "PostgreSQL administrator secret", "git"} {
@@ -95,7 +85,7 @@ func TestDoctorJSONPreservesBlockersAndDoesNotExposeEnvironment(t *testing.T) {
 	if findCheck(t, r.Checks, "Azure readiness").Status != Unknown {
 		t.Fatal("must not claim readiness")
 	}
-	if strings.Contains(out.String(), "private-") || strings.Contains(out.String(), banner) || strings.Contains(out.String(), "\x1b") {
+	if strings.Contains(out.String(), "private-") || strings.Contains(out.String(), "\x1b") {
 		t.Fatalf("unsafe JSON: %s", out)
 	}
 	if len(r.Settings) != 7 || r.Settings[0].Source != "default" || r.Cost != nil {
@@ -113,7 +103,7 @@ func TestSettingsPrecedenceAndEmptyOverride(t *testing.T) {
 		t.Fatalf("incorrect resolution: %+v", settings)
 	}
 	app, out, _ := testApp(t)
-	if code := app.Execute(t.Context(), []string{"estimate", "--location=", "-o", "json"}); code != 0 {
+	if code := app.Execute(t.Context(), Request{Command: "estimate", Overrides: map[string]*string{"AZURE_LOCATION": &empty}}); code != 0 {
 		t.Fatalf("estimate code %d: %s", code, out)
 	}
 	var r report
@@ -143,7 +133,7 @@ func TestSelectedAzdTargetsOverrideShellAndFailureIsVisible(t *testing.T) {
 	}
 	app, out, _ := testApp(t)
 	app.runner = fakeRunner{available: map[string]bool{"azd": true}, run: func(string, []string) (string, error) { return "", errors.New("not selected") }}
-	if code := app.Execute(t.Context(), []string{"doctor", "-o", "json"}); code != 1 {
+	if code := app.Execute(t.Context(), Request{Command: "doctor"}); code != 0 {
 		t.Fatalf("code %d", code)
 	}
 	var r report
@@ -172,63 +162,36 @@ func TestDoctorMissingArtifactsAndInvalidKubernetesVersion(t *testing.T) {
 	}
 }
 
-func TestCompletionVersionAndCancellation(t *testing.T) {
-	for _, shell := range []string{"bash", "zsh", "fish", "powershell"} {
-		app, out, _ := testApp(t)
-		if code := app.Execute(t.Context(), []string{"completion", shell}); code != 0 || out.Len() == 0 || strings.Contains(out.String(), banner) {
-			t.Fatalf("bad completion for %s: %d", shell, code)
-		}
-	}
+func TestVersionAndCancellation(t *testing.T) {
 	app, out, _ := testApp(t)
-	if code := app.Execute(t.Context(), []string{"version", "-o", "json"}); code != 0 || !json.Valid(out.Bytes()) {
+	if code := app.Execute(t.Context(), Request{Command: "version"}); code != 0 || !json.Valid(out.Bytes()) {
 		t.Fatalf("bad version output: %s", out)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	app, out, errOut := testApp(t)
-	if code := app.Execute(ctx, []string{"doctor", "-o", "json"}); code != 130 || out.Len() != 0 || !strings.Contains(errOut.String(), "Interrupted") {
+	if code := app.Execute(ctx, Request{Command: "doctor"}); code != 130 || out.Len() != 0 || !strings.Contains(errOut.String(), "Interrupted") {
 		t.Fatalf("bad cancellation: %d %s %s", code, out, errOut)
-	}
-}
-
-func TestTerminalWrappingPlainOutputAndControlSanitization(t *testing.T) {
-	for _, width := range []int{32, 60, 100} {
-		var output bytes.Buffer
-		u := newUI(&output, io.Discard, true, true)
-		u.terminal, u.width = true, width
-		u.checks([]Check{{"long check name", Fail, "A literal [value] followed by enough text to wrap. " + strings.Repeat("x", 160) + "\x1b[31mred\x1b[0m\x07"}}, "Readiness")
-		for _, line := range strings.Split(output.String(), "\n") {
-			if len(line) > width {
-				t.Errorf("width %d exceeded: %q", width, line)
-			}
-		}
-		if strings.ContainsAny(output.String(), "\x1b\x07") || !strings.Contains(output.String(), "[value]") {
-			t.Fatalf("unsafe or lost detail: %s", &output)
-		}
-	}
-}
-
-func TestNativeTextOutputIsPlainAndActionable(t *testing.T) {
-	app, out, errOut := testApp(t)
-	if code := app.Execute(t.Context(), []string{"doctor"}); code != 1 || errOut.Len() != 0 {
-		t.Fatalf("code=%d stderr=%s", code, errOut)
-	}
-
-	for _, expected := range []string{"FAIL    application workloads", "UNKNOWN Azure readiness", "Cost estimate: not run automatically", "Install missing tools", "do not provision or apply the overlay", "doctor --check-refs"} {
-		if !strings.Contains(out.String(), expected) {
-			t.Errorf("missing %q", expected)
-		}
-	}
-	if strings.Contains(out.String(), "\x1b") || strings.Contains(out.String(), banner) {
-		t.Fatal("piped output contains decoration")
 	}
 }
 
 func TestBrokenOutputIsAnExplicitFailure(t *testing.T) {
 	app, _, errOut := testApp(t)
 	app.out = brokenWriter{}
-	if code := app.Execute(t.Context(), []string{"doctor", "-o", "json"}); code != 1 || !strings.Contains(errOut.String(), "write JSON report") {
+	if code := app.Execute(t.Context(), Request{Command: "doctor"}); code != 1 || !strings.Contains(errOut.String(), "write JSON report") {
 		t.Fatalf("write failure hidden: code=%d stderr=%s", code, errOut)
+	}
+}
+
+func TestDoctorCanDeferPricingUntilAfterReadiness(t *testing.T) {
+	app, out, _ := testApp(t)
+	location := "westeurope"
+	if code := app.Execute(t.Context(), Request{Command: "doctor", SkipPricing: true, Overrides: map[string]*string{"AZURE_LOCATION": &location}}); code != 0 {
+		t.Fatal(code)
+	}
+	var r report
+	if err := json.Unmarshal(out.Bytes(), &r); err != nil || r.Cost != nil || r.Ready || len(r.Checks) == 0 {
+		t.Fatalf("bad staged report: %v %+v", err, r)
 	}
 }
 

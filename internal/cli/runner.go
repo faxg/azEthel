@@ -59,12 +59,3 @@ var installURLs = map[string]string{
 }
 
 const bicepInstallURL = "https://learn.microsoft.com/azure/azure-resource-manager/bicep/install"
-
-func Forward(tool string, args []string) int {
-	path, err := exec.LookPath(tool)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "FAIL %s: Install %s and ensure it is on PATH.\n  %s\n", tool, tool, installURLs[tool])
-		return 127
-	}
-	return forwardProcess(path, append([]string{tool}, args...))
-}

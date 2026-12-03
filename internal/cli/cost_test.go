@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -145,12 +144,13 @@ func TestEstimateReportJSONContainsNoHumanPreamble(t *testing.T) {
 	app.client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return priceResponse(`{"Items":[]}`), nil
 	})}
-	code := app.Execute(t.Context(), []string{"estimate", "--location", "westeurope", "--output", "json"})
+	location := "westeurope"
+	code := app.Execute(t.Context(), Request{Command: "estimate", Overrides: map[string]*string{"AZURE_LOCATION": &location}})
 	var r report
 	if code != 0 || json.Unmarshal(out.Bytes(), &r) != nil || errOut.Len() > 0 {
 		t.Fatalf("bad JSON estimate: %d %s %s", code, out, errOut)
 	}
-	if r.Settings[0].Source != "option" || r.Cost == nil || r.Cost.TotalStatus != Unknown || bytes.Contains(out.Bytes(), []byte(banner)) {
+	if r.Settings[0].Source != "option" || r.Cost == nil || r.Cost.TotalStatus != Unknown {
 		t.Fatalf("bad estimate shape: %+v", r)
 	}
 }
