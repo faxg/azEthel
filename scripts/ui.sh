@@ -3,7 +3,7 @@
 ui_init() {
   rich=false columns=80 logo_shown=false
   if [[ -t 1 && "${TERM:-}" != dumb && "$output" == text && "$command_name" != completion && "$command_name" != version ]]; then
-    require gum
+    [[ "$command_name" == menu && "$help" != true ]] || require gum
     read -r _ columns < <(stty size </dev/tty) || die 1 "Could not read the terminal size."
     (( columns > 0 )) || columns=80
     rich=true
@@ -58,79 +58,21 @@ LOGO
   logo_shown=true
 }
 
+ui_prompt() {
+  if [[ -n "${AZETHEL_TUI_SOCKET:-}" ]]; then
+    "${AZETHEL_TUI_BINARY:?}" --prompt "$@"
+  else
+    gum "$@"
+  fi
+}
+
 ui_menu() {
   [[ "$rich" == true && -t 0 && -t 2 ]] || die 2 "The menu needs an interactive terminal. Use ./azethel --help."
-  local selection location tool method tenant status
-  local -a args=() login_tools=()
-  logo
-  while true; do
-    if ! selection=$(gum choose --header 'What would you like to do?' --cursor.foreground 81 \
-      'Check readiness' 'Sign in to Azure' 'Select Azure targets' 'Select locations' 'Estimate monthly costs' 'Verify source refs' 'Show help' 'Exit'); then exit 130; fi
-    args=()
-    case "$selection" in
-      'Check readiness') args=(diagnose) ;;
-      'Estimate monthly costs')
-        if ! location=$(gum input --header 'Application region (blank uses saved/default region)' --placeholder 'Use saved/default region'); then exit 130; fi
-        args=(estimate)
-        [[ -z "$location" ]] || args+=(--location "$location")
-        ;;
-      'Verify source refs') args=(refs) ;;
-      'Sign in to Azure')
-        if ! selection=$(gum choose --header 'Which tool would you like to sign in to?' \
-          'Both tools (recommended)' 'Azure CLI (az)' 'Azure Developer CLI (azd)' 'Back'); then exit 130; fi
-        case "$selection" in
-          'Both tools (recommended)') login_tools=(az azd) ;;
-          'Azure CLI (az)') login_tools=(az) ;;
-          'Azure Developer CLI (azd)') login_tools=(azd) ;;
-          Back) continue ;;
-          *) die 1 "Gum returned an unexpected sign-in selection." ;;
-        esac
-        if ! method=$(gum choose --header 'Choose an organization-approved sign-in method' \
-          'Device code' 'Browser' 'Back'); then exit 130; fi
-        case "$method" in
-          'Device code'|Browser) ;;
-          Back) continue ;;
-          *) die 1 "Gum returned an unexpected sign-in method." ;;
-        esac
-        if ! tenant=$(gum input --header 'Tenant ID or domain (optional; blank uses the native default)'); then exit 130; fi
-        if [[ -n "$tenant" ]]; then
-          if [[ ! "$tenant" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
-            printf 'Error: enter a tenant ID or domain, not a URL or command.\n' >&2
-            continue
-          fi
-        fi
-        status=0
-        for tool in "${login_tools[@]}"; do
-          if ui_azure_login "$tool" "$method" "$tenant"; then :; else status=$?; break; fi
-        done
-        if [[ "$status" == 0 ]]; then
-          if gum confirm 'Select a subscription and save azd deployment targets now?'; then
-            ui_azure_targets || printf 'Azure target setup did not complete; review the error and retry.\n' >&2
-          fi
-        fi
-        continue
-        ;;
-      'Select Azure targets')
-        ui_azure_targets || printf 'Azure target setup did not complete; review the error and retry.\n' >&2
-        continue
-        ;;
-      'Select locations')
-        ui_azure_locations || printf 'Location selection did not complete; review the error and retry.\n' >&2
-        continue
-        ;;
-      'Show help') usage | markdown; continue ;;
-      Exit) exit 0 ;;
-      *) die 1 "Gum returned an unexpected menu selection." ;;
-    esac
-    [[ "$no_progress" != true ]] || args+=(--no-progress)
-    [[ -z "${NO_COLOR:-}" ]] || args+=(--no-color)
-    if AZETHEL_MENU_CHILD=true "$root/azethel" "${args[@]}"; then
-      :
-    else
-      status=$?
-      printf 'The selected command exited with code %s.\n' "$status" >&2
-    fi
-  done
+  local binary="$root/.build/azethel-ui"
+  [[ -x "$binary" ]] || die 127 "Build the terminal UI first: bash scripts/build-tui.sh"
+  local -a args=(--root "$root")
+  [[ "$no_progress" != true ]] || args+=(--no-progress)
+  exec "$binary" "${args[@]}"
 }
 
 render() {

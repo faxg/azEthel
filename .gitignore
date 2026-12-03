@@ -1,4 +1,5 @@
 .env
+.build/
 .azure/*
 !.azure/deployment-plan.md
 !.azure/ethel-alignment.md

@@ -1,8 +1,8 @@
 # Ethel on Azure: AKS Deployment Plan
 
 > **Status:** Architecture approved; development tooling implemented and locally
-> validated. The Codespaces/Dev Container installs Azure/Kubernetes tools;
-> post-create setup validates the Bash/Gum CLI with shell-native tests.
+> validated. The Codespaces/Dev Container installs Azure/Kubernetes tools and Go;
+> post-create setup builds/tests the Bubble Tea UI and validates the Bash/Gum CLI.
 > Source checks, azd/Bicep
 > foundation, staged PostgreSQL secret parameter, Kustomize namespace/static
 > app-node pool, and read-only infrastructure preflight exist. Foundry,
@@ -13,15 +13,57 @@
 > **Lifecycle:** Bash + Gum CLI, `azd` and clean Bicep, with Kustomize for workloads
 > **ETHEL alignment:** See the [open questions and deviations log](ethel-alignment.md).
 
-Revised: 2026-12-03. Infrastructure decisions are unchanged; the operator CLI
-now uses Bash + Gum and native tools directly, without a private worker. This plan includes the
-current development checkpoint and Codespaces handoff.
+Revised: 2026-12-03. The application node uses `Standard_D8as_v4` because the
+reported v5 baseline was restricted in Switzerland North. CLI operations use
+Bash/Gum and native tools directly; the separate Bubble Tea UI reuses their
+shell commands and setup helpers. This plan includes the current development
+checkpoint and Codespaces handoff.
 
 ## Current implementation and Codespaces handoff
 
 This section is the authoritative resume checkpoint, consolidated from the
 former development handoff. The numbered architecture sections below describe
 the target; planned behavior is not evidence that a deployment path exists.
+
+### Basic infrastructure lifecycle implementation
+
+Scope: implement and locally verify infrastructure lifecycle commands using
+current CLI/environment/default settings and the existing Bicep graph. This is
+not authorization to deploy or remove live Azure resources.
+
+1. **Validate before mutation:** `azethel validate` compiles Bicep and performs
+   Azure resource-group provider validation with effective settings and an inert
+   password placeholder. Provisioning uses the same validation gate, verifies
+   matching Azure CLI/azd principals, and aligns azd's process target/settings
+   with the selected environment before mutation.
+2. **Provision in dependency order:** networking/DNS and shared services complete
+   before dependent identities/RBAC; AKS waits for these modules, federation
+   waits for its OIDC issuer, and PostgreSQL waits for networking and its bootstrap
+   identity. When needed, the core deployment completes before secret generation/
+   storage; only then does the PostgreSQL-enabled deployment run. Existing
+   credentials are reused, not silently rotated.
+3. **Verify deployed resources:** provision checks completed module deployments
+   and live resource existence/provisioning state before reporting completion.
+   `azethel validate --deployed` repeats these checks without mutation. It follows
+   the saved PostgreSQL omission setting unless explicitly overridden. These
+   checks are not application health or full configuration-drift validation.
+4. **Deprovision deliberately:** `azethel deprovision` shows the exact group and
+   subscription and requires typed group confirmation (or explicit `--yes` for
+   automation). Azure orders group resource removal. Only verified group absence
+   allows clearing cached outputs/secret references; environment/settings persist.
+   All resources/data in that group are in scope, including unrelated resources.
+   No purge by default. CLI `--purge` attempts permanent deletion only for
+   matching, unprotected soft-deleted Key Vaults. Retained vault names and
+   external resources/backups need review.
+5. **Expose the lifecycle:** the UI offers deployed validation after provisioning;
+   destructive cleanup is Home-only, outside Guided setup, and uses the same
+   shell-owned confirmation/operations. CLI help/completion document the commands.
+
+Local regression tests and Bicep compilation cover this implementation; no live
+Azure deployment, removal, capacity allocation or service acceptance is claimed.
+The next operator gate is an explicitly approved cycle in a dedicated disposable
+resource group, including missing permissions, retries, PostgreSQL omission and
+soft-delete/name-reuse behavior.
 
 ### Diagnose preflight redesign (approved; local validation complete)
 
@@ -60,33 +102,47 @@ confirmation or grant permissions.
   The current Dev Container image has not been built or accepted. Commit and
   push intended changes before rebuilding the Codespace.
 - **CLI:** `diagnose`, `refs`, `estimate`, and raw `az`/`azd` passthrough use a
-  Bash + Gum public entry point. Gum supplies the ASCII-logo styling, guided
-  menu, report formatting, static summary tables and animated progress.
-  With no arguments, the CLI shows help; `menu` and its `ui` alias open the menu.
-  Sourced Bash handlers own bounded tool execution, refs and readiness.
+  Bash + Gum public entry point. Gum supplies CLI report formatting, static
+  summary tables and animated progress. With no arguments, the CLI shows help.
+  `menu` and its `ui` alias open a separately built Bubble Tea full-screen UI
+  with a guided sequence and direct task access. Sourced Bash handlers own
+  bounded tool execution, refs, readiness and all Azure setup operations.
   jq checks structured responses and computes explicitly approximate prices.
   Pricing runs only through `estimate`, never implicitly through `diagnose`.
   Shell completion, version reporting and `--output json` remain available.
   Raw passthrough output and exit codes are preserved.
   `diagnose` returns nonzero for FAIL or UNKNOWN results.
+- **Terminal UI:** Bubble Tea renders the alternate screen and routes selection,
+  text input and explicit confirmation prompts to the existing shell helpers
+  over a private Unix socket in a mode-700 temporary directory. Native Azure
+  sign-in releases the terminal to the installed tool and resumes the UI after
+  completion. Long-running commands report progress and bounded log output
+  without clearing the screen; cancellation terminates the child process group,
+  cleans temporary CLI state and never claims to roll back completed Azure
+  operations. Provisioning is unavailable until readiness passes in the current
+  UI session and receives a second, explicit confirmation. Application
+  deployment is explicitly marked not implemented.
 - **Developer environment:** the shared
   [devcontainer configuration](../.devcontainer/devcontainer.json) and
   [Dockerfile](../.devcontainer/Dockerfile) use a digest-pinned general-purpose
-  Microsoft Bookworm image. Exact-version Features install Azure CLI/Bicep, azd,
+  Microsoft Bookworm image. Exact-version Features install Go 1.27.4,
+  Azure CLI/Bicep, azd,
   and kubectl; the Dockerfile adds checksum-verified Azure kubelogin and
   Gum 2.0.2, plus jq, curl, coreutils, ShellCheck and Bats-core.
   Helm and Minikube are disabled. The automatic
   [post-create hook](../.devcontainer/setup.sh) lints the composed shell
-  application, runs fast Bats/real-Gum regression tests, and
+  application, builds/tests the Bubble Tea UI, runs fast Bats/terminal tests, and
   smoke-tests CLI help and version as `vscode`.
   `waitFor: postCreateCommand` prevents attachment before setup completes.
   No manual setup, activation, Python feature, or venv is needed.
   Azure CLI may retain its own installer-managed Python runtime.
 - **Portable invocation:** use `./azethel` from the repository root. Bash and
-  jq provide command flow and structured data; Gum owns terminal presentation.
-  There is no Go source, worker, module manifest, or build step.
-  Missing dependencies fail with actionable instructions; source edits apply
-  immediately. Source pins and build contracts live in `config/sources.json`.
+  jq provide command flow and structured data; Gum owns CLI presentation.
+  Go 1.26+ and Bubble Tea build the standalone UI binary explicitly with
+  `bash scripts/build-tui.sh`; no compilation/download happens on launch.
+  The UI uses a local prompt bridge, not a second implementation of Azure
+  operations. Missing UI builds fail with an actionable build command.
+  Source pins and build contracts live in `config/sources.json`.
 - **Isolation:** image installation runs as root; development runs as the
   non-root `vscode` user, with `sudo` available. The restricted build context
   excludes host environments, Git history, and local configuration. No
@@ -104,8 +160,8 @@ confirmation or grant permissions.
   Startup does not sign in, register providers,
   provision resources, or apply manifests.
 - **Validation gate:** post-create setup uses `bash tests/run.sh` for composed
-  ShellCheck analysis and fast Bats CLI/domain/PTY tests. Full acceptance uses
-  `bash tests/run.sh --all`. Local validation does not
+  ShellCheck analysis, focused Go UI tests/build, and fast Bats CLI/domain/PTY
+  tests. Full acceptance uses `bash tests/run.sh --all`. Local validation does not
   validate the Dev Container image:
   a fresh build, automatic setup in that image, and its complete acceptance
   gate remain pending. ARM64 and hosted Codespaces acceptance remain unverified.
@@ -118,17 +174,20 @@ confirmation or grant permissions.
   validation of permissions, ordering, regional support, or allocation.
 - **Kubernetes:** only the namespace and static app-node pool are present.
   Rendering the overlay is safe; applying it is not an application rollout
-  and can allocate a billable `Standard_D8as_v5` node.
+  and can allocate a billable `Standard_D8as_v4` node.
 - **Not implemented:** Foundry provisioning and compatible model selection,
   App/Flow workload manifests, secure database/application bootstrap,
   source-image build/deploy hooks, `azethel up`, a Deploy to Azure button,
   and successful end-to-end application smoke tests.
 
-### Shell-only CLI refactor
+### Shell-first CLI and full-screen TUI
 
 The CLI removes the private Go worker in favor of direct Bash/Gum composition
-with existing command-line tools. The following policy governs intentional
-changes rather than requiring exact reproduction of the former implementation.
+with existing command-line tools. The separate Bubble Tea full-screen UI
+provides guided navigation and prompt handling, and delegates all command and
+Azure setup work to those existing shell helpers. The following policy governs
+intentional changes rather than requiring exact reproduction of the former
+implementation.
 
 Refactoring policy:
 
@@ -147,7 +206,10 @@ Refactoring policy:
   implicit price lookups or staged worker/pricing requests.
 - Preserve confidentiality, read-only checks, bounded execution, raw
   passthrough integrity, and honest reporting of unverified prerequisites.
-  Do not replace the Go worker with another language worker or framework.
+  Do not duplicate Azure operations or domain validation in the TUI.
+- Keep screen updates stable, bound captured output, terminate the task process
+  group on cancellation, and clearly state that completed Azure mutations
+  cannot be rolled back by UI cancellation.
 - Log meaningful implementation changes here: status/date, affected area,
   old/new behavior, rationale/tradeoffs, tests added/adapted/retired, actual
   verification, and remaining limitations. Report breaking changes and
@@ -170,7 +232,8 @@ Refactoring policy:
 | 2026-12-03 | Implemented | Supervise bounded native commands and clean their timeout process groups on cancellation. | Gum still animates actual work. Real-Gum Ctrl-C and headless SIGTERM tests verify child termination, private-file cleanup and no partial report. Bash 4.4+ is required for associative arrays and reliable empty-array handling under nounset. |
 | 2026-12-03 | Implemented | Retire Go production/unit/RPC tests, module manifests and generated worker binary. | Behavioral coverage moves to Bats CLI, source, readiness, pricing and terminal tests. Private request/worker-build tests and exact-decimal string assertions are obsolete; public JSON, passthrough and failure/safety checks remain. |
 | 2026-12-03 | Implemented; image acceptance pending | General-purpose pinned container base; Bats/ShellCheck setup instead of Go downloads/builds. | Existing Azure/Gum pins retained. Fresh-image, ARM64, hosted Codespaces and Git Bash acceptance remain separate gates; no container runtime is available in this workspace. |
-| 2026-12-03 | Live smoke verified | Match the observed PostgreSQL compute product name, distinct from its storage product name. | The public API uses `PostgreSQL Flexible Server` for compute and `PostgreSQL Flex Server` for storage. A live-shape fixture covers the primary rate and duplicate-primary rejection. An actual default-region estimate priced all eight supported items; the total correctly remained UNKNOWN. |
+| 2026-12-03 | Live smoke verified | Match the observed PostgreSQL compute product name, distinct from its storage product name. | The public API uses `PostgreSQL Flexible Server` for compute and `PostgreSQL Flex Server` for storage. A live-shape fixture covers the primary rate and duplicate-primary rejection. An actual default-region estimate with the former v5 node priced all eight supported items; the total correctly remained UNKNOWN. |
+| 2026-12-03 | Implemented | Change the app NodePool, preflight and pricing lookup to `Standard_D8as_v4`. | v5 was reported restricted in Switzerland North. Focused fast and heavy checks cover v4 SKU/family selection and pricing; live availability and quota remain unverified. The public API returned the Switzerland North v4 on-demand Linux meter as non-primary, so its estimated node cost remains UNKNOWN. |
 
 #### Local refactor acceptance
 
@@ -182,9 +245,10 @@ Refactoring policy:
   report, no pricing, `ready: false`, and exit 1. The subsequent preflight
   redesign removed fixed application-workload failures; unimplemented workload
   gates remain documented separately and are not implied by a green preflight.
-- An actual public-API estimate priced all eight supported items, including
-  default PostgreSQL compute. It remained approximate and partial, with an
-  UNKNOWN total; no Azure authentication or resource mutation was performed.
+- Before the v4 switch, an actual public-API estimate priced all eight supported
+  items, including default PostgreSQL compute. It remained approximate and
+  partial, with an UNKNOWN total; no Azure authentication or resource mutation
+  was performed.
 - Thirty isolated Linux headless help invocations measured **6.5 ms median,
   8.4 ms p95**, versus the pre-refactor 6 ms / 9 ms baseline. No build,
   download, persistent cache or artificial delay runs on launch.
@@ -270,7 +334,7 @@ remain blockers. Raw passthrough commands do not enforce deployment gates.
 
 - Microsoft documents [static NAP NodePools](https://learn.microsoft.com/azure/aks/node-auto-provisioning-node-pools)
   with `replicas` and an exact `karpenter.azure.com/sku-name` requirement.
-  This is a candidate for the one D8as_v5 app node; verify support for the
+  This is a candidate for the one D8as_v4 app node; verify support for the
   selected Automatic/Kubernetes version and isolate app scheduling without
   removing managed system/surge capacity. Node replacement may temporarily
   require extra capacity.
@@ -319,7 +383,7 @@ remain blockers. Raw passthrough commands do not enforce deployment gates.
   This avoids plaintext in local environment values or deployment outputs.
   A bootstrap process for migration/runtime roles is still unbuilt.
 - `k8s/base` currently contains only the namespace and a static NAP NodePool
-  constrained to one on-demand `Standard_D8as_v5` user node. Its Cilium
+  constrained to one on-demand `Standard_D8as_v4` user node. Its Cilium
   dataplane label lets NAP account for per-node Cilium overhead; its node limit
   permits temporary replacement capacity. The app/Flow Deployments, Services,
   NetworkPolicies, Gateway and HTTPRoute are intentionally withheld until
@@ -401,9 +465,11 @@ settings. They are inputs to the design only.
 
 ### 2.2 Decision record
 
-Use **AKS Automatic**, with one dedicated `Standard_D8as_v5` application node
-plus Automatic-managed system/surge capacity. It matches ETHEL's reported
-demonstrator and uses the upstream Kubernetes contracts without translation.
+Use **AKS Automatic**, with one dedicated `Standard_D8as_v4` application node
+plus Automatic-managed system/surge capacity. It follows ETHEL's reported
+topology and uses the upstream Kubernetes contracts without translation. The
+reported v5 size was restricted in Switzerland North; verify v4 availability and
+quota for the selected subscription and region.
 Use one replica per workload. This does not imply high availability or a
 concurrency guarantee. Do not implement smaller Standard, staging, production,
 or Container Apps profiles in the first release.
@@ -564,7 +630,7 @@ These choices are difficult or disruptive to change later:
 | Egress | Standard load balancer with known outbound IP | Allows restrictive service firewalls |
 | Node OS and disk | Supported Automatic defaults | Check the selected version and SKU; no retired node images |
 | Initial pool | One dedicated app node plus Automatic system/surge capacity | Match reported topology; verify supported pool configuration and scheduling |
-| Initial node | `Standard_D8as_v5` (8 vCPU / 32 GiB) | Match ETHEL; fail early on known SKU/quota restrictions, no silent downsizing |
+| Initial node | `Standard_D8as_v4` (8 vCPU / 32 GiB) | Retain reported capacity after the v5 restriction in Switzerland North; verify SKU and quota, no silent downsizing |
 | Pod identity | OIDC issuer + Workload Identity | No Azure client secrets in pods |
 | Secrets | AKS Key Vault Secrets Provider add-on and CSI driver | Centralized secret source with rotation |
 | Registry | ACR attached through kubelet identity | Digest-pinned private images |
@@ -812,7 +878,7 @@ chat-completions call is not an adequate proxy.
 
 | Parameter | Default | Notes |
 |---|---|---|
-| Application node | `Standard_D8as_v5`, one node | Validate SKU and quota, including system/surge headroom |
+| Application node | `Standard_D8as_v4`, one node | Validate SKU and quota, including system/surge headroom |
 | AKS Kubernetes version | `1.36` for read-only CLI checks | Validate regional support and configure azd separately |
 | PostgreSQL SKU / tier | `Standard_D2s_v3` / `GeneralPurpose` for read-only CLI checks | Temporary demonstrator sizing; validate against ETHEL, region, pgvector and connection capacity |
 | `POSTGRES_VERSION` | `16` for read-only CLI checks | Validate version and pgvector support before deployment |
@@ -860,7 +926,7 @@ string, or token is an output.
 |---|---|---|
 | Bash 4.4+, Gum 2.0.2, jq 1.6+, GNU coreutils | Direct shell flow, rich terminal UX, bounded commands and JSON processing | Container installs Gum with verified amd64/arm64 checksums plus jq/coreutils |
 | curl | Public retail pricing in estimate | Explicit bounded HTTPS requests; no pricing in diagnose |
-| ShellCheck, Bats-core 1.5+, util-linux script | Development validation and real-terminal tests | Shared `bash tests/run.sh` entry point; no compiler required |
+| Go 1.26+, ShellCheck, Bats-core 1.5+, util-linux script | Build and test Bubble Tea UI, shell validation and terminal tests | Shared `bash tests/run.sh tests/terminal.bats` entry point for UI changes |
 | Azure CLI | At least 2.86.0 for current local checks | Container pins and verified 2.94.0 |
 | Azure Developer CLI | Pin against the tested project and eventual hooks | Container pins and verified 1.40.1; deployment hooks remain unbuilt |
 | Bicep | Compile the checked-in infrastructure | Container pins and verified 0.49.2 through Azure CLI |
@@ -868,11 +934,13 @@ string, or token is an output.
 | `kubectl`, `kubelogin` | Compatible with selected AKS version and Entra exec auth | Container pins and verified 1.36.7 / 0.2.22; live cluster compatibility/access remain unverified |
 | Docker | Host prerequisite for a local Dev Container; not installed inside it | Codespaces supplies its host runtime. Future remote image builds still require ACR Tasks eligibility; no silent local-build fallback |
 
-Use `./azethel` from the checkout root. The shell composes Gum commands rather
-than implementing terminal components. Command handlers call existing tools;
-jq filters validate responses and assemble one report for Gum/plain/JSON output.
-Gum is not required for redirected/JSON output. Shell edits apply immediately;
-there is no worker protocol or build step.
+Use `./azethel` from the checkout root. The shell CLI composes Gum commands
+rather than implementing terminal components. A separate Bubble Tea full-screen
+UI reuses those same shell commands for guided setup and interactive forms.
+Command handlers call existing tools; jq filters validate responses and
+assemble one report for Gum/plain/JSON output. Gum is not required for
+redirected/JSON output. Shell edits apply immediately; rebuilding is required
+after UI edits, and no build is needed for CLI-only changes.
 Raw passthrough uses shell `exec`, without Gum involvement, preserving
 streams, working directory, environment, arguments, signals and exit status.
 
@@ -1061,10 +1129,17 @@ and rollout timestamp in non-secret release metadata.
 
 ### 10.3 Removal
 
-`./azethel down` delegates to `azd down` after showing the exact target and
-requiring explicit confirmation. Verify what was removed, including AKS-owned
-resources, and report any recoverable data, retained names or residual charges.
-No automatic purge. Stop/start is not a first-release requirement.
+`./azethel deprovision` deletes the selected resource group through Azure CLI,
+not Bicep incremental deployment or an unscoped `azd down`. It shows the exact
+target, requires typed confirmation (or explicit `--yes`), waits for deletion
+and verifies absence before clearing cached deployment outputs/secret references.
+Environment, targets and sizing settings persist. The entire group is removed,
+including unrelated resources/data; use a dedicated group. Azure manages removal
+of AKS-owned resources. Review external resources/backups, recoverable data,
+retained names and residual charges. No automatic purge. `--purge` handles only
+soft-deleted Key Vaults matching the original group and azEthel environment tags;
+it cannot override the purge protection enabled by the template. Stop/start is
+not a first-release requirement.
 
 ---
 
@@ -1088,7 +1163,7 @@ provisioning. Keep per-service rollouts separate from shared configuration;
 do not introduce a runtime adapter or a release controller.
 
 Implemented so far: the base defines the `ethel` namespace and one static NAP
-NodePool constrained to an on-demand `Standard_D8as_v5` node. It is not a
+NodePool constrained to an on-demand `Standard_D8as_v4` node. It is not a
 workload rollout. Do not apply it until remaining configuration, hostname/TLS,
 database bootstrap and measured per-process resource requirements are resolved.
 
@@ -1110,6 +1185,8 @@ azEthel/
 ├── .dockerignore
 ├── .gitattributes
 ├── azethel
+├── cmd/azethel-ui/ (Bubble Tea TUI and focused Go tests)
+├── go.mod, go.sum
 ├── azure.yaml
 ├── README.md
 ├── scripts/
@@ -1134,7 +1211,7 @@ azEthel/
 │   ├── base/
 │   └── overlays/
 │       └── azure-demo/
-└── tests/ (Bats CLI/domain/real-Gum regression tests)
+└── tests/ (Bats CLI/domain/real-terminal regression tests)
 ```
 
 Still planned: model/derivation configuration, Foundry provisioning,

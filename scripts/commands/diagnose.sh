@@ -222,7 +222,7 @@ diagnose_live() {
   local family=""
   if run_capture "$work/diagnose-skus.json" 90 \
     env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_CORE_COLLECT_TELEMETRY=no \
-    az vm list-skus --location "$diagnose_location" --size Standard_D8as_v5 \
+    az vm list-skus --location "$diagnose_location" --size Standard_D8as_v4 \
     --resource-type virtualMachines --all --subscription "$subscription" --output json --only-show-errors; then
     diagnose_checks "app node SKU" app_node_sku_check "$work/diagnose-skus.json"
     family=$(jq -rs -L "$root/scripts/filters" \

@@ -49,6 +49,9 @@ run_capture() {
   local destination=$1 seconds=$2 status tool
   shift 2
   tool=${1##*/}
+  if [[ -n "${AZETHEL_TUI_SOCKET:-}" ]]; then
+    printf 'AZETHEL_PROGRESS\t%s\n' "${RUN_TITLE:-Checking $tool}" >&2
+  fi
   local -a bounded=(timeout --signal=TERM --kill-after=1 "$seconds" env GIT_TERMINAL_PROMPT=0 AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no "$@")
   : >"$work/command.pid"
   if [[ "${rich:-false}" == true && "${no_progress:-false}" == false && -t 2 ]]; then

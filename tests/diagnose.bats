@@ -62,7 +62,7 @@ assert_not_ready() {
 }
 
 @test "valid preflight is green after local, source, Azure quota and read-only preview checks" {
-  run "$CLI" diagnose --output json
+  run "$CLI" diagnose --location switzerlandnorth --output json
   [ "$status" -eq 0 ]
   printf '%s\n' "$output" | jq -e '.ready and all(.checks[]; .status == "PASS")' >/dev/null
   assert_check project PASS
@@ -76,10 +76,34 @@ assert_not_ready() {
   assert_check ethelflow PASS
   assert_check "deployment preview" PASS
   assert_check "deployment identity" PASS
+  assert_check "app node SKU" PASS
+  assert_check "app VM family vCPU quota" PASS
   grep -q '^az deployment group what-if ' "$TOOL_LOG"
+  grep -q '^az vm list-skus --location switzerlandnorth --size Standard_D8as_v4 --resource-type virtualMachines ' "$TOOL_LOG"
   ! grep -Eq '^azd (provision|env set)|^az (login|account set|deployment group create|group create)|unexpected curl' "$TOOL_LOG"
   ! printf '%s\n' "$output" | grep -Eiq 'pricing|retail|monthly|USD'
   [ "$(grep -c '^azd env get-values$' "$TOOL_LOG")" -eq 1 ]
+}
+
+@test "app node checks distinguish the selected v4 SKU from v5" {
+  run jq -nc -L "$TEST_ROOT/scripts/filters" '
+    include "checks";
+    [
+      {name:"Standard_D8as_v4", resourceType:"virtualMachines",
+        family:"standardDASv4Family", restrictions:[]},
+      {name:"Standard_D8as_v5", resourceType:"virtualMachines",
+        family:"standardDASv5Family", restrictions:[{type:"Location"}]}
+    ] |
+    {
+      selected: app_node_sku_check,
+      family: app_vm_family,
+      restricted: ((.[0].restrictions = [{type:"Location"}] | .[1].restrictions = []) | app_node_sku_check),
+      missing: (.[1:] | app_node_sku_check)
+    }'
+  [ "$status" -eq 0 ]
+  jq -e '.selected.status == "PASS" and .family == "standardDASv4Family" and
+    .restricted.status == "FAIL" and (.restricted.detail | contains("Standard_D8as_v4")) and
+    .missing.status == "FAIL" and (.missing.detail | contains("Standard_D8as_v4"))' <<<"$output"
 }
 
 @test "[heavy] preview uses effective defaults and placeholders without revealing real credentials" {
@@ -335,7 +359,7 @@ AZURE_RESOURCE_GROUP="rg-fixture"'
   select_azure_targets
   set_response providers '[{"namespace":"Microsoft.Compute"}]'
   set_response aks '{"orchestrators":[{"orchestratorType":"Kubernetes","orchestratorVersion":"1.36.4"}]}'
-  set_response skus '[{"name":"Standard_D8as_v5","resourceType":"virtualMachines"}]'
+  set_response skus '[{"name":"Standard_D8as_v4","resourceType":"virtualMachines"}]'
   set_response usage '[{"name":{"value":"cores"},"limit":true,"currentValue":0}]'
   set_response postgres '[{"name":"Standard_D2s_v3"}]'
   run "$CLI" diagnose --check-azure --output json
@@ -351,8 +375,8 @@ AZURE_RESOURCE_GROUP="rg-fixture"'
   select_azure_targets
   set_response providers '[{"namespace":"Microsoft.Compute","registrationState":"NotRegistered"}]'
   set_response aks '{"orchestrators":[{"orchestratorType":"Kubernetes","orchestratorVersion":"1.36.4","isPreview":true}]}'
-  set_response skus '[{"name":"Standard_D8as_v5","resourceType":"virtualMachines","family":"standardDASv5Family","restrictions":[{"type":"Location"}]}]'
-  set_response usage '[{"name":{"value":"cores"},"limit":16,"currentValue":9},{"name":{"value":"standardDASv5Family"},"limit":8,"currentValue":1}]'
+  set_response skus '[{"name":"Standard_D8as_v4","resourceType":"virtualMachines","family":"standardDASv4Family","restrictions":[{"type":"Location"}]}]'
+  set_response usage '[{"name":{"value":"cores"},"limit":16,"currentValue":9},{"name":{"value":"standardDASv4Family"},"limit":8,"currentValue":1}]'
   set_response postgres '[{"name":"Standard_D2s_v3","tier":"Burstable"}]'
   run "$CLI" diagnose --check-azure --output json
   assert_not_ready
@@ -365,7 +389,7 @@ AZURE_RESOURCE_GROUP="rg-fixture"'
 
 @test "[heavy] duplicate quota records and zone restrictions are ambiguous, not successful" {
   select_azure_targets
-  set_response skus '[{"name":"Standard_D8as_v5","resourceType":"virtualMachines","family":"standardDASv5Family","restrictions":[{"type":"Zone"}]}]'
+  set_response skus '[{"name":"Standard_D8as_v4","resourceType":"virtualMachines","family":"standardDASv4Family","restrictions":[{"type":"Zone"}]}]'
   set_response usage '[{"name":{"value":"cores"},"limit":16,"currentValue":0},{"name":{"value":"cores"},"limit":16,"currentValue":0}]'
   run "$CLI" diagnose --check-azure --output json
   assert_not_ready

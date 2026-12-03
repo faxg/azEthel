@@ -10,12 +10,15 @@ setup() { setup_cli; }
   run "$CLI" version --output json
   [ "$status" -eq 0 ]
   printf '%s' "$output" | jq -e '.version == "dev" and .ux == "gum" and (has("go") | not)'
+  run "$CLI" validate --purge
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'--purge is not supported'* ]]
   for shell in bash zsh fish powershell; do
     run "$CLI" completion "$shell"
     [ "$status" -eq 0 ]
     [[ "$output" == *diagnose* && "$output" == *ui* ]]
   done
-  for args in 'diagnoes' 'diagnose --output=yaml' 'refs --location=x' 'diagnose --location' 'diagnose --check-refs=maybe' 'diagnose --yes' 'estimate --skip-postgres' 'provision --output=json' 'provision --check-azure' 'menu' 'ui'; do
+  for args in 'diagnoes' 'diagnose --output=yaml' 'refs --location=x' 'diagnose --location' 'diagnose --check-refs=maybe' 'diagnose --yes' 'estimate --skip-postgres' 'provision --output=json' 'provision --check-azure' 'validate --yes' 'validate --output=json' 'deprovision --location=x' 'diagnose --deployed' 'menu' 'ui'; do
     read -r -a words <<<"$args"
     run "$CLI" "${words[@]}"
     [ "$status" -eq 2 ]

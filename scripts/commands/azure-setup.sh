@@ -4,6 +4,9 @@
 
 ui_azure_command() {
   local status
+  if [[ -n "${AZETHEL_TUI_SOCKET:-}" ]]; then
+    printf 'AZETHEL_PROGRESS\tRunning %s\n' "$1" >&2
+  fi
   if "$root/azethel" "$@"; then return 0; else status=$?; fi
   printf 'Error: %s exited with code %s. Setup may be partial; review the tool output and retry.\n' "$1" "$status" >&2
   return "$status"
@@ -53,7 +56,7 @@ ui_choose_region() {
     printf 'The suggested region is not in the EU policy; select an allowed region.\n' >&2
     preferred=${regions[0]}
   fi
-  if ! selected=$(gum choose --header "$title" --selected "$preferred" -- "${regions[@]}" Back); then return 130; fi
+  if ! selected=$(ui_prompt choose --header "$title" --selected "$preferred" -- "${regions[@]}" Back); then return 130; fi
   if [[ "$selected" != Back ]]; then
     found=false
     for line in "${regions[@]}"; do [[ "$line" != "$selected" ]] || found=true; done
@@ -82,13 +85,13 @@ ui_azure_locations() (
     return 1
   fi
   if ! app=$(ui_choose_region 'Application region (EU policy)' "${settings[AZURE_LOCATION]}"); then return 1; fi
-  [[ "$app" != Back ]] || return 0
+  [[ "$app" != Back ]] || return 130
   if ! ai=$(ui_choose_region 'AI region (EU policy; future configuration)' "${settings[AZURE_AI_LOCATION]}"); then return 1; fi
-  [[ "$ai" != Back ]] || return 0
+  [[ "$ai" != Back ]] || return 130
   printf 'azd environment: %s\nApplication region: %s\nAI region: %s\n' "${env_values[AZURE_ENV_NAME]}" "$app" "$ai"
-  if ! gum confirm 'Save these regions in the selected azd environment? No Azure resources will be changed.'; then
+  if ! ui_prompt confirm 'Save these regions in the selected azd environment? No Azure resources will be changed.'; then
     printf 'Cancelled. No locations were changed.\n'
-    return 0
+    return 130
   fi
   ui_azure_command azd --cwd "$root" env set "AZURE_LOCATION=$app" "AZURE_AI_LOCATION=$ai" \
     --environment "${env_values[AZURE_ENV_NAME]}" --no-prompt || return
@@ -118,9 +121,9 @@ ui_azure_targets() {
   fi
   mapfile -t choices < <(jq -r '.[] | select(.state == "Enabled") |
     "\(.name | gsub("[[:cntrl:]]"; " ")) | \(.id) | tenant \(.tenantId)\t\(.id)"' "$work/subscriptions.json")
-  if ! subscription=$(gum choose --header 'Select the deployment subscription and tenant' \
+  if ! subscription=$(ui_prompt choose --header 'Select the deployment subscription and tenant' \
     --label-delimiter $'\t' -- "${choices[@]}" $'Back\tback'); then return 130; fi
-  [[ "$subscription" != back ]] || return 0
+  [[ "$subscription" != back ]] || return 130
   if ! tenant=$(jq -er --arg id "$subscription" '
     .[] | select(.state == "Enabled" and .id == $id) | .tenantId' "$work/subscriptions.json"); then
     printf 'Error: the selected subscription was not in the discovered list.\n' >&2
@@ -138,20 +141,20 @@ ui_azure_targets() {
     return 1
   fi
   mapfile -t choices < <(jq -r '.[] | "\(.name)\tgroup:\(.name)"' "$work/groups.json")
-  if ! selection=$(gum choose --header 'Select a resource group or create one' \
+  if ! selection=$(ui_prompt choose --header 'Select a resource group or create one' \
     --label-delimiter $'\t' -- $'Create a new resource group\tnew' "${choices[@]}" $'Back\tback'); then return 130; fi
   case "$selection" in
-    back) return 0 ;;
+    back) return 130 ;;
     new)
       create_group=true
-      if ! group=$(gum input --header 'New resource group name' --value rg-azethel); then return 130; fi
+      if ! group=$(ui_prompt input --header 'New resource group name' --value rg-azethel); then return 130; fi
       if [[ ${#group} -gt 90 || ! "$group" =~ ^[A-Za-z0-9_().\ -]+$ || "$group" == *. ]] ||
         jq -e --arg name "$group" 'any(.[]; (.name | ascii_downcase) == ($name | ascii_downcase))' "$work/groups.json" >/dev/null; then
         printf 'Error: choose a valid, unused resource group name (up to 90 characters, not ending in a period). No resources or targets were changed.\n' >&2
         return 1
       fi
       if ! group_region=$(ui_choose_region 'Resource group region (EU policy)' "${AZURE_LOCATION:-westeurope}"); then return 1; fi
-      [[ "$group_region" != Back ]] || return 0
+      [[ "$group_region" != Back ]] || return 130
       ;;
     group:*)
       group=${selection#group:}
@@ -174,13 +177,13 @@ ui_azure_targets() {
     return 1
   fi
   mapfile -t choices < <(jq -r '.[] | "\(.Name)\tenvironment:\(.Name)"' "$work/environments.json")
-  if ! selection=$(gum choose --header 'Select the azd environment to configure' --label-delimiter $'\t' \
+  if ! selection=$(ui_prompt choose --header 'Select the azd environment to configure' --label-delimiter $'\t' \
     -- "${choices[@]}" $'Create a new environment\tnew' $'Back\tback'); then return 130; fi
   case "$selection" in
-    back) return 0 ;;
+    back) return 130 ;;
     new)
       create=true
-      if ! environment=$(gum input --header 'New environment name (letters, digits, hyphens; max 20)' --value dev); then return 130; fi
+      if ! environment=$(ui_prompt input --header 'New environment name (letters, digits, hyphens; max 20)' --value dev); then return 130; fi
       if [[ ! "$environment" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,19}$ ]] ||
         jq -e --arg name "$environment" 'any(.[]; .Name == $name)' "$work/environments.json" >/dev/null; then
         printf 'Error: choose a valid, unused environment name. No targets were changed.\n' >&2
@@ -207,9 +210,9 @@ ui_azure_targets() {
     printf 'New resource group location: %s\n' "$group_region"
     confirmation='Create this Azure resource group and save these azd targets? Existing targets will be replaced. No other resources will be created.'
   fi
-  if ! gum confirm "$confirmation"; then
+  if ! ui_prompt confirm "$confirmation"; then
     printf 'Cancelled. No targets were changed.\n'
-    return 0
+    return 130
   fi
   if [[ "$create_group" == true ]]; then
     ui_azure_command az group create --name "$group" --location "$group_region" \

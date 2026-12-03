@@ -44,8 +44,6 @@ case "$command_name" in
     else printf 'azEthel dev\n%s/%s\nUX: Gum (shell-first)\n' "$platform" "$architecture"; fi
     exit 0 ;;
   menu)
-    # shellcheck source=scripts/commands/azure-setup.sh
-    source "$root/scripts/commands/azure-setup.sh"
     ui_menu ;;
 esac
 
@@ -55,10 +53,11 @@ if [[ "$rich" == true && "${AZETHEL_MENU_CHILD:-false}" != true ]]; then logo; f
 runtime_init
 # shellcheck source=scripts/settings.sh
 source "$root/scripts/settings.sh"
-if [[ "$command_name" == provision ]]; then
+if [[ "$command_name" == provision || "$command_name" == validate || "$command_name" == deprovision ]]; then
   # shellcheck source=scripts/commands/provision.sh
   source "$root/scripts/commands/provision.sh"
-  command_provision
+  if [[ "$command_name" == deprovision ]]; then command_deprovision
+  else command_provision; fi
   exit 0
 fi
 # shellcheck source=scripts/report.sh

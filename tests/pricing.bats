@@ -28,10 +28,12 @@ assert_all_unknown() {
     .cost.currency == "USD" and .cost.partial_subtotal_usd == "542.40" and
     .cost.total_status == "UNKNOWN" and (.cost.exclusions | length) == 5 and
     (.cost.items | length) == 8 and
+    (.cost.assumptions | any(contains("Standard_D8as_v4"))) and
     all(.cost.items[]; .status == "PASS" and (.monthly_usd | test("^[0-9]+\\.[0-9]{2}$"))) and
     (.cost.items[] | select(.name == "ACR Basic registry") | .monthly_usd == "7.60") and
     (.cost.items[] | select(.name | startswith("App node")) | .monthly_usd == "306.60")' <<<"$output"
   [ "$(wc -l <"$PRICING_LOG")" -eq 7 ]
+  grep -Fq "armSkuName%20eq%20'Standard_D8as_v4'" "$PRICING_LOG"
 }
 
 @test "pricing rules validate rates and meter metadata without repeated CLI runs" {
@@ -51,7 +53,7 @@ assert_all_unknown() {
       ($vm | .retailPrice = {}), ($vm | del(.retailPrice)),
       ($vm | .currencyCode = "EUR"), ($vm | .unitOfMeasure = "1 Day"),
       ($vm | .isPrimaryMeterRegion = false), ($vm | .type = "Reservation"),
-      ($vm | .armRegionName = "eastus"), ($vm | .armSkuName = "Standard_D4as_v5"),
+      ($vm | .armRegionName = "eastus"), ($vm | .armSkuName = "Standard_D8as_v5"),
       ($vm | .tierMinimumUnits = 1)
     ][] | [$plan[0], {id:"vm", items:[.], error:null}]' >"$BATS_TEST_TMPDIR/price-cases.jsonl"
   run jq -c --arg mode estimate -f "$TEST_ROOT/scripts/filters/prices.jq" "$BATS_TEST_TMPDIR/price-cases.jsonl"
@@ -63,6 +65,21 @@ assert_all_unknown() {
       .items[0].monthly_usd == .partial_subtotal_usd and .total_status == "UNKNOWN") and
     all(.[3:][]; .items[0].status == "UNKNOWN" and
       (.items[0] | has("monthly_usd") | not) and (has("partial_subtotal_usd") | not))' <<<"$output"
+}
+
+@test "Switzerland North app node pricing remains UNKNOWN without a primary on-demand meter" {
+  jq -n --arg mode plan --arg location switzerlandnorth --arg sku Standard_D2s_v3 \
+    --arg tier GeneralPurpose -f "$TEST_ROOT/scripts/filters/prices.jq" >"$BATS_TEST_TMPDIR/swiss-plan.json"
+  jq -nc --slurpfile plan "$BATS_TEST_TMPDIR/swiss-plan.json" \
+    --slurpfile fixture "$PRICING_FIXTURES/retail.json" '
+    [$plan[0], {id:"vm", error:null,
+      items:($fixture[0].Items[:3] | map(.armRegionName = "switzerlandnorth" |
+        .isPrimaryMeterRegion = (.skuName | endswith(" Spot"))))}]' >"$BATS_TEST_TMPDIR/swiss-prices.json"
+  run jq --arg mode estimate -f "$TEST_ROOT/scripts/filters/prices.jq" "$BATS_TEST_TMPDIR/swiss-prices.json"
+  [ "$status" -eq 0 ]
+  jq -e '.items[0].name == "App node (switzerlandnorth)" and .items[0].status == "UNKNOWN" and
+    (.items[0].detail | contains("primary")) and (.items[0] | has("monthly_usd") | not) and
+    (has("partial_subtotal_usd") | not)' <<<"$output"
 }
 
 @test "retail page rules reject malformed shapes and unsafe numbers" {

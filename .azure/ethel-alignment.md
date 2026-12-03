@@ -4,18 +4,20 @@ Updated 2026-12-03. Based on Stefan's reported demonstrator setup, the public
 source contracts, and public Git tags. No follow-up or private deployment
 artifacts received. Keep this log current as answers arrive.
 
-**Baseline to match:** AKS Automatic with one dedicated `Standard_D8as_v5` app
-node plus managed system/surge capacity; one App and 13 Flow deployments at
-one replica each; managed Gateway/HTTPRoute; PostgreSQL Flexible Server, ACR,
-Azure OpenAI, Blob Storage, Key Vault, Workload Identity/CSI, VNet, Azure Monitor
-and Log Analytics. Use Kustomize, digest pins and version-matched migration Jobs.
-The reported 600+ participants are not a concurrency or availability baseline.
+**Reported ETHEL baseline:** AKS Automatic with one dedicated
+`Standard_D8as_v5` app node plus managed system/surge capacity; one App and 13
+Flow deployments at one replica each; managed Gateway/HTTPRoute; PostgreSQL
+Flexible Server, ACR, Azure OpenAI, Blob Storage, Key Vault, Workload Identity/CSI,
+VNet, Azure Monitor and Log Analytics. Use Kustomize, digest pins and
+version-matched migration Jobs. The reported 600+ participants are not a
+concurrency or availability baseline.
 
 ## Intentional deviations
 
 | ETHEL | azEthel | Why |
 |---|---|---|
 | Terraform | Clean Bicep via `azd` | Self-contained Azure install without ETHEL's private IaC |
+| Reported `Standard_D8as_v5` app node | `Standard_D8as_v4` app node | v5 was reported restricted in Switzerland North; verify v4 availability and quota |
 | cert-manager TLS; hostname setup unconfirmed | AKS-managed `aksapp.io` DNS and TLS when preview is explicitly accepted and available; otherwise customer hostname and cert-manager | No customer domain to provision on the managed path |
 | PostgreSQL authentication details unconfirmed | Password auth enabled alongside Entra, with the bootstrap administrator Entra-backed | Both pinned source contracts require password DSNs; no Entra-token DSN support was found |
 | Tested ACR images, private manifest Git and manual preview/apply; Flux planned | Fetch and build user-selected App and Flow refs, deploy by digest, record commits and digests | Simple standalone redeploy; no promotion workflow or Flux in v1 |

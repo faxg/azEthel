@@ -1,0 +1,147 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+)
+
+func TestParseSharedShellPrompts(t *testing.T) {
+	p, err := parsePrompt([]string{"choose", "--header", "Subscription", "--label-delimiter", "\t", "--", "Team\tid-1", "Back\tback"})
+	if err != nil || p.Title != "Subscription" || len(p.Choices) != 2 || p.Choices[0].Value != "id-1" {
+		t.Fatalf("could not parse a shell choice: %+v, %v", p, err)
+	}
+	for _, args := range [][]string{{}, {"choose"}, {"input", "--header"}, {"choose", "--unknown", "x"}} {
+		if _, err := parsePrompt(args); err == nil {
+			t.Fatalf("accepted malformed prompt: %q", args)
+		}
+	}
+}
+
+func TestPromptSocketRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ui.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go servePrompts(ctx, listener, func(msg tea.Msg) {
+		p, ok := msg.(promptMsg)
+		if ok {
+			p.Reply <- answer{Value: "selected"}
+		}
+	})
+	conn, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewEncoder(conn).Encode(prompt{Kind: "input", Title: "Name"}); err != nil {
+		t.Fatal(err)
+	}
+	var response answer
+	if err := json.NewDecoder(conn).Decode(&response); err != nil || response.Value != "selected" {
+		t.Fatalf("bridge response: %+v, %v", response, err)
+	}
+}
+
+func TestRunnerKeepsFailedPreflightReportAndRejectsBrokenOutput(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "azethel")
+	for _, example := range []struct {
+		body       string
+		wantReport bool
+	}{
+		{`printf '%s\n' '{"command":"diagnose","ready":false,"checks":[{"name":"test","status":"FAIL","detail":"fix me"}]}'; exit 1`, true},
+		{`printf 'not JSON'`, false},
+		{`printf '%s\n' '{"command":"diagnose"}'`, false},
+		{`printf '%s\n' '{"command":"diagnose","checks":[{}]} unexpected`, false},
+	} {
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+example.body+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		result := runTask(context.Background(), root, "", "", "diagnose", func(tea.Msg) {})
+		if result.err == nil || (result.report != nil) != example.wantReport {
+			t.Fatalf("unexpected result for %q: %+v", example.body, result)
+		}
+	}
+}
+
+func TestLifecycleRunnerPreservesShellConsentAndTextOutput(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "azethel")
+	body := `#!/bin/sh
+case "$1" in
+  validate|deprovision)
+    for arg in "$@"; do
+      case "$arg" in --yes|--output|json) exit 9 ;; esac
+    done
+    printf 'lifecycle output\n' ;;
+  *) exit 8 ;;
+esac
+`
+	if err := os.WriteFile(path, []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"validate", "deprovision"} {
+		var lines []string
+		result := runTask(context.Background(), root, "", "", id, func(msg tea.Msg) {
+			if line, ok := msg.(logMsg); ok {
+				lines = append(lines, string(line))
+			}
+		})
+		if result.err != nil || !strings.Contains(strings.Join(lines, "\n"), "lifecycle output") {
+			t.Fatalf("%s lost shell consent or text output: %+v", id, result)
+		}
+	}
+}
+
+func TestCancellationTerminatesTaskAndChild(t *testing.T) {
+	root := t.TempDir()
+	pidFile := filepath.Join(root, "child.pid")
+	body := "#!/bin/sh\nsleep 30 &\necho $! > '" + pidFile + "'\ntrap 'wait; exit 143' TERM\nwait\n"
+	if err := os.WriteFile(filepath.Join(root, "azethel"), []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan doneMsg, 1)
+	go func() { result <- runTask(ctx, root, "", "", "diagnose", func(tea.Msg) {}) }()
+	deadline := time.Now().Add(2 * time.Second)
+	var pid int
+	for time.Now().Before(deadline) {
+		if data, err := os.ReadFile(pidFile); err == nil {
+			if _, err := fmt.Sscan(string(data), &pid); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case done := <-result:
+		if done.err == nil || !strings.Contains(done.err.Error(), "cancelled") {
+			t.Fatalf("cancellation was not explicit: %+v", done)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancellation hung")
+	}
+	if pid == 0 || syscall.Kill(pid, 0) == nil {
+		t.Fatal("task child survived cancellation")
+	}
+}

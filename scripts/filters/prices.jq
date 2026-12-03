@@ -71,7 +71,7 @@ def make_plan:
    else null end) as $region_error |
   {region_error:$region_error,
    requests:(if $region_error != null then [] else [
-     request("vm"; "Virtual Machines"; $region; " and armSkuName eq 'Standard_D8as_v5'"),
+     request("vm"; "Virtual Machines"; $region; " and armSkuName eq 'Standard_D8as_v4'"),
      request("aks"; "Azure Kubernetes Service"; $region; ""),
      request("blob"; "Storage"; $region; " and skuName eq 'Hot LRS' and meterName eq 'Hot LRS Data Stored'"),
      request("logs"; "Log Analytics"; $region; " and skuName eq 'Analytics Logs' and meterName eq 'Analytics Logs Data Ingestion'"),
@@ -82,8 +82,8 @@ def make_plan:
      request("acr"; "Container Registry"; "Global"; " and skuName eq 'Basic' and meterName eq 'Basic Registry Unit'")
    ] end),
    meters:[
-     (meter("App node (" + $region + ")"; "vm"; "Virtual Machines Dasv5 Series"; null;
-       "D8as v5"; "1 Hour"; $region; 730; false) + {arm_sku:"Standard_D8as_v5"}),
+     (meter("App node (" + $region + ")"; "vm"; "Virtual Machines Dasv4 Series"; null;
+       "D8as v4"; "1 Hour"; $region; 730; false) + {arm_sku:"Standard_D8as_v4"}),
      meter("AKS Automatic hosted control plane"; "aks"; "Azure Kubernetes Service - Automatic"; null;
        "Automatic Hosted Control Plane"; "1 Hour"; $region; 730; false),
      meter("AKS Automatic general-purpose vCPU surcharge"; "aks"; "Azure Kubernetes Service - Automatic"; null;
@@ -153,7 +153,7 @@ def estimate:
    rounding_policy:"jq double arithmetic; nonnegative amounts rounded to nearest cent (half up) and displayed with two decimals. The subtotal rounds the sum of unrounded supported amounts.",
    assumptions:[
      "Approximate, partial pay-as-you-go USD planning estimate; not billing accuracy. Taxes and discounts excluded.",
-     "One Linux Standard_D8as_v5 app node runs 730 hours/month; AKS surcharge assumes 8 vCPUs.",
+     "One Linux Standard_D8as_v4 app node runs 730 hours/month; AKS surcharge assumes 8 vCPUs.",
      "50 GB hot LRS Blob data, 5 GB Log Analytics ingestion, 128 GB PostgreSQL storage.",
      "Selected supported PostgreSQL D/E compute runs 730 hours/month; ACR Basic uses 365/12 days/month.",
      "AKS Automatic system nodes are not billed to the customer; PostgreSQL backup allowance and ACR Basic included storage assumed sufficient."

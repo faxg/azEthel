@@ -27,15 +27,15 @@
   },
   "skus": [
     {
-      "name": "Standard_D8as_v5",
+      "name": "Standard_D8as_v4",
       "resourceType": "virtualMachines",
-      "family": "standardDASv5Family",
+      "family": "standardDASv4Family",
       "restrictions": []
     }
   ],
   "usage": [
     {"name": {"value": "cores"}, "limit": 16, "currentValue": 8},
-    {"name": {"value": "standardDASv5Family"}, "limit": 16, "currentValue": 8}
+    {"name": {"value": "standardDASv4Family"}, "limit": 16, "currentValue": 8}
   ],
   "postgres": [{"name": "Standard_D2s_v3", "tier": "GeneralPurpose"}],
   "feature": {"properties": {"state": "Registered"}},

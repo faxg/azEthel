@@ -128,7 +128,7 @@ def aks_version_check($configured):
 
 def _app_sku_rows:
   if type == "array" then
-    [.[] | _object | select((.name | _text | ascii_downcase) == "standard_d8as_v5" and .resourceType == "virtualMachines")]
+    [.[] | _object | select((.name | _text | ascii_downcase) == "standard_d8as_v4" and .resourceType == "virtualMachines")]
   else [] end;
 
 def app_vm_family:
@@ -142,14 +142,14 @@ def app_node_sku_check:
     _check("app node SKU"; "UNKNOWN"; "Node SKU availability is unavailable or ambiguous.")
   elif ($matches | length) == 0 then
     if all($response[]; type == "object" and (.name | _text) != "" and (.resourceType | _text) != "") then
-      _check("app node SKU"; "FAIL"; "Standard_D8as_v5 was not listed in the selected region.")
+      _check("app node SKU"; "FAIL"; "Standard_D8as_v4 was not listed in the selected region.")
     else _check("app node SKU"; "UNKNOWN"; "Node SKU response contains incomplete metadata.") end
   elif ($matches[0].restrictions | type) != "array" then
     _check("app node SKU"; "UNKNOWN"; "SKU restrictions were not returned.")
   elif ($matches[0].restrictions | length) == 0 then
     _check("app node SKU"; "PASS"; "Listed without subscription restrictions; allocation is not guaranteed.")
   elif any($matches[0].restrictions[]; (_object | .type) == "Location") then
-    _check("app node SKU"; "FAIL"; "Standard_D8as_v5 has a location restriction in the selected region.")
+    _check("app node SKU"; "FAIL"; "Standard_D8as_v4 has a location restriction in the selected region.")
   else _check("app node SKU"; "UNKNOWN"; "SKU restrictions require explicit zone and capacity review.") end;
 
 def compute_quota_checks($family):

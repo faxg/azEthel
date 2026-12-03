@@ -8,13 +8,16 @@ deployment has been run.
 See the [current checkpoint](.azure/deployment-plan.md#current-implementation-and-codespaces-handoff)
 for what to resume next.
 
-The Gum-powered shell CLI, azd/Bicep foundation, source-ref checks, read-only Azure
-preflight, and Kustomize namespace/static app-node pool exist. Application
-workloads, Foundry deployment, and bootstrap are not ready: the ETHEL-owned
-model/derivation configuration, database role/bootstrap contract, public
-hostname/TLS inputs, and measured per-process resource settings are unresolved.
-Do not apply the Kustomize overlay yet; its static `Standard_D8as_v5` node pool
-can incur charges.
+The Gum-powered shell CLI, Bubble Tea terminal UI, azd/Bicep foundation,
+source-ref checks, read-only Azure preflight, and Kustomize namespace/static
+app-node pool exist. Application workloads, Foundry deployment, and bootstrap
+are not ready: the ETHEL-owned model/derivation configuration, database
+role/bootstrap contract, public hostname/TLS inputs, and measured per-process
+resource settings are unresolved.
+Do not apply the Kustomize overlay yet; its static `Standard_D8as_v4` node pool
+can incur charges. This replaces the reported v5 baseline because of a
+Switzerland North restriction; verify v4 availability and quota for the
+selected subscription and region.
 
 ## Codespaces and Dev Containers (recommended)
 
@@ -31,7 +34,7 @@ Windows bind mount.
 
 The [container configuration](.devcontainer/devcontainer.json) uses Microsoft's
 digest-pinned general-purpose Bookworm Dev Container image, with Git and Bash.
-Exact-version Dev Container Features add Azure CLI 2.94.0,
+Exact-version Dev Container Features add Go 1.27.4, Azure CLI 2.94.0,
 Bicep 0.49.2, Azure Developer CLI 1.40.1, and kubectl 1.36.7 (including
 Kustomize). Helm and Minikube are disabled. No Docker-in-Docker or host Docker socket is needed.
 The [Dockerfile](.devcontainer/Dockerfile) adds Azure kubelogin 0.2.22 and
@@ -42,14 +45,16 @@ Feature installers are maintained upstream.
 Features run after the Dockerfile build. The
 [post-create setup](.devcontainer/setup.sh) then runs automatically as `vscode`,
 checks the composed shell application with ShellCheck, runs the fast Bats
-regression suite including real-Gum terminal coverage, and smoke-tests CLI help
-and version output. Additional slower cases run only when explicitly selected.
+regression suite including real-terminal coverage, builds/tests the Bubble Tea
+UI, and smoke-tests CLI help and version output. Additional slower cases run
+only when explicitly selected.
 There is no application build or language-worker installation. VS Code waits for this step
 before attaching; errors fail setup rather than reporting a ready environment.
 No manual setup commands or activation are needed.
 
-azEthel has no Go or Python application dependency. Azure CLI may include its
-own Python runtime; that is managed by its installer, not azEthel.
+Go 1.26+ is needed to build/develop the terminal UI, not to run the shell CLI
+or an already-built UI. Azure CLI may include its own Python runtime; that is
+managed by its installer, not azEthel.
 
 The first build and automatic setup require internet access and may take
 several minutes. For an existing Codespace or Dev Container, run **Codespaces:
@@ -73,10 +78,36 @@ Once the workspace is ready, use the repository launcher:
 ./azethel menu
 ```
 
-In the menu, **Sign in to Azure** offers **Both tools (recommended)** or either
+The full-screen UI keeps the selected azd environment, resource group,
+application region and AI region visible above **Guided setup** and individual
+tasks. It refreshes them after sign-in or target/location changes; a failed
+refresh is shown instead of stale values. Use the arrow
+keys and Enter, Esc to cancel a step or return home, and **Save & exit** or `q`
+to quit when idle. Confirmed targets and locations are saved during their
+respective steps; exiting does not save unconfirmed input.
+Results stay visible until Enter; use Up/Down or Page Up/Down to scroll and
+`r` to retry. Completed steps are tracked for this session, not persisted as
+claims about Azure readiness. The renderer updates changed cells instead of
+clearing/reprinting the entire terminal. `--no-progress` disables animation;
+`--no-color` or `NO_COLOR` disables color.
+
+**First manual test:** run `./azethel ui`, open **Guided setup**, then try
+sign-in, target/environment selection, locations and readiness. Native sign-in
+temporarily takes over the terminal and returns to the UI; device codes are
+not retained in its log. Try cancelling a form and a running check, then retry.
+Cost estimation and infrastructure provisioning are optional. Provisioning is
+blocked until readiness passes in this session and you explicitly confirm
+billable creation; selecting it alone never provisions. Cancellation does not
+roll back completed Azure operations. **Validate deployed infrastructure** checks
+resource existence/provisioning state. **Deprovision infrastructure** is available
+only from Home, not Guided setup; it requires typing the selected resource group
+name and deletes that entire group, including unrelated resources/data.
+Application deployment remains unavailable.
+
+In the UI, **Sign in to Azure** offers **Both tools (recommended)** or either
 tool separately, browser or device-code login, and an optional tenant
 ID/domain. Sign in to both tools with the same account. Then use **Select Azure
-targets** (also offered after login):
+targets** (the next step in Guided setup):
 
 1. Select an enabled subscription from Azure CLI's discovered subscriptions.
    The tenant is taken from that subscription; it need not be copied manually.
@@ -107,8 +138,8 @@ failures so you can retry and select that group.
 The azd environment is always configured in this checkout, even when the
 launcher is invoked from another directory.
 The resource group's location is selected when it is created and cannot be
-changed by saving application or AI regions. For estimates, leave the region
-prompt blank to use the saved application region. Environment variables and
+changed by saving application or AI regions. UI estimates use the saved/default
+application region. Environment variables and
 explicit command options still override saved values.
 
 The equivalent native commands remain available:
@@ -129,14 +160,17 @@ blocked, use browser login instead. Review the active subscription and tenant
 before configuring the azd environment in
 [infrastructure provisioning](#infrastructure-provisioning).
 
-The root `azethel` script owns command flow and uses Gum for terminal UX:
-branding, menus, Markdown rendering, tables, and animated progress.
+The root `azethel` script owns command flow and uses Gum for CLI presentation:
+branding, Markdown rendering, tables, and animated progress.
 Sourced Bash command handlers compose existing tools directly; jq validates
 structured responses, builds reports, and calculates approximate prices.
-There is no private worker, custom terminal framework, or build step.
-Shell edits take effect immediately. Reports need Bash, jq, and GNU timeout;
-terminal styling and menus also need Gum. Estimates need curl and source
-verification needs Git. Missing Azure/Kubernetes tools are readiness results,
+The separate Go/Bubble Tea UI handles full-screen navigation and forms. It calls
+the same shell commands and setup helpers, using a private local Unix socket
+for prompts; it does not duplicate Azure operations or pricing logic.
+Shell edits take effect immediately; UI edits require an explicit rebuild.
+Reports need Bash, jq, and GNU timeout; styled CLI output needs Gum, but the
+full-screen UI itself does not. Estimates need curl and source verification
+needs Git. Missing Azure/Kubernetes tools are readiness results,
 not an excuse to claim deployment readiness.
 Rebuild the container after changing tool versions. The restricted Docker build context contains only the
 Dockerfile, not application sources, local credentials, Git history, or host
@@ -147,6 +181,7 @@ The maintained project layout is:
 | Path | Purpose |
 |---|---|
 | [`azethel`](azethel), [`scripts/`](scripts/) | Bash/Gum commands, completion, and jq report rendering |
+| [`cmd/azethel-ui/`](cmd/azethel-ui/), [`go.mod`](go.mod) | Bubble Tea UI, local prompt bridge, and focused Go tests |
 | [`scripts/commands/`](scripts/commands/), [`scripts/filters/`](scripts/filters/) | Readiness, refs, and estimates with pure jq response checks |
 | [`tests/`](tests/) | Bats fixtures, CLI/source/pricing checks, and real-Gum terminal tests |
 | [`.devcontainer/`](.devcontainer/) | Tool installation and checkout setup |
@@ -154,7 +189,8 @@ The maintained project layout is:
 | [`azure.yaml`](azure.yaml), [`infra/`](infra/), [`k8s/`](k8s/) | azd entry point, Bicep modules, and Kustomize manifests |
 | [`.azure/`](.azure/) | Tracked architecture documents and ignored local azd environment state |
 
-There are no project runtime build artifacts. Local azd environment files are not
+The ignored `.build/azethel-ui` binary is built explicitly; no compilation or
+download happens on launch. Local azd environment files are not
 disposable build artifacts; preserve them and keep them out of source control.
 
 Startup never signs in, registers providers, provisions Azure resources,
@@ -221,10 +257,12 @@ Install Bash 4.4+, [Gum 2.0.2](https://github.com/charmbracelet/gum#installation
 [jq 1.6+](https://jqlang.org/download/), GNU coreutils (`timeout`), curl, and Git.
 Azure tools are needed for their corresponding readiness checks or passthrough,
 not to display help. Development tests additionally need ShellCheck, Bats-core 1.5+,
-and the util-linux `script` PTY helper. From the checkout root:
+and the util-linux `script` PTY helper. Building/testing the UI also requires
+[Go 1.26+](https://go.dev/dl/). From the checkout root:
 
 ```bash
 ./azethel --help
+bash scripts/build-tui.sh
 ./azethel menu
 bash tests/run.sh
 ```
@@ -235,6 +273,7 @@ your feedback loop or opt into slower cases:
 
 ```bash
 bash tests/run.sh tests/diagnose.bats             # fast diagnose checks
+bash tests/run.sh tests/terminal.bats             # Go UI tests/build + fast terminal checks
 bash tests/run.sh --heavy tests/pricing.bats      # when changing heavy pricing behavior
 bash tests/run.sh --all                          # explicit full validation / merge gate
 ```
@@ -320,17 +359,16 @@ source layout, not image build success or runtime compatibility.
 
 ### One CLI for azEthel and Azure tools
 
-Interactive commands display an ASCII logo and use Gum's styled Markdown,
+Interactive CLI commands display an ASCII logo and use Gum's styled Markdown,
 readiness summary tables, and animated spinners around real work. There are no
 artificial splash-screen delays or handwritten animation loops.
 Running `./azethel` without arguments always shows help. Use `./azethel menu`
-or its alias `./azethel ui` to open the Gum menu explicitly, with a region input
-for estimates. The menu returns after each check and offers explicit Azure CLI
-and azd sign-in actions with device-code or browser authentication, optional
-tenant selection, and a confirmed subscription/resource-group/azd-environment
-picker. Sign-in and target selection change local tool state; target selection
-can also create a resource group after confirmation. They do not start
-deployments.
+or its alias `./azethel ui` to open the Bubble Tea UI explicitly. Guided setup
+walks through native sign-in, confirmed targets, regions, refs, readiness,
+optional estimates and optional infrastructure provisioning. Individual tasks
+are also accessible directly; estimates use saved/default settings. Sign-in
+and target selection change local tool state; target selection can also create
+a resource group after confirmation. Neither starts infrastructure provisioning.
 Other Azure operations remain available through raw passthrough commands.
 The ASCII logo appears once, with the subtitle
 `Ethel on Azure / command line tools`; there are no additional taglines.
@@ -417,14 +455,15 @@ anything. No command silently changes refs, sizes, regions, providers, or
 features. Options passed to `diagnose` do not configure `azd`.
 
 Pricing is exclusively an explicit, read-only `./azethel estimate` operation;
-it uses the displayed
-environment values or defaults unless options override them. It prices
-one Linux `Standard_D8as_v5` app node and includes currently matchable AKS
-Automatic charges, ACR Basic, 50 GB of Hot LRS Blob data, 5 GB of monthly Log
-Analytics ingestion, and 128 GB of PostgreSQL storage. PostgreSQL compute is
-based on the displayed PostgreSQL SKU and tier. It reports a partial subtotal only
-for items whose current retail prices are unambiguous. The total remains
-`UNKNOWN`: Gateway/load balancer/public IP, networking, extra or surge nodes,
+it uses the displayed environment values or defaults unless options override
+them. It looks up one Linux `Standard_D8as_v4` app node and includes currently
+matchable AKS Automatic charges, ACR Basic, 50 GB of Hot LRS Blob data, 5 GB of
+monthly Log Analytics ingestion, and 128 GB of PostgreSQL storage. PostgreSQL
+compute is based on the displayed PostgreSQL SKU and tier. It reports a partial
+subtotal only for items whose current primary retail prices are unambiguous. On
+2026-12-03, the Switzerland North Linux v4 on-demand meter was non-primary, so
+its node price was `UNKNOWN`. The total remains `UNKNOWN`: Gateway/load
+balancer/public IP, networking, extra or surge nodes,
 excess backup, Key Vault operations, ACR build/image usage beyond Basic
 allowances, and AI model deployment and usage are not included. Assumptions
 include 730 hours per month, no customer charge for AKS Automatic system nodes,
@@ -453,9 +492,21 @@ The PostgreSQL server must support password authentication because both
 pinned applications require password-based PostgreSQL DSNs. Entra
 authentication remains enabled for the bootstrap administrator.
 Bicep dependency ordering is handled internally by `./azethel provision`:
-create shared infrastructure when needed, securely generate/store the
-administrator secret, then provision PostgreSQL. There are no manual phase
-switches or password prompts.
+validate current settings against Azure, create shared infrastructure when
+needed, securely generate/store the administrator secret, then provision
+PostgreSQL and verify deployed resources. There are no manual phase switches
+or password prompts.
+
+The Bicep module graph completes networking (including the PostgreSQL DNS/VNet
+link) and shared services before identities/RBAC, and identities/RBAC before AKS.
+Workload federation waits for the AKS OIDC issuer. PostgreSQL depends on the
+network and bootstrap identity; its Entra administrator follows the server.
+Independent modules may run concurrently; artificial sequential dependencies
+are not added.
+
+AKS Automatic uses the `2026-06-02-preview` managed-cluster API for its custom
+system and workload subnets. API-version availability and regional capacity
+must still be checked in the target subscription.
 
 Create/select an azd environment, sign in, and select matching subscription and
 tenant targets. Review live checks before creating billable resources:
@@ -468,7 +519,9 @@ azd env set AZURE_SUBSCRIPTION_ID <subscription-id>
 azd env set AZURE_TENANT_ID <tenant-id>
 azd env set AZURE_RESOURCE_GROUP <existing-resource-group>
 ./azethel diagnose
+./azethel validate
 ./azethel provision
+./azethel validate --deployed
 ```
 
 If `azd auth login` stalls in a Dev Container or Codespace, see the
@@ -478,6 +531,30 @@ If `azd auth login` stalls in a Dev Container or Codespace, see the
 for an explicitly approved noninteractive run. It is **infrastructure-only**,
 not an application deployment, and does not automatically invoke `diagnose`.
 Review the preflight and its limitations before provisioning.
+Provision independently verifies matching Azure CLI/azd principals, compiles
+Bicep and runs Azure resource-group provider validation **before** saving settings
+or creating resources. After provisioning, it verifies the completed module
+deployments and queries their resource IDs for existence/provisioning state.
+Failed or incomplete validation stops the lifecycle with a nonzero exit.
+
+If `azd provision` fails, its captured stdout and stderr are printed before the
+lifecycle error; review that native diagnostic rather than the exit code alone.
+`Provisioning PostgreSQL dependencies` creates shared infrastructure with
+PostgreSQL disabled, before generating/storing the password. A failure there
+does not identify PostgreSQL as the failing resource. No later lifecycle steps
+run after a failure, but Azure resources already created are not rolled back.
+Review partial deployment state before retrying `./azethel provision`; redact
+sensitive details from native diagnostics before sharing them.
+
+`validate` compiles Bicep and validates effective settings without saving azd
+settings or creating resources. It uses an inert PostgreSQL password placeholder,
+never reads the real password, and does not prove secret access, live capacity,
+application health or full configuration-drift compliance. `--deployed` additionally
+checks the deployed network/DNS, shared services, identities, AKS and optional
+PostgreSQL/administrator resources. It requires a successful prior deployment;
+missing resources or failed provisioning states fail validation. Validation uses
+the saved `PROVISION_POSTGRES=false` selection unless explicitly overridden with
+`--skip-postgres=false`; provision itself still defaults PostgreSQL on.
 
 Defaults match `diagnose`: `westeurope`, AKS `1.36`, PostgreSQL `16`,
 `Standard_D2s_v3` / `GeneralPurpose`. Options override environment settings,
@@ -515,6 +592,42 @@ concurrently.
 The azd environment stores only a reference, and Bicep receives a secure
 parameter. PostgreSQL application/migration roles, Kubernetes workloads, and
 their runtime secrets are not yet provisioned.
+
+### Deprovisioning infrastructure
+
+Review the selected subscription and **all** contents of the selected azd
+resource group before removal:
+
+```bash
+./azethel deprovision
+# Explicitly approved noninteractive equivalent:
+./azethel deprovision --yes
+# Also permanently purge eligible soft-deleted Key Vaults:
+./azethel deprovision --purge
+```
+
+Interactive removal requires typing the resource group's name. This deletes the
+**entire selected resource group**, including resources/data not created by
+azEthel. Use a dedicated group. The command displays the group/subscription,
+verifies Azure context, waits for Azure's dependency-aware group deletion, and
+verifies the group is absent before clearing cached deployment outputs and the
+PostgreSQL secret reference. On deletion failure, local outputs are retained;
+retrying after a completed or partially recorded cleanup is supported.
+
+The azd environment, target selections, sizing settings and native logins are
+preserved. Recreate/select an existing resource group before reprovisioning.
+Nothing is purged by default. `--purge` is CLI-only and runs after group
+deletion is verified, including on retries when the group is already absent.
+It permanently deletes only soft-deleted Key Vaults whose original resource
+group, subscription and azEthel deployment tags match the target. It requires
+Azure permissions to list deleted vaults and purge them. It does not purge other
+resource types. The current Bicep template enables Key Vault purge protection:
+Azure blocks purge until retention expires. The command reports protected vaults
+and exits nonzero even when group removal succeeded; their names may remain
+unavailable during retention.
+Azure manages AKS-owned resource removal, but external resources/backups outside
+the selected group are not explicitly deleted; review residual resources/costs.
+No live provision/deprovision acceptance run has been performed.
 
 ### Work remaining for application deployment
 

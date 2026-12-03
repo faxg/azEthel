@@ -40,7 +40,15 @@ done
 mapfile -t scripts < <(find scripts .devcontainer -type f -name '*.sh' -print | sort)
 for script_file in "${scripts[@]}"; do bash -n "$script_file"; done
 # Analyze sourced modules together so their shared state is checked in context.
-shellcheck -x azethel tests/run.sh .devcontainer/setup.sh
+shellcheck -x azethel tests/run.sh .devcontainer/setup.sh scripts/tui-task.sh scripts/build-tui.sh
+for test_file in "${files[@]}"; do
+  if [[ "$test_file" == tests/terminal.bats || "$test_file" == ./tests/terminal.bats ]]; then
+    command -v go >/dev/null || { printf 'Missing test dependency: Go 1.26+\n' >&2; exit 127; }
+    go test ./cmd/azethel-ui
+    bash scripts/build-tui.sh
+    break
+  fi
+done
 case "$mode" in
   fast)
     printf '%s\n' 'Running fast tests (heavy cases excluded).'

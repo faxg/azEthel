@@ -24,7 +24,7 @@ param logAnalyticsWorkspaceId string
 @description('Tags applied to resources.')
 param tags object = {}
 
-resource cluster 'Microsoft.ContainerService/managedClusters@2024-03-02-preview' = {
+resource cluster 'Microsoft.ContainerService/managedClusters@2026-06-02-preview' = {
   name: clusterName
   location: location
   tags: tags
@@ -38,7 +38,7 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2024-03-02-preview'
       '${clusterIdentityId}': {}
     }
   }
-  properties: any({
+  properties: {
     kubernetesVersion: kubernetesVersion
     enableRBAC: true
     disableLocalAccounts: true
@@ -92,7 +92,7 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2024-03-02-preview'
         logAnalyticsWorkspaceResourceId: logAnalyticsWorkspaceId
       }
     }
-  })
+  }
 }
 
 output clusterId string = cluster.id
