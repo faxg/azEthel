@@ -2,21 +2,14 @@
 set -euo pipefail
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-if [[ -n "${AZETHEL_PYTHON:-}" ]]; then
-  if [[ ! -x "$AZETHEL_PYTHON" ]]; then
-    printf 'AZETHEL_PYTHON is not executable: %s\n' "$AZETHEL_PYTHON" >&2
-    exit 1
-  fi
-  cd -- "$root"
-  exec "$AZETHEL_PYTHON" -m azethel "$@"
+if ! command -v go >/dev/null 2>&1; then
+  printf '%s\n' 'Go is required for the source launcher. Install Go (see README.md), or run a prebuilt azethel binary.' >&2
+  exit 127
 fi
 
-for python in "$root/.venv/bin/python" "$root/.venv/Scripts/python.exe"; do
-  if [[ -x "$python" ]]; then
-    cd -- "$root"
-    exec "$python" -m azethel "$@"
-  fi
-done
-
-printf '%s\n' 'azEthel is not set up. Run the CLI setup commands in README.md.' >&2
-exit 1
+binary="$root/.build/azethel"
+if [[ "$(go env GOOS)" == "windows" ]]; then
+  binary="${binary}.exe"
+fi
+go -C "$root" build -o "$binary" ./cmd/azethel
+exec "$binary" "$@"

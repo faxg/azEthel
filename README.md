@@ -5,9 +5,10 @@ azEthel is a standalone AKS demonstrator for EthelApp and EthelFlow. The
 [ETHEL alignment log](.azure/ethel-alignment.md) describe the target. No Azure
 deployment has been run.
 
-See the [development handoff](HANDOFF.md) for what to resume next.
+See the [current checkpoint](.azure/deployment-plan.md#current-implementation-and-codespaces-handoff)
+for what to resume next.
 
-The Typer CLI, azd/Bicep foundation, source-ref checks, read-only Azure
+The native Go CLI, azd/Bicep foundation, source-ref checks, read-only Azure
 preflight, and Kustomize namespace/static app-node pool exist. Application
 workloads, Foundry deployment, and bootstrap are not ready: the ETHEL-owned
 model/derivation configuration, database role/bootstrap contract, public
@@ -30,26 +31,22 @@ Windows bind mount.
 
 The [container configuration](.devcontainer/devcontainer.json) uses Microsoft's
 digest-pinned Go 1.27 Bookworm Dev Container image, with Git and Go tooling.
-Exact-version Dev Container Features add Python 3.12.16, Azure CLI 2.94.0,
+Exact-version Dev Container Features add Azure CLI 2.94.0,
 Bicep 0.49.2, Azure Developer CLI 1.40.1, and kubectl 1.36.7 (including
-Kustomize). Python's bundled linting tools and JupyterLab, Helm, and Minikube
-are disabled. No Docker-in-Docker or host Docker socket is needed.
+Kustomize). Helm and Minikube are disabled. No Docker-in-Docker or host Docker socket is needed.
 The small [Dockerfile](.devcontainer/Dockerfile) only adds Azure kubelogin
-0.2.22 with verified amd64/arm64 checksums and prepares the CLI environment
-directory. Feature installers are maintained upstream; the remaining tools
+0.2.22 with verified amd64/arm64 checksums. Feature installers are maintained upstream; the remaining tools
 are no longer installed by hand here.
 
 Features run after the Dockerfile build. The
 [post-create setup](.devcontainer/setup.sh) then runs automatically as `vscode`,
-creates `/opt/azethel-venv`, installs `requirements.lock` and the editable CLI,
-checks dependencies, and smoke-tests CLI help. VS Code waits for this step
+downloads and verifies Go modules, runs the Go tests, builds the native binary,
+and smoke-tests CLI help. VS Code waits for this step
 before attaching; errors fail setup rather than reporting a ready environment.
 No manual setup commands or activation are needed.
 
-The venv lives entirely inside the container, not in the host checkout. It
-isolates the current Python CLI's dependencies from other Python-based tools.
-The CLI has not yet been rewritten in Go; the venv and Python application
-dependencies can be removed once that rewrite is implemented and validated.
+azEthel needs no Python package, virtual environment, or interpreter. Azure CLI
+may include its own Python runtime; that is managed by its installer, not azEthel.
 
 The first build and automatic setup require internet access and may take
 several minutes. For an existing Codespace or Dev Container, run **Codespaces:
@@ -66,8 +63,7 @@ conversation history are baked into the image. For the verified checkpoint,
 remaining gates, and a fresh-chat prompt, follow the
 [Codespaces handoff](.azure/deployment-plan.md#current-implementation-and-codespaces-handoff).
 
-Once the workspace is ready, use the repository launcher. It selects the installed
-environment even when a login shell resets PATH:
+Once the workspace is ready, use the repository launcher:
 
 ```bash
 ./azethel --help
@@ -82,13 +78,13 @@ sign-in flow; if device-code login is blocked, use the tools' browser login
 instead. Review the active subscription and tenant before configuring the
 azd environment in [staged infrastructure provisioning](#staged-infrastructure-provisioning).
 
-azEthel and VS Code use `/opt/azethel-venv` as the non-root `vscode` user,
-outside the mounted checkout, without touching a host `.venv`. The root launcher honors the
-container's explicit `AZETHEL_PYTHON` interpreter; outside the container it
-continues to use the checkout's `.venv`. Source edits take effect immediately.
-Rebuild after changing tool versions or Python dependencies. The restricted Docker build context contains only the
+The root launcher incrementally builds `.build/azethel` with Go, then executes
+it without changing the caller's working directory. Source edits take effect on
+the next invocation; build errors stop launch rather than running a stale binary.
+The compiled binary can run directly without Go or Bash.
+Rebuild the container after changing tool versions. The restricted Docker build context contains only the
 Dockerfile, not application sources, local credentials, Git history, or host
-environments. The editable install reads sources from the mounted checkout.
+environments. Go builds read sources from the mounted checkout.
 
 Startup never signs in, registers providers, provisions Azure resources,
 or applies Kubernetes manifests. No host Docker socket or Azure/Kubernetes
@@ -105,8 +101,9 @@ is required:
 
 ```bash
 go version
-/opt/azethel-venv/bin/python -m unittest discover -s tests -v
-/opt/azethel-venv/bin/python -m pip check
+go test -race ./...
+go vet ./...
+go mod verify
 ./azethel --help
 ./azethel az version --output json
 ./azethel azd version
@@ -122,12 +119,25 @@ the overlay.
 
 ## CLI setup without a container
 
-Install [Python 3.11+](https://www.python.org/downloads/). From the checkout root in Bash (Git Bash on Windows):
+Install [Go 1.26+](https://go.dev/dl/). From the checkout root in Bash (Git Bash on Windows):
 
 ```bash
-python -m venv .venv
-python -m pip --python .venv install -r requirements.lock -e .
+./azethel --help
+go test ./...
 ```
+
+The source launcher uses Go's build cache and fetches missing modules on the first
+build. No activation or Python installation is needed. To build a standalone
+binary (also works from PowerShell; use an `.exe` suffix on Windows):
+
+```bash
+go build -trimpath -o .build/azethel ./cmd/azethel
+```
+
+Keep the checkout available for `doctor`'s project/policy checks. Run the binary
+from the checkout or a subdirectory. `refs`, `estimate`, help, and passthrough
+do not require the project files. See [go.mod](go.mod) and [go.sum](go.sum) for
+the module requirements and checksums.
 
 ### Start here
 
@@ -179,8 +189,7 @@ later with [Bicep](https://learn.microsoft.com/azure/azure-resource-manager/bice
 You can run `doctor` before installing them; its next steps link directly to
 installation instructions for missing tools and Bicep troubleshooting.
 
-Outside the container, the root launcher uses the checkout's `.venv`; no
-activation or PATH changes are needed. For source checks alone, use
+For source checks alone, use
 `./azethel refs`; pass `--app-ref`
 and `--flow-ref` to select other branches, tags or full commit SHAs.
 The checks fetch into temporary Git repositories and verify required
@@ -189,10 +198,31 @@ source layout, not image build success or runtime compatibility.
 
 ### One CLI for azEthel and Azure tools
 
-Help includes a one-line ASCII `azEthel` banner. In an interactive terminal, native
-`doctor`, `refs`, and `estimate` commands show a banner and ASCII-spinner
-progress on stderr while checks, source fetches, or pricing requests run.
-Redirected output stays plain, with no animation or runtime banner.
+Help includes a one-line ASCII `azEthel` banner. Interactive native commands use
+colored status labels, section dividers, width-aware wrapping, a compact banner,
+and spinner progress on stderr. Redirected output stays plain, with no animation,
+color, or runtime banner. `NO_COLOR` or `--no-color` disables color;
+`--no-progress` disables animation; `TERM=dumb` disables both.
+
+For automation, native reports support `--output json` (or `-o json`).
+JSON stdout contains exactly one report with `command`, `ready`, `settings`
+(including each value's source), `checks`, optional `cost`, and `next_steps`.
+Secrets and subscription/tenant IDs are not included. `estimate` is informational:
+it exits zero even when individual prices or the total remain UNKNOWN; `ready`
+is always false for estimates. `doctor` and `refs` exit 1 for FAIL or UNKNOWN,
+usage errors exit 2, and interrupted native commands exit 130.
+
+```bash
+./azethel doctor --output json
+./azethel estimate --output json
+./azethel version
+./azethel --version
+source <(./azethel completion bash)
+```
+
+Completion scripts are also available for `zsh`, `fish`, and `powershell`.
+Put `az` or `azd` immediately after `azethel`; all following flags belong to
+that tool, not azEthel.
 
 Use the installed Azure CLIs through the same entry point:
 
@@ -335,8 +365,8 @@ workflow until deployment readiness is complete.
 
 `azure.yaml` is infrastructure-only. There is no `azethel up`, application
 build/deploy hook, or successful app smoke test yet. See the plan for the
-remaining gates, including the synchronous chat timeout risk. The old
-`bin/azethel` is not the supported entry point.
+remaining gates, including the synchronous chat timeout risk. The obsolete
+Bash lifecycle implementation and Python CLI have been removed.
 
 Readiness collection is shared separately from CLI reporting so a future
 deployment entry point can reuse it. A Deploy to Azure button would still need

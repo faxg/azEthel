@@ -4,9 +4,7 @@ USER root
 
 ARG KUBELOGIN_VERSION=0.2.22
 
-ENV AZURE_BICEP_USE_BINARY_FROM_PATH=true \
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    AZETHEL_PYTHON=/opt/azethel-venv/bin/python
+ENV AZURE_BICEP_USE_BINARY_FROM_PATH=true
 
 RUN set -eu; \
     apt-get update; \
@@ -25,7 +23,6 @@ RUN set -eu; \
     unzip -q kubelogin.zip; \
     install -m 0755 "bin/linux_${architecture}/kubelogin" /usr/local/bin/kubelogin; \
     cd /; \
-    rm -rf /tmp/azethel-kubelogin; \
-    install -d -o vscode -g vscode /opt/azethel-venv
+    rm -rf /tmp/azethel-kubelogin
 
 USER vscode

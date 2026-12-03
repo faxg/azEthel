@@ -1,15 +1,15 @@
 # Ethel on Azure: AKS Deployment Plan
 
 > **Status:** Architecture approved; development tooling implemented and locally
-> validated. The Codespaces/Dev Container installs Python dependencies and
-> Azure/Kubernetes tools during its build. Typer CLI, source checks, azd/Bicep
+> validated. The Codespaces/Dev Container installs Azure/Kubernetes tools;
+> post-create setup tests and builds the native Go CLI. Source checks, azd/Bicep
 > foundation, staged PostgreSQL secret parameter, Kustomize namespace/static
 > app-node pool, and partial read-only Azure preflight exist. Foundry,
 > application workloads, secure DB/bootstrap automation, and full deployment
 > gates remain incomplete. No Azure deployment or resource changes were made.
 >
 > **Target:** Development/demonstrator, not production HA  
-> **Lifecycle:** Typer CLI, `azd` and clean Bicep, with Kustomize for workloads  
+> **Lifecycle:** Go CLI, `azd` and clean Bicep, with Kustomize for workloads
 > **ETHEL alignment:** See the [open questions and deviations log](ethel-alignment.md).
 
 Revised: 2026-12-03. Architecture decisions are unchanged; this plan now
@@ -17,8 +17,8 @@ includes the current development checkpoint and Codespaces handoff.
 
 ## Current implementation and Codespaces handoff
 
-This section is the authoritative resume checkpoint, consolidated from
-[HANDOFF.md](../HANDOFF.md). The numbered architecture sections below describe
+This section is the authoritative resume checkpoint, consolidated from the
+former development handoff. The numbered architecture sections below describe
 the target; planned behavior is not evidence that a deployment path exists.
 
 ### Verified checkpoint
@@ -29,29 +29,27 @@ the target; planned behavior is not evidence that a deployment path exists.
   or accepted. Commit and push the current container and documentation changes
   before rebuilding the Codespace.
 - **CLI:** `doctor`, `refs`, `estimate`, and raw `az`/`azd` passthrough are
-  implemented. Native interactive commands have the single-line
-  `==[ azEthel ]==` banner and progress reporting; passthrough output and exit
-  codes are preserved. `doctor` returns nonzero for FAIL or UNKNOWN results.
+  implemented in Go, with Cobra commands, Lip Gloss terminal styling, bounded
+  progress, width-aware wrapping, shell completion, version reporting, and
+  `--output json`. Raw passthrough output and exit codes are preserved.
+  `doctor` returns nonzero for FAIL or UNKNOWN results. Python CLI sources,
+  packaging, dependencies, tests, and the obsolete Bash lifecycle tool were removed.
 - **Developer environment:** the shared
   [devcontainer configuration](../.devcontainer/devcontainer.json) and
   [Dockerfile](../.devcontainer/Dockerfile) use a digest-pinned Microsoft Go 1.27
-  Bookworm image. Exact-version Features install Python, Azure CLI/Bicep, azd,
+  Bookworm image. Exact-version Features install Azure CLI/Bicep, azd,
   and kubectl; the small Dockerfile retains only the checksum-verified Azure
-  kubelogin installer and venv-directory preparation. Helm, Minikube,
-  JupyterLab, and bundled Python linting tools are disabled. The automatic
-  [post-create hook](../.devcontainer/setup.sh) creates `/opt/azethel-venv`,
-  installs the locked Python dependencies and editable CLI from the mounted
-  checkout, checks dependencies, and smoke-tests CLI help as `vscode`.
+  kubelogin installer. Helm and Minikube are disabled. The automatic
+  [post-create hook](../.devcontainer/setup.sh) downloads and verifies Go modules,
+  runs tests, builds the native binary, and smoke-tests CLI help as `vscode`.
   `waitFor: postCreateCommand` prevents attachment before setup completes.
-  No manual setup, activation, or host venv is needed. Source edits remain
-  immediate; rebuild for dependency or tool changes. The CLI itself is still
-  Python until its Go replacement is implemented and validated.
+  No manual setup, activation, Python feature, or venv is needed.
+  Azure CLI may retain its own installer-managed Python runtime.
 - **Portable invocation:** use `./azethel` from the repository root.
-  `AZETHEL_PYTHON` selects the container interpreter before any checkout
-  `.venv`; outside the container the existing local `.venv` behavior remains.
-  Do not depend on bare `azethel` or `python` selecting the venv in a login
-  shell, because the base image's login profile resets PATH. VS Code's Python
-  interpreter is explicitly `/opt/azethel-venv/bin/python`.
+  It incrementally builds `.build/azethel` using Go and executes it without
+  changing the caller's directory. The binary also runs directly without Go
+  or Bash. Source edits take effect on the next launcher invocation; failed
+  builds do not run a stale binary. Go modules and checksums are checked in.
 - **Isolation:** image installation runs as root; development runs as the
   non-root `vscode` user, with `sudo` available. The restricted build context
   excludes host environments, Git history, and local configuration. No
@@ -64,8 +62,8 @@ the target; planned behavior is not evidence that a deployment path exists.
   Kustomize rendering, and tool-version checks passed with the real checkout
   mounted read-only and network access disabled. The repository launcher also
   passed from a login shell. These results do not validate the replacement
-  Go/Features image. Configuration/Feature-option checks and the Python suite
-  pass in the existing environment, but the new image build, automatic setup,
+  Go/Features image. The native Go regression suite and builds pass in the
+  current workspace, but a fresh image build, automatic setup,
   and complete rebuilt-container gate remain pending. ARM64 and hosted
   Codespaces acceptance remain unverified.
 - **Infrastructure:** `azure.yaml` is infrastructure-only and references
@@ -91,7 +89,7 @@ the target; planned behavior is not evidence that a deployment path exists.
    extension installation to finish. An existing Codespace needs the latest
    commits and **Codespaces: Rebuild Container**.
 3. The configuration declares `GitHub.copilot` and `GitHub.copilot-chat`
-   alongside Python, Bicep, and Kubernetes extensions. This is the supported
+   alongside Go, Bicep, and Kubernetes extensions. This is the supported
    [VS Code extension configuration](https://code.visualstudio.com/docs/devcontainers/containers#_managing-extensions),
    not a Copilot binary or credential baked into the Docker image. Sign in
    with an entitled GitHub account if prompted; organization policies still
@@ -100,14 +98,14 @@ the target; planned behavior is not evidence that a deployment path exists.
 4. Wait for automatic post-create setup after rebuilding, then run the
    [developer-environment acceptance gate](#developer-environment) from the
    repository root before Azure authentication or deployment. The image
-   build installs tools; the post-create hook installs the Python CLI.
+   build installs tools; the post-create hook tests and builds the Go CLI.
 5. This local Copilot SDK conversation, machine-local tools, and customizations
    are not guaranteed to transfer. Start a fresh chat with the prompt below
    if necessary. Do not copy tokens or local credential directories.
 
 ```text
 Read .azure/deployment-plan.md and .azure/ethel-alignment.md first.
-Use HANDOFF.md and README.md for navigation and setup details.
+Use README.md for navigation and setup details.
 Summarize the verified checkpoint and unresolved deployment gates.
 Run the local developer-environment acceptance gate without Azure sign-in.
 Continue with the documented next development steps; do not guess missing
@@ -124,7 +122,7 @@ remain blockers. Raw passthrough commands do not enforce deployment gates.
 
 ### Next development steps
 
-1. Rebuild the Go/Features container, wait for automatic Python CLI setup,
+1. Rebuild the Go/Features container, wait for automatic Go CLI setup,
    then confirm the hosted Codespaces gate and Copilot availability. Record
    actual results separately from the historical Python-image evidence.
 2. Resolve the [ETHEL inputs](ethel-alignment.md): version-compatible model
@@ -742,7 +740,7 @@ string, or token is an output.
 
 | Tool | Requirement | Current observation |
 |---|---|---|
-| Bash, Python 3.11+, Typer | Bash launcher and installed Python package | Container Python 3.12.16, locked dependencies and editable CLI in `/opt/azethel-venv` |
+| Go 1.26+; Bash for the source launcher | Build the native CLI; standalone binaries need neither Go nor Bash | Container Go 1.27; pinned Go modules and checksums, no Python CLI dependencies |
 | Azure CLI | At least 2.86.0 for current local checks | Container pins and verified 2.94.0 |
 | Azure Developer CLI | Pin against the tested project and eventual hooks | Container pins and verified 1.40.1; deployment hooks remain unbuilt |
 | Bicep | Compile the checked-in infrastructure | Container pins and verified 0.49.2 through Azure CLI |
@@ -751,13 +749,12 @@ string, or token is an output.
 | Docker | Host prerequisite for a local Dev Container; not installed inside it | Codespaces supplies its host runtime. Future remote image builds still require ACR Tasks eligibility; no silent local-build fallback |
 
 Use `./azethel` from the checkout root. The thin Bash launcher locates the
-checkout, selects `AZETHEL_PYTHON` when explicitly configured, otherwise its
-existing `.venv` interpreter (POSIX or Windows/Git Bash), and passes arguments
-and exit status unchanged. An invalid explicit interpreter fails rather than
-silently using a host environment. If setup is missing, print setup guidance;
-do not install dependencies or alter PATH on launch. Use `pyproject.toml` and
-`requirements.lock`. Keep Python command execution,
-validation, and presentation separate enough to test with fake subprocesses.
+checkout, incrementally builds `.build/azethel` with Go, and passes arguments,
+streams, working directory, environment, and exit status unchanged. Missing Go
+or a failed build stops launch with an explicit error. Go may fetch missing
+modules on the first build. Use `go.mod` and `go.sum`. Keep Go command execution,
+validation, and presentation separate enough to test with fake subprocesses
+and HTTP transports. Raw passthrough uses native process replacement on Unix.
 
 ### 9.2 Subscription checks
 
@@ -766,7 +763,7 @@ claim that every check is implemented. `./azethel doctor` currently implements
 the partial, read-only checks described in the checkpoint above; there is no
 deployment entry point that enforces the full list yet.
 
-Before creating chargeable resources, the shared Python preflight must:
+Before creating chargeable resources, the shared Go preflight must:
 
 1. verifies Azure CLI and `azd` authentication and active subscription;
 2. validates both selected regions against the checked-in EU Data Boundary
@@ -985,15 +982,16 @@ azEthel/
 │   └── ethel-alignment.md
 ├── .devcontainer/
 │   ├── Dockerfile
-│   └── devcontainer.json
+│   ├── devcontainer.json
+│   └── setup.sh
 ├── .dockerignore
 ├── .gitattributes
 ├── azethel
 ├── azure.yaml
-├── pyproject.toml
-├── requirements.lock
+├── go.mod
+├── go.sum
 ├── README.md
-├── HANDOFF.md
+├── cmd/azethel/
 ├── config/
 │   └── eu-data-boundary-regions.txt
 ├── infra/
@@ -1009,15 +1007,14 @@ azEthel/
 │   ├── base/
 │   └── overlays/
 │       └── azure-demo/
-├── src/azethel/
-└── tests/
+└── internal/cli/ (Go implementation and regression tests)
 ```
 
 Still planned: model/derivation configuration, Foundry provisioning,
 bootstrap image/package and Jobs, application workloads, and deployment hooks.
 Shared ACR, Key Vault, monitoring, and Storage are currently grouped in
-`shared.bicep`, not separate modules. The legacy `bin/azethel` is not the
-supported entry point.
+`shared.bicep`, not separate modules. The obsolete Bash lifecycle tool and
+Python implementation have been removed.
 
 Keep one command runner with bounded timeouts, cancellation, actionable
 errors, and secret redaction. Avoid retrying uncertain mutations. Keep prompts
@@ -1059,8 +1056,9 @@ repository root, without signing in to Azure or provisioning anything:
 
 ```bash
 go version
-/opt/azethel-venv/bin/python -m unittest discover -s tests -v
-/opt/azethel-venv/bin/python -m pip check
+go test -race ./...
+go vet ./...
+go mod verify
 ./azethel --help
 ./azethel az version --output json
 ./azethel azd version
@@ -1132,10 +1130,10 @@ ARM64 and hosted Codespaces results remain unverified until actually run.
 ### Phase 2 - Implement the first vertical slice
 
 - [x] Confirm the intended repository: `faxg/azEthel`, branch `main`.
-- [x] Implement the root launcher, Typer CLI, source checks, read-only defaults,
+- [x] Implement the root launcher, native Go CLI, source checks, read-only defaults,
   partial Azure context/SKU checks, and partial retail cost estimator.
 - [x] Configure the pinned Go Dev Container, tool Features, and declared
-  Copilot editor extensions; configure automatic Python CLI setup with no
+  Copilot editor extensions; configure automatic Go CLI setup with no
   startup Azure authentication or provisioning.
 - [x] Connect infrastructure-only `azure.yaml`, clean Bicep, and staged
   PostgreSQL administrator-secret parameters.
@@ -1151,7 +1149,7 @@ ARM64 and hosted Codespaces results remain unverified until actually run.
 - [x] Record historical Python-image Linux x86-64 build/acceptance results:
   all 51 tests, launcher smoke including login-shell invocation, Bicep build,
   and Kustomize render. These do not accept the replacement image.
-- [ ] Build the Go/Features image, wait for automatic Python CLI setup,
+- [ ] Build the Go/Features image, wait for automatic Go CLI setup,
   and pass the complete developer-environment gate.
 - [ ] Re-run the developer-environment gate in hosted Codespaces and confirm
   Copilot installation/sign-in. ARM64 has not been tested.
