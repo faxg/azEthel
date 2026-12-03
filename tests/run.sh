@@ -43,7 +43,7 @@ for script_file in "${scripts[@]}"; do bash -n "$script_file"; done
 shellcheck -x azethel tests/run.sh .devcontainer/setup.sh
 case "$mode" in
   fast)
-    printf '%s\n' 'Running fast tests; use --all to include heavy tests.'
+    printf '%s\n' 'Running fast tests (heavy cases excluded).'
     bats --filter '^[^[]' "${files[@]}" ;;
   heavy) bats --filter '^\[heavy\] ' "${files[@]}" ;;
   all) bats "${files[@]}" ;;

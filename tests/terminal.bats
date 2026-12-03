@@ -18,12 +18,23 @@ setup_target_menu() {
 #!/usr/bin/env bash
 case "$1" in
   choose)
+    selected=false
+    for arg in "$@"; do
+      if [[ "$selected" == true ]]; then printf 'region suggestion=%s\n' "$arg" >>"$TOOL_LOG"; break; fi
+      [[ "$arg" != --selected ]] || selected=true
+    done
     IFS= read -r choice <"$MENU_CHOICES"
     [[ -n "$choice" ]] || exit 1
     sed -i '1d' "$MENU_CHOICES"
     printf '%s\n' "$choice" ;;
-  input) printf '%s\n' "${MENU_INPUT:-dev}" ;;
+  input)
+    case "$3" in
+      'New resource group name') printf 'group suggestion=%s\n' "$5" >>"$TOOL_LOG"; printf '%s\n' "${MENU_GROUP_NAME:-$5}" ;;
+      'Application region (blank uses saved/default region)') printf '%s\n' "${MENU_ESTIMATE_REGION-}" ;;
+      *) printf '%s\n' "${MENU_INPUT:-dev}" ;;
+    esac ;;
   confirm)
+    printf 'confirm %s\n' "$2" >>"$TOOL_LOG"
     if [[ "$2" == 'Select a subscription'* ]]; then [[ "${OFFER_TARGETS:-false}" == true ]]
     else [[ "${SAVE_TARGETS:-true}" == true ]]; fi ;;
   *) exec "$REAL_GUM" "$@" ;;
@@ -46,6 +57,9 @@ case "$*" in
     else printf '%s\n' '[{"name":"rg-team"}]'; fi ;;
   'account set --subscription '*)
     printf '%s\n' "$4" >"$AZURE_CONFIG_DIR/test-subscription" ;;
+  'group create '*)
+    [[ "${AZURE_MENU_FAIL:-}" != create-group ]] || exit 7
+    touch "$AZURE_CONFIG_DIR/test-group-created" ;;
   *) exit 9 ;;
 esac
 STUB
@@ -60,6 +74,9 @@ case "$*" in
   'env list '*)
     [[ "${AZURE_MENU_FAIL:-}" != environments ]] || exit 7
     jq '.environments' "$MENU_STATE" ;;
+  'env get-values')
+    [[ "${AZURE_MENU_FAIL:-}" != env-read ]] || exit 7
+    jq -r '.targets + {AZURE_ENV_NAME:(.selected // "fixture")} | to_entries[] | "\(.key)=\(.value | tojson)"' "$MENU_STATE" ;;
   'env new '*)
     jq --arg name "$3" '.environments += [{Name:$name,IsDefault:false}]' "$MENU_STATE" >"$MENU_STATE.next"
     mv "$MENU_STATE.next" "$MENU_STATE" ;;
@@ -213,6 +230,120 @@ STUB
   ! grep -Eq 'account set|env (new|set|select)' "$TOOL_LOG"
 }
 
+@test "menu suggests and creates a resource group only after confirmation and saves it" {
+  setup_target_menu
+  export MENU_GROUPS='[]' SAVE_TARGETS=false
+  printf '%s\n' 'Select Azure targets' '11111111-1111-1111-1111-111111111111' \
+    'new' 'westeurope' 'environment:fixture' 'Exit' >"$MENU_CHOICES"
+  run env TERM=xterm-256color timeout 30 script -qec 'stty cols 100 rows 30; "$CLI" menu --no-progress' /dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Cancelled. No targets were changed.'* ]]
+  grep -qx 'group suggestion=rg-azethel' "$TOOL_LOG"
+  grep -qx 'region suggestion=westeurope' "$TOOL_LOG"
+  grep -q '^confirm Create this Azure resource group' "$TOOL_LOG"
+  ! grep -Eq '^az group create|^az account set|env (new|set|select)' "$TOOL_LOG"
+
+  export SAVE_TARGETS=true
+  : >"$TOOL_LOG"
+  printf '%s\n' 'Select Azure targets' '11111111-1111-1111-1111-111111111111' \
+    'new' 'westeurope' 'environment:fixture' 'Exit' >"$MENU_CHOICES"
+  run env TERM=xterm-256color timeout 30 script -qec 'stty cols 100 rows 30; "$CLI" menu --no-progress' /dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Azure targets saved.'* ]]
+  [ -f "$AZURE_CONFIG_DIR/test-group-created" ]
+  grep -qx 'az group create --name rg-azethel --location westeurope --subscription 11111111-1111-1111-1111-111111111111 --output none --only-show-errors' "$TOOL_LOG"
+  jq -e '.targets.AZURE_RESOURCE_GROUP=="rg-azethel" and .selected=="fixture"' "$MENU_STATE"
+}
+
+@test "[heavy] resource group creation failures and invalid input never save targets" {
+  setup_target_menu
+  export MENU_GROUPS='[]' AZURE_MENU_FAIL=create-group
+  printf '%s\n' 'Select Azure targets' '11111111-1111-1111-1111-111111111111' 'new' 'westeurope' 'environment:fixture' 'Exit' >"$MENU_CHOICES"
+  run env TERM=xterm-256color timeout 30 script -qec 'stty cols 100 rows 30; "$CLI" menu --no-progress' /dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Error: az exited with code 7'* && "$output" != *'Azure targets saved.'* ]]
+  ! grep -Eq '^az account set|env (new|set|select)' "$TOOL_LOG"
+
+  unset AZURE_MENU_FAIL
+  export MENU_GROUP_NAME='invalid.'
+  : >"$TOOL_LOG"
+  printf '%s\n' 'Select Azure targets' '11111111-1111-1111-1111-111111111111' 'new' 'Exit' >"$MENU_CHOICES"
+  run env TERM=xterm-256color timeout 30 script -qec 'stty cols 100 rows 30; "$CLI" menu --no-progress' /dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Error: choose a valid, unused resource group name'* ]]
+  ! grep -Eq '^az group create|^az account set|env (new|set|select)' "$TOOL_LOG"
+
+  unset MENU_GROUP_NAME
+  : >"$TOOL_LOG"
+  printf '%s\n' 'Select Azure targets' '11111111-1111-1111-1111-111111111111' 'new' 'eastus' 'Exit' >"$MENU_CHOICES"
+  run env TERM=xterm-256color timeout 30 script -qec 'stty cols 100 rows 30; "$CLI" menu --no-progress' /dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Error: the selected region is not in the EU policy'* ]]
+  ! grep -Eq '^az group create|^az account set|env (new|set|select)' "$TOOL_LOG"
+}
+
+@test "[heavy] custom group region is used for a new environment and partial setup is reported" {
+  setup_target_menu
+  export MENU_GROUPS='[]' MENU_GROUP_NAME=rg-myapp AZURE_MENU_FAIL=save
+  printf '%s\n' 'Select Azure targets' '11111111-1111-1111-1111-111111111111' 'new' 'northeurope' 'new' 'Exit' >"$MENU_CHOICES"
+  run env TERM=xterm-256color timeout 30 script -qec 'stty cols 100 rows 30; "$CLI" menu --no-progress' /dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'It will not be deleted if later setup fails.'* && "$output" == *'Setup may be partial'* ]]
+  [ -f "$AZURE_CONFIG_DIR/test-group-created" ]
+  grep -q '^az group create --name rg-myapp --location northeurope ' "$TOOL_LOG"
+  grep -q 'env new dev .*--location northeurope --no-prompt' "$TOOL_LOG"
+  ! grep -q 'group delete\|env select' "$TOOL_LOG"
+}
+
+@test "menu selects and remembers application and AI regions in the selected environment" {
+  setup_target_menu
+  printf '%s\n' 'Select locations' 'northeurope' 'francecentral' 'Exit' >"$MENU_CHOICES"
+  run env TERM=xterm-256color timeout 30 script -qec 'cd /tmp; stty cols 100 rows 30; "$CLI" menu --no-progress' /dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Locations saved.'* && "$output" == *'AI deployment is not implemented.'* ]]
+  jq -e '.targets.AZURE_LOCATION=="northeurope" and .targets.AZURE_AI_LOCATION=="francecentral"' "$MENU_STATE"
+  [ "$(grep -c '^region suggestion=westeurope$' "$TOOL_LOG")" -eq 2 ]
+  ! grep -Eq '^az group create|^az account set|provision' "$TOOL_LOG"
+  run "$CLI" diagnose --output json
+  [ "$status" -eq 1 ]
+  printf '%s\n' "$output" | jq -e '
+    any(.settings[]; .name=="AZURE_LOCATION" and .value=="northeurope" and .source=="environment") and
+    any(.settings[]; .name=="AZURE_AI_LOCATION" and .value=="francecentral" and .source=="environment")' >/dev/null
+
+  : >"$TOOL_LOG"
+  export SAVE_TARGETS=false
+  printf '%s\n' 'Select locations' 'swedencentral' 'italynorth' 'Exit' >"$MENU_CHOICES"
+  run env TERM=xterm-256color timeout 30 script -qec 'stty cols 100 rows 30; "$CLI" menu --no-progress' /dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Cancelled. No locations were changed.'* ]]
+  grep -qx 'region suggestion=northeurope' "$TOOL_LOG"
+  grep -qx 'region suggestion=francecentral' "$TOOL_LOG"
+  jq -e '.targets.AZURE_LOCATION=="northeurope" and .targets.AZURE_AI_LOCATION=="francecentral"' "$MENU_STATE"
+  ! grep -q 'env set' "$TOOL_LOG"
+
+  printf '%s\n' 'Estimate monthly costs' 'Exit' >"$MENU_CHOICES"
+  run env TERM=xterm-256color timeout 30 script -qec 'stty cols 100 rows 30; "$CLI" menu --no-progress' /dev/null
+  [ "$status" -eq 0 ]
+  plain=$(plain_terminal)
+  [[ "$plain" == *'AZURE_LOCATION'*'northeurope'* ]]
+}
+
+@test "[heavy] location selection rejects invalid regions and unavailable environments without saving" {
+  setup_target_menu
+  printf '%s\n' 'Select locations' 'eastus' 'Exit' >"$MENU_CHOICES"
+  run env TERM=xterm-256color timeout 30 script -qec 'stty cols 100 rows 30; "$CLI" menu --no-progress' /dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Error: the selected region is not in the EU policy.'* ]]
+  ! grep -q 'env set' "$TOOL_LOG"
+  export AZURE_MENU_FAIL=env-read
+  : >"$TOOL_LOG"
+  printf '%s\n' 'Select locations' 'Exit' >"$MENU_CHOICES"
+  run env TERM=xterm-256color timeout 30 script -qec 'stty cols 100 rows 30; "$CLI" menu --no-progress' /dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Error: cannot read the selected azd environment'* ]]
+  ! grep -q 'env set' "$TOOL_LOG"
+}
+
 @test "[heavy] menu creates an azd environment and fails closed on discovery or save errors" {
   setup_target_menu
   printf '%s\n' 'Select Azure targets' '11111111-1111-1111-1111-111111111111' \
@@ -274,12 +405,12 @@ STUB
     ! grep -Eq 'account set|env (new|set|select)|group list' "$TOOL_LOG"
   done
   unset MENU_SUBSCRIPTIONS
-  export MENU_GROUPS='[]'
+  export MENU_GROUPS='{}'
   printf '%s\n' 'Select Azure targets' '11111111-1111-1111-1111-111111111111' 'Exit' >"$MENU_CHOICES"
   : >"$TOOL_LOG"
   run env TERM=xterm-256color timeout 30 script -qec 'stty cols 100 rows 30; "$CLI" menu --no-progress' /dev/null
   [ "$status" -eq 0 ]
-  [[ "$output" == *'Error: no valid existing resource groups'* ]]
+  [[ "$output" == *'Error: invalid or ambiguous resource group list'* ]]
   ! grep -Eq 'account set|env (new|set|select)' "$TOOL_LOG"
 }
 

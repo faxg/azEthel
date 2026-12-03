@@ -27,8 +27,76 @@ ui_azure_login() {
   fi
 }
 
+ui_choose_region() {
+  local title=$1 preferred=$2 line selected found=false
+  local -a regions=()
+  if [[ ! -r "$root/config/eu-data-boundary-regions.txt" ]]; then
+    printf 'Error: cannot read the EU region policy.\n' >&2
+    return 1
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    [[ -n "$line" && "$line" != \#* ]] || continue
+    if [[ ! "$line" =~ ^[a-z0-9]+$ ]]; then
+      printf 'Error: the EU region policy contains an invalid entry.\n' >&2
+      return 1
+    fi
+    regions+=("$line")
+    [[ "$line" != "$preferred" ]] || found=true
+  done <"$root/config/eu-data-boundary-regions.txt"
+  if (( ${#regions[@]} == 0 )); then
+    printf 'Error: the EU region policy has no regions.\n' >&2
+    return 1
+  fi
+  if [[ "$found" != true ]]; then
+    printf 'The suggested region is not in the EU policy; select an allowed region.\n' >&2
+    preferred=${regions[0]}
+  fi
+  if ! selected=$(gum choose --header "$title" --selected "$preferred" -- "${regions[@]}" Back); then return 130; fi
+  if [[ "$selected" != Back ]]; then
+    found=false
+    for line in "${regions[@]}"; do [[ "$line" != "$selected" ]] || found=true; done
+    if [[ "$found" != true ]]; then
+      printf 'Error: the selected region is not in the EU policy.\n' >&2
+      return 1
+    fi
+  fi
+  printf '%s\n' "$selected"
+}
+
+ui_azure_locations() (
+  local app ai
+  for tool in jq timeout azd; do require "$tool"; done
+  [[ -n "${work:-}" ]] || runtime_init
+  cd "$root"
+  # shellcheck source=scripts/settings.sh
+  source "$root/scripts/settings.sh"
+  settings_load
+  if [[ -n "$SETTINGS_ERROR" ]]; then
+    printf 'Error: cannot read the selected azd environment; inspect it with azd env get-values before retrying.\n' >&2
+    return 1
+  fi
+  if [[ -z ${env_values[AZURE_ENV_NAME]:-} ]]; then
+    printf 'Error: select or create an azd environment first using Select Azure targets.\n' >&2
+    return 1
+  fi
+  if ! app=$(ui_choose_region 'Application region (EU policy)' "${settings[AZURE_LOCATION]}"); then return 1; fi
+  [[ "$app" != Back ]] || return 0
+  if ! ai=$(ui_choose_region 'AI region (EU policy; future configuration)' "${settings[AZURE_AI_LOCATION]}"); then return 1; fi
+  [[ "$ai" != Back ]] || return 0
+  printf 'azd environment: %s\nApplication region: %s\nAI region: %s\n' "${env_values[AZURE_ENV_NAME]}" "$app" "$ai"
+  if ! gum confirm 'Save these regions in the selected azd environment? No Azure resources will be changed.'; then
+    printf 'Cancelled. No locations were changed.\n'
+    return 0
+  fi
+  ui_azure_command azd --cwd "$root" env set "AZURE_LOCATION=$app" "AZURE_AI_LOCATION=$ai" \
+    --environment "${env_values[AZURE_ENV_NAME]}" --no-prompt || return
+  printf 'Locations saved. Run Check readiness to verify regional support; AI deployment is not implemented.\n'
+)
+
 ui_azure_targets() {
-  local tool subscription tenant group environment selection create=false
+  local tool subscription tenant group group_region='' environment selection create=false create_group=false
   local -a choices=()
   for tool in jq timeout az azd; do require "$tool"; done
   [[ -n "${work:-}" ]] || runtime_init
@@ -63,21 +131,37 @@ ui_azure_targets() {
     printf 'Error: cannot list resource groups: %s No targets were changed.\n' "$RUN_ERROR" >&2
     return 1
   fi
-  if ! jq -e 'type == "array" and length > 0 and
+  if ! jq -e 'type == "array" and
     all(.[]; .name | type == "string" and length > 0 and (test("[[:cntrl:]]") | not)) and
     (group_by(.name | ascii_downcase) | all(.[]; length == 1))' "$work/groups.json" >/dev/null 2>&1; then
-    printf 'Error: no valid existing resource groups were returned. Create a resource group in the selected subscription or select another subscription, then retry. No targets were changed.\n' >&2
+    printf 'Error: invalid or ambiguous resource group list. No targets were changed.\n' >&2
     return 1
   fi
   mapfile -t choices < <(jq -r '.[] | "\(.name)\tgroup:\(.name)"' "$work/groups.json")
-  if ! group=$(gum choose --header 'Select an existing resource group (no resources will be created)' \
-    --label-delimiter $'\t' -- "${choices[@]}" $'Back\tback'); then return 130; fi
-  [[ "$group" != back ]] || return 0
-  group=${group#group:}
-  if ! jq -e --arg name "$group" 'any(.[]; .name == $name)' "$work/groups.json" >/dev/null; then
-    printf 'Error: the selected resource group was not in the discovered list.\n' >&2
-    return 1
-  fi
+  if ! selection=$(gum choose --header 'Select a resource group or create one' \
+    --label-delimiter $'\t' -- $'Create a new resource group\tnew' "${choices[@]}" $'Back\tback'); then return 130; fi
+  case "$selection" in
+    back) return 0 ;;
+    new)
+      create_group=true
+      if ! group=$(gum input --header 'New resource group name' --value rg-azethel); then return 130; fi
+      if [[ ${#group} -gt 90 || ! "$group" =~ ^[A-Za-z0-9_().\ -]+$ || "$group" == *. ]] ||
+        jq -e --arg name "$group" 'any(.[]; (.name | ascii_downcase) == ($name | ascii_downcase))' "$work/groups.json" >/dev/null; then
+        printf 'Error: choose a valid, unused resource group name (up to 90 characters, not ending in a period). No resources or targets were changed.\n' >&2
+        return 1
+      fi
+      if ! group_region=$(ui_choose_region 'Resource group region (EU policy)' "${AZURE_LOCATION:-westeurope}"); then return 1; fi
+      [[ "$group_region" != Back ]] || return 0
+      ;;
+    group:*)
+      group=${selection#group:}
+      if ! jq -e --arg name "$group" 'any(.[]; .name == $name)' "$work/groups.json" >/dev/null; then
+        printf 'Error: the selected resource group was not in the discovered list.\n' >&2
+        return 1
+      fi
+      ;;
+    *) printf 'Error: invalid resource group selection. No targets were changed.\n' >&2; return 1 ;;
+  esac
   if ! RUN_TITLE='Reading azd environments' run_capture "$work/environments.json" 30 \
     azd --cwd "$root" env list --output json --no-prompt; then
     printf 'Error: cannot list azd environments: %s No targets were changed.\n' "$RUN_ERROR" >&2
@@ -118,13 +202,23 @@ ui_azure_targets() {
   fi
   printf 'Subscription: %s\nTenant: %s\nResource group: %s\nazd environment: %s\n' \
     "$subscription" "$tenant" "$group" "$environment"
-  if ! gum confirm 'Save these azd targets and make this the active Azure CLI subscription? Existing targets will be replaced; no Azure resources will be created.'; then
+  local confirmation='Save these azd targets and make this the active Azure CLI subscription? Existing targets will be replaced; no Azure resources will be created.'
+  if [[ "$create_group" == true ]]; then
+    printf 'New resource group location: %s\n' "$group_region"
+    confirmation='Create this Azure resource group and save these azd targets? Existing targets will be replaced. No other resources will be created.'
+  fi
+  if ! gum confirm "$confirmation"; then
     printf 'Cancelled. No targets were changed.\n'
     return 0
   fi
+  if [[ "$create_group" == true ]]; then
+    ui_azure_command az group create --name "$group" --location "$group_region" \
+      --subscription "$subscription" --output none --only-show-errors || return
+    printf 'Resource group created or already present: %s. It will not be deleted if later setup fails.\n' "$group"
+  fi
   if [[ "$create" == true ]]; then
     ui_azure_command azd --cwd "$root" env new "$environment" --subscription "$subscription" \
-      --location "${AZURE_LOCATION:-westeurope}" --no-prompt || return
+      --location "${group_region:-${AZURE_LOCATION:-westeurope}}" --no-prompt || return
   fi
   ui_azure_command az account set --subscription "$subscription" || return
   ui_azure_command azd --cwd "$root" env set "AZURE_SUBSCRIPTION_ID=$subscription" \

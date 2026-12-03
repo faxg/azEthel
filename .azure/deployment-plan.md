@@ -98,7 +98,9 @@ confirmation or grant permissions.
   volume pruning, expiry or tenant policy can require reauthentication.
   Container-rebuild persistence remains a manual acceptance gate.
   The menu supports tenant-aware native sign-in and confirmed selection of
-  subscription, tenant, existing resource group and azd environment.
+  subscription, tenant, resource group and azd environment, with optional
+  resource-group creation after confirmation and `rg-azethel` as the suggested
+  name. `diagnose` remains read-only and requires the group to exist for what-if.
   Startup does not sign in, register providers,
   provision resources, or apply manifests.
 - **Validation gate:** post-create setup uses `bash tests/run.sh` for composed

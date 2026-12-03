@@ -3,7 +3,7 @@ def remediation:
     {owner:"Operator", action:"Fix the local FAIL/UNKNOWN checks above, then rerun ./azethel diagnose.",
      url:"https://github.com/faxg/azEthel#start-here"}
   elif .name == "resource group" then
-    {owner:"Operator", action:"Use Select Azure targets in ./azethel menu, or set an existing resource group: azd env set AZURE_RESOURCE_GROUP <resource-group>, then rerun diagnose.",
+    {owner:"Operator", action:"Use Select Azure targets in ./azethel menu to choose or create a resource group, or set an existing one with azd env set AZURE_RESOURCE_GROUP <resource-group>; then rerun diagnose.",
      url:"https://learn.microsoft.com/azure/azure-resource-manager/management/manage-resource-groups-cli"}
   elif .name == "deployment preview" then
     {owner:"Operator", action:"Verify resource-group deployment and role-assignment permissions, Bicep settings and Azure errors; rerun diagnose. Azure what-if is read-only but cannot guarantee allocation.",

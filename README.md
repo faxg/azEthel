@@ -79,22 +79,36 @@ targets** (also offered after login):
 
 1. Select an enabled subscription from Azure CLI's discovered subscriptions.
    The tenant is taken from that subscription; it need not be copied manually.
-2. Select an existing resource group in that subscription.
+2. Select an existing resource group, or create one. The suggested name is
+   `rg-azethel` and the suggested region is `westeurope` (or `AZURE_LOCATION`
+   if set); both can be changed. The region must be in the EU policy.
 3. Select an azd environment or create one (default name `dev`, location
    `westeurope`, or `AZURE_LOCATION` if set).
-4. Confirm the displayed targets. Only then does the CLI set the active Azure
-   CLI subscription and persist `AZURE_SUBSCRIPTION_ID`, `AZURE_TENANT_ID`, and
-   `AZURE_RESOURCE_GROUP` in the selected azd environment.
-5. Run **Check readiness**. This verifies authentication and identity alignment
+4. Confirm the displayed targets. If you chose a new resource group, the CLI
+   creates it only after confirmation. It then sets the active Azure CLI
+   subscription and persists `AZURE_SUBSCRIPTION_ID`, `AZURE_TENANT_ID`, and
+   `AZURE_RESOURCE_GROUP` in the selected azd environment for later runs.
+5. Use **Select locations** to choose application and AI regions from the EU
+   policy list. Saved choices are suggested on your next visit; initial choices
+   default to `westeurope`. Confirm to save `AZURE_LOCATION` and
+   `AZURE_AI_LOCATION` to the selected azd environment. No Azure resource is
+   changed. The AI region is reserved for future configuration; AI deployment
+   and regional model availability are not implemented or verified.
+6. Run **Check readiness**. This verifies authentication and identity alignment
    separately; selecting targets does not grant access or log either tool in.
 
 Subscription discovery uses the cached Azure CLI login, not azd's separate
-login. No Azure resources are created by this flow. Existing azd targets are
-replaced only after confirmation; failures can leave partial local selections,
-which the CLI reports explicitly so you can retry. If the subscription has no
-resource group, create one separately before running target selection.
+login. Apart from an explicitly confirmed new resource group, no Azure
+resources are created by this flow. Existing azd targets are replaced only
+after confirmation; failures can leave partial local selections or a newly
+created resource group, which is not deleted automatically. The CLI reports
+failures so you can retry and select that group.
 The azd environment is always configured in this checkout, even when the
 launcher is invoked from another directory.
+The resource group's location is selected when it is created and cannot be
+changed by saving application or AI regions. For estimates, leave the region
+prompt blank to use the saved application region. Environment variables and
+explicit command options still override saved values.
 
 The equivalent native commands remain available:
 
@@ -220,10 +234,14 @@ your feedback loop or opt into slower cases:
 
 ```bash
 bash tests/run.sh tests/diagnose.bats             # fast diagnose checks
-bash tests/run.sh --all tests/diagnose.bats        # all diagnose checks
-bash tests/run.sh --heavy tests/pricing.bats       # heavy pricing checks only
-bash tests/run.sh --all                           # full suite before merging
+bash tests/run.sh --heavy tests/pricing.bats      # when changing heavy pricing behavior
+bash tests/run.sh --all                          # explicit full validation / merge gate
 ```
+
+For ordinary coding tasks, stop once the relevant fast checks and any affected
+heavy checks pass. A full-suite run is not a routine final step: reserve it for
+explicitly requested full validation or a dedicated merge/release gate.
+Documentation-only changes do not need a test run.
 
 See [AGENTS.md](AGENTS.md) for the coding-agent workflow.
 
@@ -309,8 +327,9 @@ or its alias `./azethel ui` to open the Gum menu explicitly, with a region input
 for estimates. The menu returns after each check and offers explicit Azure CLI
 and azd sign-in actions with device-code or browser authentication, optional
 tenant selection, and a confirmed subscription/resource-group/azd-environment
-picker. Sign-in and target selection change local tool state; they do not
-start deployments.
+picker. Sign-in and target selection change local tool state; target selection
+can also create a resource group after confirmation. They do not start
+deployments.
 Other Azure operations remain available through raw passthrough commands.
 The ASCII logo appears once, with the subtitle
 `Ethel on Azure / command line tools`; there are no additional taglines.

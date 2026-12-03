@@ -65,13 +65,14 @@ ui_menu() {
   logo
   while true; do
     if ! selection=$(gum choose --header 'What would you like to do?' --cursor.foreground 81 \
-      'Check readiness' 'Sign in to Azure' 'Select Azure targets' 'Estimate monthly costs' 'Verify source refs' 'Show help' 'Exit'); then exit 130; fi
+      'Check readiness' 'Sign in to Azure' 'Select Azure targets' 'Select locations' 'Estimate monthly costs' 'Verify source refs' 'Show help' 'Exit'); then exit 130; fi
     args=()
     case "$selection" in
       'Check readiness') args=(diagnose) ;;
       'Estimate monthly costs')
-        if ! location=$(gum input --header 'Application region (approximate estimate)' --value "${AZURE_LOCATION:-westeurope}"); then exit 130; fi
-        args=(estimate --location "$location")
+        if ! location=$(gum input --header 'Application region (blank uses saved/default region)' --placeholder 'Use saved/default region'); then exit 130; fi
+        args=(estimate)
+        [[ -z "$location" ]] || args+=(--location "$location")
         ;;
       'Verify source refs') args=(refs) ;;
       'Sign in to Azure')
@@ -111,6 +112,10 @@ ui_menu() {
         ;;
       'Select Azure targets')
         ui_azure_targets || printf 'Azure target setup did not complete; review the error and retry.\n' >&2
+        continue
+        ;;
+      'Select locations')
+        ui_azure_locations || printf 'Location selection did not complete; review the error and retry.\n' >&2
         continue
         ;;
       'Show help') usage | markdown; continue ;;
