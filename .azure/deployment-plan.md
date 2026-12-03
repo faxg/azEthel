@@ -90,8 +90,16 @@ confirmation or grant permissions.
 - **Isolation:** image installation runs as root; development runs as the
   non-root `vscode` user, with `sudo` available. The restricted build context
   excludes host environments, Git history, and local configuration. No
-  privileged mode, host Docker socket, or Azure/Kubernetes credential-directory
-  mounts are configured. Startup does not sign in, register providers,
+  privileged mode, host Docker socket, or host credential-directory mounts are
+  configured. Native `~/.azure` and `~/.azd` caches use separate
+  `${devcontainerId}`-scoped named volumes with private `vscode`-owned mount
+  directories. This preserves native state while those volumes are retained,
+  without storing credentials in the checkout; new/full-rebuilt Codespaces,
+  volume pruning, expiry or tenant policy can require reauthentication.
+  Container-rebuild persistence remains a manual acceptance gate.
+  The menu supports tenant-aware native sign-in and confirmed selection of
+  subscription, tenant, existing resource group and azd environment.
+  Startup does not sign in, register providers,
   provision resources, or apply manifests.
 - **Validation gate:** post-create setup uses `bash tests/run.sh` for composed
   ShellCheck analysis and fast Bats CLI/domain/PTY tests. Full acceptance uses

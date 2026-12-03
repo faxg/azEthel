@@ -11,7 +11,7 @@ usage() {
     refs         Fetch and verify App and Flow source refs
     estimate     Look up an approximate, partial monthly Azure retail estimate
     provision    Provision infrastructure; manage PostgreSQL dependencies internally
-    menu, ui     Open the guided operator menu (terminal only)
+    menu, ui     Open the guided checks, Azure sign-in and target menu (terminal only)
     az / azd     Run the installed Azure tool unchanged (raw passthrough)
     version      Show CLI version information
     completion   Generate bash, zsh, fish or powershell completion

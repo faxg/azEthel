@@ -20,6 +20,10 @@
     }
   },
   "remoteUser": "vscode",
+  "mounts": [
+    "source=azethel-${devcontainerId}-azure,target=/home/vscode/.azure,type=volume",
+    "source=azethel-${devcontainerId}-azd,target=/home/vscode/.azd,type=volume"
+  ],
   "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
   "postCreateCommand": ["bash", ".devcontainer/setup.sh"],
   "waitFor": "postCreateCommand",

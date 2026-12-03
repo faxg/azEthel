@@ -3,16 +3,16 @@ def remediation:
     {owner:"Operator", action:"Fix the local FAIL/UNKNOWN checks above, then rerun ./azethel diagnose.",
      url:"https://github.com/faxg/azEthel#start-here"}
   elif .name == "resource group" then
-    {owner:"Operator", action:"Select an existing resource group in the selected subscription: azd env set AZURE_RESOURCE_GROUP <resource-group>, then rerun diagnose.",
+    {owner:"Operator", action:"Use Select Azure targets in ./azethel menu, or set an existing resource group: azd env set AZURE_RESOURCE_GROUP <resource-group>, then rerun diagnose.",
      url:"https://learn.microsoft.com/azure/azure-resource-manager/management/manage-resource-groups-cli"}
   elif .name == "deployment preview" then
     {owner:"Operator", action:"Verify resource-group deployment and role-assignment permissions, Bicep settings and Azure errors; rerun diagnose. Azure what-if is read-only but cannot guarantee allocation.",
      url:"https://learn.microsoft.com/azure/azure-resource-manager/templates/deploy-what-if"}
   elif .name == "deployment identity" then
-    {owner:"Operator", action:"Sign in with az login and azd auth login using the same account and tenant, then rerun diagnose.",
+    {owner:"Operator", action:"Sign in with az login and azd auth login using the same account and tenant, or use Sign in to Azure in ./azethel menu. If browser login stalls, use azd auth login --use-device-code if permitted, then rerun diagnose.",
      url:"https://learn.microsoft.com/azure/developer/azure-developer-cli/authenticate-to-azure"}
   elif .name == "azd authentication" then
-    {owner:"Operator", action:"Run azd auth login and rerun ./azethel diagnose.",
+    {owner:"Operator", action:"Run azd auth login, or use Sign in to Azure in ./azethel menu. If browser login stalls in a dev container, cancel it and use azd auth login --use-device-code if permitted, then rerun ./azethel diagnose.",
      url:"https://learn.microsoft.com/azure/developer/azure-developer-cli/authenticate-to-azure"}
   elif .name == "application workloads" then
     {owner:"Project", action:"Implement Deployments, Services, probes, NetworkPolicies, Gateway and HTTPRoute; replace the placeholder overlay, then verify rollout readiness.",
@@ -50,7 +50,16 @@ def remediation:
   elif (.name | test("quota|SKU|AKS regional|managed domain feature|aks-preview")) then
     {owner:"Operator", action:"Inspect the selected region's service availability, SKU restrictions and quota; request missing capacity or choose a supported configuration, then rerun Azure checks.",
      url:"https://learn.microsoft.com/azure/aks/quotas-skus-regions"}
-  elif (.name | test("Azure context|azd .*target|azd environment")) then
+  elif .name == "azd subscription target" then
+    {owner:"Operator", action:"Use Select Azure targets in ./azethel menu to discover and confirm subscription, tenant and resource group. Or review the active Azure account and set the intended subscription below; replace the placeholder.",
+     commands:["az account show --query '{subscription:id,tenant:tenantId}' -o json",
+       "azd env set AZURE_SUBSCRIPTION_ID \"<subscription-id>\""],
+     url:"https://learn.microsoft.com/azure/developer/azure-developer-cli/manage-environment-variables"}
+  elif .name == "azd tenant target" then
+    {owner:"Operator", action:"Use Select Azure targets in ./azethel menu, or set the tenant ID shown by the Azure account below. Replace the placeholder and rerun ./azethel diagnose.",
+     commands:["azd env set AZURE_TENANT_ID \"<tenant-id>\""],
+     url:"https://learn.microsoft.com/azure/developer/azure-developer-cli/manage-environment-variables"}
+  elif (.name | test("Azure context|azd environment")) then
     {owner:"Operator", action:"Run az login and azd auth login, select an azd environment, and align AZURE_SUBSCRIPTION_ID / AZURE_TENANT_ID with the active Azure CLI context before rerunning checks.",
      url:"https://learn.microsoft.com/azure/developer/azure-developer-cli/manage-environment-variables"}
   elif (.name | test("Bicep|project|Kustomize")) then

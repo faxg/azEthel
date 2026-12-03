@@ -28,6 +28,19 @@ status_colors() {
   done
 }
 
+step_colors() {
+  local line
+  while IFS= read -r line; do
+    if [[ -z "${NO_COLOR:-}" && "$line" =~ ^[0-9]+\.\  ]]; then
+      CLICOLOR_FORCE=1 gum style --bold --foreground 214 "$line"
+    elif [[ -z "${NO_COLOR:-}" && "$line" == '   $ '* ]]; then
+      CLICOLOR_FORCE=1 gum style --foreground 81 "$line"
+    else
+      printf '%s\n' "$line"
+    fi
+  done
+}
+
 logo() {
   [[ "$logo_shown" == false ]] || return 0
   local art
@@ -47,22 +60,72 @@ LOGO
 
 ui_menu() {
   [[ "$rich" == true && -t 0 && -t 2 ]] || die 2 "The menu needs an interactive terminal. Use ./azethel --help."
-  local selection location
+  local selection location tool method tenant status
+  local -a args=() login_tools=()
   logo
-  if ! selection=$(gum choose --header 'What would you like to do?' --cursor.foreground 81 \
-    'Check readiness' 'Estimate monthly costs' 'Verify source refs' 'Show help' 'Exit'); then exit 130; fi
-  case "$selection" in
-    'Check readiness') command_name=diagnose ;;
-    'Estimate monthly costs')
-      command_name=estimate
-      if ! location=$(gum input --header 'Application region (approximate estimate)' --value "${AZURE_LOCATION:-westeurope}"); then exit 130; fi
-      overrides[AZURE_LOCATION]=$location
-      ;;
-    'Verify source refs') command_name=refs ;;
-    'Show help') usage | markdown; exit 0 ;;
-    Exit) exit 0 ;;
-    *) die 1 "Gum returned an unexpected menu selection." ;;
-  esac
+  while true; do
+    if ! selection=$(gum choose --header 'What would you like to do?' --cursor.foreground 81 \
+      'Check readiness' 'Sign in to Azure' 'Select Azure targets' 'Estimate monthly costs' 'Verify source refs' 'Show help' 'Exit'); then exit 130; fi
+    args=()
+    case "$selection" in
+      'Check readiness') args=(diagnose) ;;
+      'Estimate monthly costs')
+        if ! location=$(gum input --header 'Application region (approximate estimate)' --value "${AZURE_LOCATION:-westeurope}"); then exit 130; fi
+        args=(estimate --location "$location")
+        ;;
+      'Verify source refs') args=(refs) ;;
+      'Sign in to Azure')
+        if ! selection=$(gum choose --header 'Which tool would you like to sign in to?' \
+          'Both tools (recommended)' 'Azure CLI (az)' 'Azure Developer CLI (azd)' 'Back'); then exit 130; fi
+        case "$selection" in
+          'Both tools (recommended)') login_tools=(az azd) ;;
+          'Azure CLI (az)') login_tools=(az) ;;
+          'Azure Developer CLI (azd)') login_tools=(azd) ;;
+          Back) continue ;;
+          *) die 1 "Gum returned an unexpected sign-in selection." ;;
+        esac
+        if ! method=$(gum choose --header 'Choose an organization-approved sign-in method' \
+          'Device code' 'Browser' 'Back'); then exit 130; fi
+        case "$method" in
+          'Device code'|Browser) ;;
+          Back) continue ;;
+          *) die 1 "Gum returned an unexpected sign-in method." ;;
+        esac
+        if ! tenant=$(gum input --header 'Tenant ID or domain (optional; blank uses the native default)'); then exit 130; fi
+        if [[ -n "$tenant" ]]; then
+          if [[ ! "$tenant" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+            printf 'Error: enter a tenant ID or domain, not a URL or command.\n' >&2
+            continue
+          fi
+        fi
+        status=0
+        for tool in "${login_tools[@]}"; do
+          if ui_azure_login "$tool" "$method" "$tenant"; then :; else status=$?; break; fi
+        done
+        if [[ "$status" == 0 ]]; then
+          if gum confirm 'Select a subscription and save azd deployment targets now?'; then
+            ui_azure_targets || printf 'Azure target setup did not complete; review the error and retry.\n' >&2
+          fi
+        fi
+        continue
+        ;;
+      'Select Azure targets')
+        ui_azure_targets || printf 'Azure target setup did not complete; review the error and retry.\n' >&2
+        continue
+        ;;
+      'Show help') usage | markdown; continue ;;
+      Exit) exit 0 ;;
+      *) die 1 "Gum returned an unexpected menu selection." ;;
+    esac
+    [[ "$no_progress" != true ]] || args+=(--no-progress)
+    [[ -z "${NO_COLOR:-}" ]] || args+=(--no-color)
+    if AZETHEL_MENU_CHILD=true "$root/azethel" "${args[@]}"; then
+      :
+    else
+      status=$?
+      printf 'The selected command exited with code %s.\n' "$status" >&2
+    fi
+  done
 }
 
 render() {
@@ -83,6 +146,9 @@ render() {
       while IFS=$'\t' read -r label url; do
         printf '  \033]8;;%s\033\\%s\033]8;;\033\\\n' "$url" "$label"
       done <<<"$content"
+    elif [[ "$section" == steps && "$command_name" == diagnose && "$rich" == true ]]; then
+      printf '## Next steps\n' | markdown
+      printf '%s\n' "$content" | step_colors
     elif [[ "$rich" == true ]]; then printf '%s\n' "$content" | markdown | status_colors
     else printf '%s\n' "$content"; fi
     if [[ "$section" == checks && "$command_name" == diagnose && "$rich" == true && "$columns" -ge 65 ]] &&

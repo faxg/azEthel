@@ -78,8 +78,15 @@ walk(if type == "string" then clean else . end)
     else empty end
   elif $section == "steps" then
     if (.next_steps | length) > 0 then
-      ("Next steps" | heading),
-      (.next_steps | to_entries[] | "\(.key + 1). \(.value | literal | wrap($columns - 4))"), ""
+      (if $rich and .command == "diagnose" then empty else "Next steps" | heading end),
+      (if .command == "diagnose" then
+        [.checks[] | select(.remediation != null)] | to_entries[] |
+        ((.key + 1 | tostring) + ". ") as $prefix |
+        "\($prefix)\(.value.remediation.action | clean | wrap($columns - ($prefix | length)) | gsub("\n"; "\n" + (" " * ($prefix | length))))",
+        (.value.remediation.commands[]? | "   $ " + (clean | wrap($columns - 5) | gsub("\n"; "\n     ")))
+      else
+        .next_steps | to_entries[] | "\(.key + 1). \(.value | literal | wrap($columns - 4))"
+      end), ""
     else empty end
   elif $section == "links" then
     if .command == "diagnose" then

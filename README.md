@@ -69,16 +69,50 @@ Once the workspace is ready, use the repository launcher:
 
 ```bash
 ./azethel --help
+./azethel menu
+```
+
+In the menu, **Sign in to Azure** offers **Both tools (recommended)** or either
+tool separately, browser or device-code login, and an optional tenant
+ID/domain. Sign in to both tools with the same account. Then use **Select Azure
+targets** (also offered after login):
+
+1. Select an enabled subscription from Azure CLI's discovered subscriptions.
+   The tenant is taken from that subscription; it need not be copied manually.
+2. Select an existing resource group in that subscription.
+3. Select an azd environment or create one (default name `dev`, location
+   `westeurope`, or `AZURE_LOCATION` if set).
+4. Confirm the displayed targets. Only then does the CLI set the active Azure
+   CLI subscription and persist `AZURE_SUBSCRIPTION_ID`, `AZURE_TENANT_ID`, and
+   `AZURE_RESOURCE_GROUP` in the selected azd environment.
+5. Run **Check readiness**. This verifies authentication and identity alignment
+   separately; selecting targets does not grant access or log either tool in.
+
+Subscription discovery uses the cached Azure CLI login, not azd's separate
+login. No Azure resources are created by this flow. Existing azd targets are
+replaced only after confirmation; failures can leave partial local selections,
+which the CLI reports explicitly so you can retry. If the subscription has no
+resource group, create one separately before running target selection.
+The azd environment is always configured in this checkout, even when the
+launcher is invoked from another directory.
+
+The equivalent native commands remain available:
+
+```bash
 ./azethel az login --use-device-code
 ./azethel az account set --subscription "<subscription-name-or-id>"
 ./azethel az account show --output table
 ./azethel azd auth login --use-device-code
 ```
 
-Azure CLI and azd authenticate separately. Use your organization's approved
-sign-in flow; if device-code login is blocked, use the tools' browser login
-instead. Review the active subscription and tenant before configuring the
-azd environment in [infrastructure provisioning](#infrastructure-provisioning).
+Azure CLI and azd authenticate separately; sign in with the same account and
+tenant. In a Dev Container or Codespace, browser login may stall waiting for
+the callback. Cancel with Ctrl+C and use `azd auth login --use-device-code`,
+then open the displayed URL in your browser and enter the code; do not share
+it. Use your organization's approved sign-in flow. If device-code login is
+blocked, use browser login instead. Review the active subscription and tenant
+before configuring the azd environment in
+[infrastructure provisioning](#infrastructure-provisioning).
 
 The root `azethel` script owns command flow and uses Gum for terminal UX:
 branding, menus, Markdown rendering, tables, and animated progress.
@@ -109,10 +143,37 @@ There are no project runtime build artifacts. Local azd environment files are no
 disposable build artifacts; preserve them and keep them out of source control.
 
 Startup never signs in, registers providers, provisions Azure resources,
-or applies Kubernetes manifests. No host Docker socket or Azure/Kubernetes
-credential directories are mounted. Sign in explicitly inside each new
-container; sign-in state is not guaranteed to survive rebuilding. Codespaces
-and later Azure deployments may incur charges.
+or applies Kubernetes manifests. No host Docker socket or host credential
+directories are mounted. Codespaces and later Azure deployments may incur
+charges.
+
+### Login persistence
+
+The UI and raw passthrough use the same native tools and user configuration:
+Azure CLI stores state under `~/.azure`; azd stores its separate login under
+`~/.azd`. Opening another terminal or starting another CLI session reuses these
+caches; the CLI does not log out, change `HOME`, or put credentials in the
+checkout. azd deployment targets are separate, ignored project state under
+`.azure/` and are preserved with the checkout.
+
+The Dev Container mounts each native cache in its own named Docker volume,
+scoped by `${devcontainerId}`, with private `vscode`-owned directories. This
+keeps caches across restarts and ordinary local container rebuilds while those
+volumes are retained, without importing host logins or sharing a single
+repository-wide credential volume. Rebuild once to apply this configuration
+and sign in again if needed; existing container caches are not copied.
+Volume pruning, a new/deleted Codespace, or a full Codespaces rebuild may
+remove these caches. Container lifecycle persistence still needs a manual
+rebuilt-container test; it cannot guarantee permanent authentication.
+
+Token expiration, revocation, MFA and tenant policies can still require
+reauthentication. Use `./azethel az logout` and
+`./azethel azd auth logout` to clear the respective native logins. Treat cache
+volumes as sensitive and do not share or commit them. Explicit
+`AZURE_CONFIG_DIR` / `AZD_CONFIG_DIR` overrides are honored unchanged; if you
+use them, provide persistence for those paths yourself.
+
+### Local acceptance checks
 
 **Tooling-ready is not deployment-ready:** the application workloads and
 other deployment gates described above remain unfinished. A green
@@ -211,10 +272,11 @@ Results are summarized as **PASS** (checked), **FAIL** (needs attention), or
 **UNKNOWN** (not verified). Terminal `diagnose` output folds passing checks
 into one count and lists FAIL and UNKNOWN checks with their details in a compact
 table. FAIL is red, UNKNOWN amber, and PASS green unless color is disabled.
-The footer lists concrete remediation steps followed by clickable help links
-in supporting terminals;
+The footer lists concrete remediation steps and commands (replace any
+`<...>` placeholders) followed by clickable help links in supporting terminals;
 redirected output prints the URLs. JSON retains every check and includes
-`remediation` with `owner`, `action`, and `url` for non-passing checks.
+`remediation` with `owner`, `action`, and `url` for non-passing checks; some
+also include `commands`.
 `diagnose` exits nonzero if any check is FAIL
 or UNKNOWN. A green result means the **preflight checks** passed, not that
 the application is implemented or that deployment, permissions outside the
@@ -244,8 +306,13 @@ readiness summary tables, and animated spinners around real work. There are no
 artificial splash-screen delays or handwritten animation loops.
 Running `./azethel` without arguments always shows help. Use `./azethel menu`
 or its alias `./azethel ui` to open the Gum menu explicitly, with a region input
-for estimates. The menu exposes only existing read-only operations; it never
-signs in or starts deployments. The ASCII logo appears once, with the subtitle
+for estimates. The menu returns after each check and offers explicit Azure CLI
+and azd sign-in actions with device-code or browser authentication, optional
+tenant selection, and a confirmed subscription/resource-group/azd-environment
+picker. Sign-in and target selection change local tool state; they do not
+start deployments.
+Other Azure operations remain available through raw passthrough commands.
+The ASCII logo appears once, with the subtitle
 `Ethel on Azure / command line tools`; there are no additional taglines.
 Redirected output stays plain, with no animation, color, or runtime logo.
 `NO_COLOR` or `--no-color` disables color; `--no-progress` disables animation;
@@ -383,6 +450,9 @@ azd env set AZURE_RESOURCE_GROUP <existing-resource-group>
 ./azethel diagnose
 ./azethel provision
 ```
+
+If `azd auth login` stalls in a Dev Container or Codespace, see the
+[device-code login instructions](#codespaces-and-dev-containers-recommended).
 
 `provision` prompts for confirmation in an interactive terminal; use `--yes`
 for an explicitly approved noninteractive run. It is **infrastructure-only**,

@@ -41,4 +41,6 @@ RUN set -eu; \
     cd /; \
     rm -rf /tmp/azethel-gum
 
+RUN install -d -m 0700 -o vscode -g vscode /home/vscode/.azure /home/vscode/.azd
+
 USER vscode

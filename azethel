@@ -43,12 +43,15 @@ case "$command_name" in
     if [[ "$output" == json ]]; then printf '{"version":"dev","os":"%s","arch":"%s","ux":"gum"}\n' "$platform" "$architecture"
     else printf 'azEthel dev\n%s/%s\nUX: Gum (shell-first)\n' "$platform" "$architecture"; fi
     exit 0 ;;
-  menu) ui_menu ;;
+  menu)
+    # shellcheck source=scripts/commands/azure-setup.sh
+    source "$root/scripts/commands/azure-setup.sh"
+    ui_menu ;;
 esac
 
 require jq
 require timeout
-if [[ "$rich" == true ]]; then logo; fi
+if [[ "$rich" == true && "${AZETHEL_MENU_CHILD:-false}" != true ]]; then logo; fi
 runtime_init
 # shellcheck source=scripts/settings.sh
 source "$root/scripts/settings.sh"

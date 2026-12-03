@@ -133,6 +133,14 @@ assert_not_ready() {
   run "$CLI" diagnose --output json
   assert_not_ready
   assert_check "azd authentication" FAIL
+  printf '%s\n' "$output" | jq -e '
+    any(.checks[]; .name == "azd authentication" and
+      (.remediation.action | contains("azd auth login --use-device-code")) and
+      (.remediation.action | contains("./azethel menu"))) and
+    any(.next_steps[]; contains("azd auth login --use-device-code"))' >/dev/null
+  run "$CLI" diagnose --no-progress
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'azd authentication'* && "$output" == *'--use-device-code'* ]]
   ! grep -q 'account show\|deployment group what-if' "$TOOL_LOG"
   unset AZD_AUTH_FAIL
   : >"$TOOL_LOG"
@@ -140,6 +148,9 @@ assert_not_ready() {
   run "$CLI" diagnose --output json
   assert_not_ready
   assert_check "deployment identity" FAIL
+  printf '%s\n' "$output" | jq -e '
+    any(.checks[]; .name == "deployment identity" and
+      (.remediation.action | contains("azd auth login --use-device-code")))' >/dev/null
   ! grep -q 'deployment group what-if' "$TOOL_LOG"
   [[ "$output" != *44444444-* ]]
   unset AZD_PRINCIPAL
@@ -276,6 +287,20 @@ AZURE_RESOURCE_GROUP="rg-fixture"'
   run "$CLI" diagnose --check-azure --output json
   assert_check "azd subscription target" UNKNOWN
   assert_check "azd tenant target" UNKNOWN
+  printf '%s\n' "$output" | jq -e '
+    any(.checks[]; .name == "azd subscription target" and
+      (.remediation.commands | index("azd env set AZURE_SUBSCRIPTION_ID \"<subscription-id>\"") != null)) and
+    any(.checks[]; .name == "azd tenant target" and
+      (.remediation.commands | index("azd env set AZURE_TENANT_ID \"<tenant-id>\"") != null))' >/dev/null
+  run "$CLI" diagnose --no-progress
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'azd env set AZURE_SUBSCRIPTION_ID "<subscription-id>"'* &&
+     "$output" == *'azd env set AZURE_TENANT_ID "<tenant-id>"'* &&
+     "$output" != *'Operator -'* ]]
+  run env -u NO_COLOR TERM=xterm-256color script -qec 'stty cols 100 rows 30; "$CLI" diagnose --no-progress' /dev/null
+  [ "$status" -eq 1 ]
+  printf '%s' "$output" | jq -Rse '
+    test("\u001b\\[[0-9;]*m *\\$ azd env set AZURE_SUBSCRIPTION_ID")' >/dev/null
   ! grep -q 'provider list' "$TOOL_LOG"
 }
 
