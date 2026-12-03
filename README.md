@@ -36,6 +36,13 @@ It installs dependencies from `requirements.lock` and the editable azEthel
 package during the build, so no activation or post-create installation is
 needed. The first build requires internet access and may take several minutes.
 
+GitHub Copilot and Copilot Chat are declared for automatic editor extension
+installation in new Codespaces and Dev Containers. Sign in with an entitled
+GitHub account if prompted; organization policies apply. No credentials or
+conversation history are baked into the image. For the verified checkpoint,
+remaining gates, and a fresh-chat prompt, follow the
+[Codespaces handoff](.azure/deployment-plan.md#current-implementation-and-codespaces-handoff).
+
 Use the repository launcher in the first terminal. It selects the installed
 environment even when a login shell resets PATH:
 

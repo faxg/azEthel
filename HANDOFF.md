@@ -1,5 +1,10 @@
 # azEthel development handoff
 
+The consolidated checkpoint, remaining gates, and Codespaces resume prompt
+now live in the [deployment plan](.azure/deployment-plan.md#current-implementation-and-codespaces-handoff).
+Use that plan as the current source of truth; the details and historical host
+results below provide supporting context.
+
 ## Current state
 
 - The [approved deployment plan](.azure/deployment-plan.md) remains the source
@@ -14,11 +19,16 @@
 - The Bicep foundation and Kustomize namespace/static app-node pool exist. No
   Azure resources have been deployed. Do not apply the overlay: it can
   allocate a billable node, and the workloads are not ready.
+- The preinstalled Linux x86-64 Dev Container passed its build and all 51
+  tests. Copilot and Copilot Chat are declared in the editor configuration;
+  their hosted installation, account access, and the first Codespaces gate
+  must still be confirmed.
 
 ## Resume here
 
-1. Open the implemented [Dev Container](.devcontainer/devcontainer.json)
-   locally or in Codespaces; see the [setup instructions](README.md#codespaces-and-dev-containers-recommended).
+1. Commit and push the current handoff and extension configuration before
+   creating the Codespace. Follow the [switching checklist and fresh-chat prompt](.azure/deployment-plan.md#switching-to-codespaces);
+   this local chat and its custom SDK tools are not guaranteed to migrate.
 2. Run the [first manual test](#first-manual-test) from a clean container
    rebuild. Keep it local: no Azure sign-in, `azd provision`, or Kubernetes
    apply.
@@ -42,6 +52,9 @@ editable CLI into `/opt/azethel-venv`; no startup installation hook is needed.
 Use `./azethel` without activation or using a host `.venv`; its explicit
 interpreter also works when a login shell resets PATH. VS Code selects the
 same environment. Rebuild after dependency changes.
+The configuration also declares GitHub Copilot and Copilot Chat for editor
+installation. These are not Docker-image credentials or a transferred chat;
+sign in with an entitled GitHub account when prompted.
 On Windows, prefer **Clone
 Repository in Container Volume** to keep the Linux checkout off the OneDrive
 bind mount and avoid sharing `.venv`, file modes, and line endings with the
@@ -81,6 +94,10 @@ JSON, Bicep compiles, and Kustomize renders the overlay. If any command fails,
 save the exact failure and resolve it before moving to live checks. Successful
 rendering is not permission to apply the overlay or evidence that deployment
 will work.
+
+The [deployment plan's acceptance gate](.azure/deployment-plan.md#developer-environment)
+also includes kubectl/kubelogin version checks and is the authoritative gate
+for the first Codespaces session.
 
 ### Container acceptance (2026-12-03)
 

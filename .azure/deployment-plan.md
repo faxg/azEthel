@@ -1,9 +1,128 @@
 # Ethel on Azure: AKS Deployment Plan
 
-> **Status:** Revised plan approved. Typer launcher, source contract checks, azd/Bicep infrastructure foundation, staged PostgreSQL secret parameter, Kustomize namespace/static app-node pool, and partial read-only Azure preflight implemented. Foundry provisioning, application workloads, secure DB/bootstrap automation, and full preflight remain incomplete. No Azure deployment or resource changes have been made.  
+> **Status:** Architecture approved; development tooling implemented and locally
+> validated. The Codespaces/Dev Container installs Python dependencies and
+> Azure/Kubernetes tools during its build. Typer CLI, source checks, azd/Bicep
+> foundation, staged PostgreSQL secret parameter, Kustomize namespace/static
+> app-node pool, and partial read-only Azure preflight exist. Foundry,
+> application workloads, secure DB/bootstrap automation, and full deployment
+> gates remain incomplete. No Azure deployment or resource changes were made.
+>
 > **Target:** Development/demonstrator, not production HA  
 > **Lifecycle:** Typer CLI, `azd` and clean Bicep, with Kustomize for workloads  
 > **ETHEL alignment:** See the [open questions and deviations log](ethel-alignment.md).
+
+Revised: 2026-12-03. Architecture decisions are unchanged; this plan now
+includes the current development checkpoint and Codespaces handoff.
+
+## Current implementation and Codespaces handoff
+
+This section is the authoritative resume checkpoint, consolidated from
+[HANDOFF.md](../HANDOFF.md). The numbered architecture sections below describe
+the target; planned behavior is not evidence that a deployment path exists.
+
+### Verified checkpoint
+
+- **Repository:** [faxg/azEthel](https://github.com/faxg/azEthel), branch `main`.
+  The published code/toolchain baseline checked for this handoff is
+  `d7b87c4` (`prep done`). Commit and push the handoff and Copilot configuration
+  changes made after that baseline before creating the Codespace.
+- **CLI:** `doctor`, `refs`, `estimate`, and raw `az`/`azd` passthrough are
+  implemented. Native interactive commands have the single-line
+  `==[ azEthel ]==` banner and progress reporting; passthrough output and exit
+  codes are preserved. `doctor` returns nonzero for FAIL or UNKNOWN results.
+- **Developer environment:** the shared
+  [devcontainer configuration](../.devcontainer/devcontainer.json) and
+  [Dockerfile](../.devcontainer/Dockerfile) install pinned tools and locked
+  Python dependencies during the build. There is one container-only Python
+  environment at `/opt/azethel-venv`, outside the mounted checkout. The CLI
+  is installed editable, so source edits are immediate; dependency or tool
+  changes require a rebuild. No manual activation or installation is needed.
+- **Portable invocation:** use `./azethel` from the repository root.
+  `AZETHEL_PYTHON` selects the container interpreter before any checkout
+  `.venv`; outside the container the existing local `.venv` behavior remains.
+  Do not depend on bare `azethel` or `python` selecting the venv in a login
+  shell, because the base image's login profile resets PATH. VS Code's Python
+  interpreter is explicitly `/opt/azethel-venv/bin/python`.
+- **Isolation:** image installation runs as root; development runs as the
+  non-root `vscode` user, with `sudo` available. The restricted build context
+  excludes host environments, Git history, and local configuration. No
+  privileged mode, host Docker socket, or Azure/Kubernetes credential-directory
+  mounts are configured. Startup does not sign in, register providers,
+  provision resources, or apply manifests.
+- **Local evidence:** the Linux x86-64 image built successfully. All **51
+  tests**, `pip check`, CLI help and Azure passthrough, Bicep compilation,
+  Kustomize rendering, and tool-version checks passed with the real checkout
+  mounted read-only and network access disabled. The repository launcher also
+  passed from a login shell. ARM64 and a hosted Codespaces session have not
+  been executed.
+- **Infrastructure:** `azure.yaml` is infrastructure-only and references
+  `infra/main.bicep`. Its network, shared resources, identities, AKS, and
+  optional PostgreSQL modules are connected. PostgreSQL remains deliberately
+  two-phase: provision Key Vault/AKS, enter the administrator secret through
+  `azd env set-secret`, then enable PostgreSQL. Compilation is not live
+  validation of permissions, ordering, regional support, or allocation.
+- **Kubernetes:** only the namespace and static app-node pool are present.
+  Rendering the overlay is safe; applying it is not an application rollout
+  and can allocate a billable `Standard_D8as_v5` node.
+- **Not implemented:** Foundry provisioning and compatible model selection,
+  App/Flow workload manifests, secure database/application bootstrap,
+  source-image build/deploy hooks, `azethel up`, a Deploy to Azure button,
+  and successful end-to-end application smoke tests.
+
+### Switching to Codespaces
+
+1. Commit and push all intended changes to `main`. Codespaces reads the
+   published repository, not this Windows checkout's uncommitted files.
+2. [Create a Codespace](https://codespaces.new/faxg/azEthel?quickstart=1)
+   from `main`, or connect VS Code to it. Wait for the image build and editor
+   extension installation to finish. An existing Codespace needs the latest
+   commits and **Codespaces: Rebuild Container**.
+3. The configuration declares `GitHub.copilot` and `GitHub.copilot-chat`
+   alongside Python, Bicep, and Kubernetes extensions. This is the supported
+   [VS Code extension configuration](https://code.visualstudio.com/docs/devcontainers/containers#_managing-extensions),
+   not a Copilot binary or credential baked into the Docker image. Sign in
+   with an entitled GitHub account if prompted; organization policies still
+   apply. Extension installation and Copilot access must be confirmed in the
+   hosted session.
+4. Run the [developer-environment acceptance gate](#developer-environment)
+   from the repository root before Azure authentication or deployment.
+5. This local Copilot SDK conversation, machine-local tools, and customizations
+   are not guaranteed to transfer. Start a fresh chat with the prompt below
+   if necessary. Do not copy tokens or local credential directories.
+
+```text
+Read .azure/deployment-plan.md and .azure/ethel-alignment.md first.
+Use HANDOFF.md and README.md for navigation and setup details.
+Summarize the verified checkpoint and unresolved deployment gates.
+Run the local developer-environment acceptance gate without Azure sign-in.
+Continue with the documented next development steps; do not guess missing
+ETHEL inputs, change Azure contexts, provision resources, or apply Kubernetes
+manifests without explicit operator approval.
+```
+
+For later read-only Azure checks, authenticate `az` and `azd` separately using
+the approved flow, confirm subscription and tenant, and configure matching azd
+targets as described in the [README](../README.md#staged-infrastructure-provisioning).
+The CLI defaults do not persist azd configuration. `./azethel doctor --check-azure`
+does not switch contexts or make Azure changes; required UNKNOWN results
+remain blockers. Raw passthrough commands do not enforce deployment gates.
+
+### Next development steps
+
+1. Confirm the clean hosted Codespaces gate and Copilot availability; record
+   actual results without replacing the local test evidence.
+2. Resolve the [ETHEL inputs](ethel-alignment.md): version-compatible model
+   catalog and derivation/document-processing configuration, separate
+   migration/runtime database roles and secure key/bootstrap handoff,
+   hostname/TLS and observed request timeouts, and measured per-process
+   requests/limits. Keep unknowns explicit; do not synthesize workload
+   manifests from guessed values.
+3. Implement the missing Foundry/existing-model validation, secure bootstrap
+   and workloads, then connect guarded image-build/deployment orchestration
+   to the shared preflight and staged secret setup.
+4. Only after the remaining static/live gates and explicit operator approval,
+   attempt chargeable Azure provisioning and the application acceptance tests.
 
 ## Architecture risk: synchronous browser chat
 
@@ -19,8 +138,6 @@
 > stack, or mask the problem with retries. Durable resolution may require
 > upstream asynchronous submission/polling or an application protocol change.
 
-Revised: 2026-12-02
-
 ### Implementation evidence and remaining gates
 
 - Microsoft documents [static NAP NodePools](https://learn.microsoft.com/azure/aks/node-auto-provisioning-node-pools)
@@ -34,7 +151,8 @@ Revised: 2026-12-02
   and a cluster identity with Network Contributor on the VNet. Include the
   separate delegated PostgreSQL subnet; validate non-overlapping CIDRs.
   `infra/modules/network.bicep` contains these subnets and a linked private
-  PostgreSQL DNS zone; it is not wired to an azd entry point. Its fixed
+  PostgreSQL DNS zone; it is referenced by `infra/main.bicep` through the
+  infrastructure-only `azure.yaml` entry point. Its fixed
   `10.77.0.0/16` VNet must be checked against the selected AKS pod/service
   CIDRs and any future connected networks before deployment. Ensure AKS
   identity role assignment and the database DNS link precede their consumers.
@@ -609,24 +727,31 @@ string, or token is an output.
 
 | Tool | Requirement | Current observation |
 |---|---|---|
-| Bash, Python 3.11+, Typer | Bash for root launcher only; Python package installed in a local virtual environment | No global CLI install or shell PATH changes |
-| Azure CLI | Pinned supported minimum for the chosen features | 2.94 previously observed |
-| Azure Developer CLI | Pin a supported version against the tested project and hooks | Not observed on PATH |
-| Git | Required for ref resolution and clean archives | Required |
-| `kubectl`, `kubelogin` | Versions compatible with AKS and Entra exec auth | Validate before connecting |
-| Docker | Not needed for normal remote builds | Check ACR Tasks eligibility; no silent local-build fallback |
+| Bash, Python 3.11+, Typer | Bash launcher and installed Python package | Container Python 3.12.16, locked dependencies and editable CLI in `/opt/azethel-venv` |
+| Azure CLI | At least 2.86.0 for current local checks | Container pins and verified 2.94.0 |
+| Azure Developer CLI | Pin against the tested project and eventual hooks | Container pins and verified 1.40.1; deployment hooks remain unbuilt |
+| Bicep | Compile the checked-in infrastructure | Container pins and verified 0.49.2 through Azure CLI |
+| Git | Required for ref resolution and clean archives | 2.56.1 observed in the digest-pinned base image |
+| `kubectl`, `kubelogin` | Compatible with selected AKS version and Entra exec auth | Container pins and verified 1.36.7 / 0.2.22; live cluster compatibility/access remain unverified |
+| Docker | Host prerequisite for a local Dev Container; not installed inside it | Codespaces supplies its host runtime. Future remote image builds still require ACR Tasks eligibility; no silent local-build fallback |
 
 Use `./azethel` from the checkout root. The thin Bash launcher locates the
-checkout, selects its existing `.venv` interpreter (POSIX or Windows/Git Bash),
-and passes arguments and exit status unchanged. If setup is missing, print
-the setup command; do not install dependencies or alter PATH on launch. Use
-`pyproject.toml` and pinned dependencies. Keep Python command execution,
+checkout, selects `AZETHEL_PYTHON` when explicitly configured, otherwise its
+existing `.venv` interpreter (POSIX or Windows/Git Bash), and passes arguments
+and exit status unchanged. An invalid explicit interpreter fails rather than
+silently using a host environment. If setup is missing, print setup guidance;
+do not install dependencies or alter PATH on launch. Use `pyproject.toml` and
+`requirements.lock`. Keep Python command execution,
 validation, and presentation separate enough to test with fake subprocesses.
 
 ### 9.2 Subscription checks
 
-Before creating chargeable resources, the same Python preflight used by
-`./azethel doctor` and the deployment entry point:
+The following is the required future guarded deployment preflight, not a
+claim that every check is implemented. `./azethel doctor` currently implements
+the partial, read-only checks described in the checkpoint above; there is no
+deployment entry point that enforces the full list yet.
+
+Before creating chargeable resources, the shared Python preflight must:
 
 1. verifies Azure CLI and `azd` authentication and active subscription;
 2. validates both selected regions against the checked-in EU Data Boundary
@@ -680,7 +805,9 @@ mutations, and does not stand in for Azure what-if.
 
 ### 9.3 Expected fail-fast conditions
 
-`azd up` stops before partial application deployment when:
+The future guarded workflow must stop before partial application deployment
+when the following conditions hold. Today's raw `./azethel azd up` is not that
+workflow and does not automatically run `doctor`:
 
 - required tools, IaC, workload files or configuration are missing;
 - role assignments cannot be created;
@@ -697,6 +824,10 @@ mutations, and does not stand in for Azure what-if.
 ---
 
 ## 10. `azd` Lifecycle
+
+This is the target lifecycle. The current `azure.yaml` has infrastructure
+only, no application services or deployment hooks; raw `azd` passthrough does
+not implement this orchestration or automatically enforce these gates.
 
 ```mermaid
 flowchart LR
@@ -828,45 +959,50 @@ database bootstrap and measured per-process resource requirements are resolved.
 
 ---
 
-## 12. Planned Repository
+## 12. Repository State and Planned Additions
+
+Current relevant layout:
 
 ```text
 azEthel/
 ├── .azure/
 │   ├── deployment-plan.md
 │   └── ethel-alignment.md
+├── .devcontainer/
+│   ├── Dockerfile
+│   └── devcontainer.json
+├── .dockerignore
+├── .gitattributes
 ├── azethel
 ├── azure.yaml
 ├── pyproject.toml
 ├── requirements.lock
 ├── README.md
+├── HANDOFF.md
 ├── config/
-│   ├── eu-data-boundary-regions.txt
-│   └── model-requirements.yaml
+│   └── eu-data-boundary-regions.txt
 ├── infra/
 │   ├── main.bicep
 │   ├── main.parameters.json
 │   └── modules/
-│       ├── acr.bicep
 │       ├── aks.bicep
-│       ├── foundry.bicep
 │       ├── identities.bicep
-│       ├── key-vault.bicep
-│       ├── monitoring.bicep
 │       ├── network.bicep
 │       ├── postgres.bicep
-│       └── storage.bicep
+│       └── shared.bicep
 ├── k8s/
 │   ├── base/
 │   └── overlays/
 │       └── azure-demo/
-├── bootstrap/
-│   ├── Dockerfile
-│   ├── requirements.lock
-│   └── src/
 ├── src/azethel/
 └── tests/
 ```
+
+Still planned: model/derivation configuration, Foundry provisioning,
+bootstrap image/package and Jobs, application workloads, and deployment hooks.
+Shared ACR, Key Vault, monitoring, and Storage are currently grouped in
+`shared.bicep`, not separate modules. The legacy `bin/azethel` is not the
+supported entry point.
 
 Keep one command runner with bounded timeouts, cancellation, actionable
 errors, and secret redaction. Avoid retrying uncertain mutations. Keep prompts
@@ -883,17 +1019,45 @@ selected AI region. Separate fixed and usage-based costs; clearly label
 unknowns instead of presenting a false total. Bound log retention and use
 explicit teardown for disposable environments.
 
-Implementation status: `doctor` and the standalone `estimate` command display
-the current on-demand Linux app-node retail price using 730 hours per month.
-Other components and the total remain unknown; this is not yet the required
-full-footprint estimate. Extend the shared estimator to cover the final
-configured resources and stated usage assumptions before using it by default
-in future deployment and `--dry-run` paths. Never substitute unverified prices
-or claim an incomplete subtotal is the total.
+Implementation status: `doctor` (when a region is explicitly selected) and
+the standalone `estimate` command price the Linux app node at 730 hours/month
+and currently matchable AKS Automatic charges, ACR Basic, 50 GB Hot LRS Blob
+data, 5 GB Log Analytics ingestion, 128 GB PostgreSQL storage, and compute for
+the selected PostgreSQL SKU/tier. Only unambiguous prices contribute to a
+partial subtotal. Networking, Gateway/load balancer/public IP, extra/surge
+nodes, excess backup, Key Vault operations, ACR usage beyond Basic allowances,
+and AI provisioning/usage remain excluded; the total is UNKNOWN. This is not
+the required full-footprint estimate. Extend the shared estimator before
+using it in future deployment and `--dry-run` paths; never substitute
+unverified prices or present the subtotal as a complete bill.
 
 ---
 
 ## 14. Validation and Acceptance
+
+### Developer environment
+
+Run from the repository root in the newly built Codespace or local Dev
+Container, without signing in to Azure or provisioning anything:
+
+```bash
+/opt/azethel-venv/bin/python -m unittest discover -s tests -v
+/opt/azethel-venv/bin/python -m pip check
+./azethel --help
+./azethel az version --output json
+./azethel azd version
+./azethel az bicep build --file infra/main.bicep --stdout >/dev/null
+kubectl kustomize k8s/overlays/azure-demo >/dev/null
+kubectl version --client --output json
+kubelogin --version
+```
+
+All commands must exit zero; Azure CLI output must be valid JSON. The local
+Linux x86-64 image passed this gate with 51 tests on 2026-12-03. Re-run it in
+the first hosted Codespace and confirm Copilot is installed and usable. A
+successful gate establishes developer-tooling readiness only, not Azure RBAC,
+capacity, source image build success, or application deployment readiness.
+ARM64 and hosted Codespaces results remain unverified until actually run.
 
 ### Infrastructure
 
@@ -946,21 +1110,33 @@ or claim an incomplete subtotal is the total.
 
 ### Phase 2 - Implement the first vertical slice
 
-- Confirm the intended Git repository and Azure target.
-- Root launcher, Typer CLI, local prerequisites and source-ref checks complete.
-  Add Azure context, compatibility, quota and feature checks with IaC.
-- Add `azure.yaml`, clean Bicep, and one service deployment path; prove the
-  Gateway/HTTPS mode and compatibility of the pinned tools with that path.
-- Complete the Kustomize workloads, bootstrap Jobs, prerequisites, and README.
+- [x] Confirm the intended repository: `faxg/azEthel`, branch `main`.
+- [x] Implement the root launcher, Typer CLI, source checks, read-only defaults,
+  partial Azure context/SKU checks, and partial retail cost estimator.
+- [x] Provide the pinned, preinstalled Dev Container and declared Copilot
+  editor extensions; no startup Azure authentication or provisioning.
+- [x] Connect infrastructure-only `azure.yaml`, clean Bicep, and staged
+  PostgreSQL administrator-secret parameters.
+- [ ] Confirm an Azure target, access, regional compatibility, quotas and
+  consent; complete the remaining preflight gates.
+- [ ] Resolve ETHEL-owned inputs, implement Foundry/model validation,
+  Kustomize application workloads and secure bootstrap Jobs.
+- [ ] Implement and prove one guarded service deployment path, Gateway/HTTPS,
+  image builds, and independent App/Flow deployment.
 
 ### Phase 3 - Static validation
 
-- Run Python tests (including Windows/Git Bash and Linux launcher smoke),
-  Bicep lint/build, Kustomize render validation,
-  Kubernetes schema/policy validation, and secret scanning.
-- Run Bicep what-if against the selected subscription.
+- [x] Pass the local Linux x86-64 image build, all 51 Python tests, launcher
+  smoke including login-shell invocation, Bicep build, and Kustomize render.
+- [ ] Re-run the developer-environment gate in hosted Codespaces and confirm
+  Copilot installation/sign-in. ARM64 has not been tested.
+- [ ] Complete Windows/Git Bash launcher acceptance, Kubernetes schema/policy
+  validation, secret scanning, and the remaining infrastructure checks.
+- [ ] Run Bicep what-if against the confirmed subscription with required access.
 
 ### Phase 4 - Deploy and prove
+
+Not started. Requires the remaining gates and explicit operator approval.
 
 - Run preflight and show the cost/resource summary.
 - Run `azd up`.
@@ -969,6 +1145,7 @@ or claim an incomplete subtotal is the total.
 - Exercise both independent deployment paths.
 - Exercise `azd down`.
 
-No implementation or Azure deployment begins until this revised plan is
-approved.
+Architecture approval permits local implementation; it is not authorization
+to provision Azure resources. Azure mutations remain gated by the unresolved
+inputs, access/capacity checks, cost review, and explicit operator approval.
 
