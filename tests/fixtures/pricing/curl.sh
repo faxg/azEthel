@@ -89,10 +89,6 @@ case "${PRICING_SCENARIO:-happy}" in
     jq --argjson rate "$PRICING_RATE" \
       '.Items = [.Items[0] | .retailPrice = $rate]' "$PRICING_FIXTURES/retail.json" >"$body"
     ;;
-  vm-field)
-    jq --arg field "$PRICING_FIELD" --argjson value "$PRICING_VALUE" \
-      '.Items[0][$field] = $value' "$PRICING_FIXTURES/retail.json" >"$body"
-    ;;
   pg-product)
     jq --arg product "$PRICING_POSTGRES_PRODUCT" \
       '(.Items[] | select(.meterName == "vCore") | .productName) = $product' \

@@ -5,8 +5,8 @@
 > post-create setup validates the Bash/Gum CLI with shell-native tests.
 > Source checks, azd/Bicep
 > foundation, staged PostgreSQL secret parameter, Kustomize namespace/static
-> app-node pool, and partial read-only Azure preflight exist. Foundry,
-> application workloads, secure DB/bootstrap automation, and full deployment
+> app-node pool, and read-only infrastructure preflight exist. Foundry,
+> application workloads, application/database-role bootstrap, and full deployment
 > gates remain incomplete. No Azure deployment or resource changes were made.
 >
 > **Target:** Development/demonstrator, not production HA  
@@ -77,7 +77,7 @@ confirmation or grant permissions.
   Gum 2.0.2, plus jq, curl, coreutils, ShellCheck and Bats-core.
   Helm and Minikube are disabled. The automatic
   [post-create hook](../.devcontainer/setup.sh) lints the composed shell
-  application, runs Bats/real-Gum regression tests, and
+  application, runs fast Bats/real-Gum regression tests, and
   smoke-tests CLI help and version as `vscode`.
   `waitFor: postCreateCommand` prevents attachment before setup completes.
   No manual setup, activation, Python feature, or venv is needed.
@@ -174,12 +174,14 @@ Refactoring policy:
 
 #### Local refactor acceptance
 
-- Post-create setup passed composed ShellCheck analysis, Bash syntax checks,
-  all **48 Bats tests**, and help/version smokes with the Go compiler excluded
-  from PATH and all project Go files/worker artifacts removed.
-- Actual read-only `diagnose --output json` produced one valid report, no
-  pricing, `ready: false`, and exit 1. Its application-workload failure and
-  unverified deployment prerequisites are expected, not hidden.
+- At the shell-only refactor checkpoint, local setup passed composed ShellCheck
+  analysis, Bash syntax checks, the then-current 48 Bats tests, and help/version
+  smokes with Go excluded from PATH. The current post-create hook runs the fast
+  suite instead; full acceptance remains an explicit separate gate.
+- At that checkpoint, read-only `diagnose --output json` produced one valid
+  report, no pricing, `ready: false`, and exit 1. The subsequent preflight
+  redesign removed fixed application-workload failures; unimplemented workload
+  gates remain documented separately and are not implied by a green preflight.
 - An actual public-API estimate priced all eight supported items, including
   default PostgreSQL compute. It remained approximate and partial, with an
   UNKNOWN total; no Azure authentication or resource mutation was performed.

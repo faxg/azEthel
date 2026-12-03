@@ -41,8 +41,9 @@ Feature installers are maintained upstream.
 
 Features run after the Dockerfile build. The
 [post-create setup](.devcontainer/setup.sh) then runs automatically as `vscode`,
-checks the composed shell application with ShellCheck, runs the Bats regression
-and real-Gum terminal tests, and smoke-tests CLI help and version output.
+checks the composed shell application with ShellCheck, runs the fast Bats
+regression suite including real-Gum terminal coverage, and smoke-tests CLI help
+and version output. Additional slower cases run only when explicitly selected.
 There is no application build or language-worker installation. VS Code waits for this step
 before attaching; errors fail setup rather than reporting a ready environment.
 No manual setup commands or activation are needed.

@@ -34,6 +34,47 @@ assert_all_unknown() {
   [ "$(wc -l <"$PRICING_LOG")" -eq 7 ]
 }
 
+@test "pricing rules validate rates and meter metadata without repeated CLI runs" {
+  jq -n --arg mode plan --arg location westeurope --arg sku Standard_D2s_v3 \
+    --arg tier GeneralPurpose -f "$TEST_ROOT/scripts/filters/prices.jq" >"$BATS_TEST_TMPDIR/plan.json"
+  jq -nc --slurpfile plan "$BATS_TEST_TMPDIR/plan.json" \
+    --slurpfile fixture "$PRICING_FIXTURES/retail.json" '
+    $fixture[0].Items[0] as $vm |
+    [
+      ($vm | .retailPrice = 0.0125),
+      ($vm | .retailPrice = 0.123456789012345678901),
+      ($vm | .retailPrice = 0),
+      ($vm | .retailPrice = null), ($vm | .retailPrice = -1),
+      ($vm | .retailPrice = "NaN"), ($vm | .retailPrice = "Infinity"),
+      ($vm | .retailPrice = "-Infinity"), ($vm | .retailPrice = "1e-999"),
+      ($vm | .retailPrice = "no-price"), ($vm | .retailPrice = true),
+      ($vm | .retailPrice = {}), ($vm | del(.retailPrice)),
+      ($vm | .currencyCode = "EUR"), ($vm | .unitOfMeasure = "1 Day"),
+      ($vm | .isPrimaryMeterRegion = false), ($vm | .type = "Reservation"),
+      ($vm | .armRegionName = "eastus"), ($vm | .armSkuName = "Standard_D4as_v5"),
+      ($vm | .tierMinimumUnits = 1)
+    ][] | [$plan[0], {id:"vm", items:[.], error:null}]' >"$BATS_TEST_TMPDIR/price-cases.jsonl"
+  run jq -c --arg mode estimate -f "$TEST_ROOT/scripts/filters/prices.jq" "$BATS_TEST_TMPDIR/price-cases.jsonl"
+  [ "$status" -eq 0 ]
+  jq -se '
+    length == 20 and
+    ([.[0:3][] | .partial_subtotal_usd] == ["9.13", "90.12", "0.00"]) and
+    all(.[0:3][]; .items[0].status == "PASS" and
+      .items[0].monthly_usd == .partial_subtotal_usd and .total_status == "UNKNOWN") and
+    all(.[3:][]; .items[0].status == "UNKNOWN" and
+      (.items[0] | has("monthly_usd") | not) and (has("partial_subtotal_usd") | not))' <<<"$output"
+}
+
+@test "retail page rules reject malformed shapes and unsafe numbers" {
+  local body
+  for body in 'not JSON' '{"Items":null}' '{"Items":[null]}' '{"Items":[42]}' \
+    '{"Items":[],"NextPageLink":""}' '{"Items":[],"NextPageLink":17}' \
+    '{"Items":[{"retailPrice":1e999}]}' '{"Items":[{"retailPrice":1e-999}]}'; do
+    run jq -Rsc --arg mode page -f "$TEST_ROOT/scripts/filters/prices.jq" <<<"$body"
+    [ "$status" -ne 0 ]
+  done
+}
+
 @test "[heavy] estimate follows trusted pagination and validated redirects" {
   local scenario
   for scenario in paginated redirect; do
@@ -167,57 +208,15 @@ STUB
   [[ $output != *RUN_ERROR* ]]
 }
 
-@test "[heavy] estimate rejects malformed response shapes and unsafe numeric representations" {
+@test "[heavy] estimate reports malformed pages and invalid rates as UNKNOWN" {
   export PRICING_SCENARIO=invalid-body
-  local body
-  for body in 'not JSON' '{"Items":null}' '{"Items":[null]}' '{"Items":[42]}' \
-    '{"Items":[],"NextPageLink":""}' '{"Items":[],"NextPageLink":17}' \
-    '{"Items":[{"retailPrice":1e999}]}' '{"Items":[{"retailPrice":1e-999}]}' ; do
-    export PRICING_BODY=$body
-    run "$CLI" estimate --output json
-    assert_all_unknown
-  done
-}
-
-@test "[heavy] estimate displays nearest-cent approximate results and retains genuine free meters" {
+  export PRICING_BODY='{"Items":null}'
+  run "$CLI" estimate --output json
+  assert_all_unknown
   export PRICING_SCENARIO=only-vm
-  local example rate expected
-  for example in '0.0125 9.13' '0.123456789012345678901 90.12' '0 0.00'; do
-    read -r rate expected <<<"$example"
-    export PRICING_RATE=$rate
-    run "$CLI" estimate --output json
-    [ "$status" -eq 0 ]
-    jq -e --arg expected "$expected" '.cost.partial_subtotal_usd == $expected and
-      (.cost.items[] | select(.name | startswith("App node")) |
-        .status == "PASS" and .monthly_usd == $expected) and
-      .cost.total_status == "UNKNOWN"' <<<"$output"
-  done
-}
-
-@test "[heavy] estimate never prices null, negative, nonfinite, missing or malformed rates as zero" {
-  export PRICING_SCENARIO=only-vm
-  local value
-  for value in null -1 '"NaN"' '"Infinity"' '"-Infinity"' '"1e-999"' '"no-price"' true '{}'; do
-    export PRICING_RATE=$value
-    run "$CLI" estimate --output json
-    assert_all_unknown
-  done
-}
-
-@test "[heavy] estimate validates currency, units, primary flags, region and zero-tier hourly rates" {
-  export PRICING_SCENARIO=vm-field
-  local example
-  for example in 'currencyCode "EUR"' 'unitOfMeasure "1 Day"' 'isPrimaryMeterRegion false' \
-    'type "Reservation"' 'armRegionName "eastus"' 'armSkuName "Standard_D4as_v5"' \
-    'tierMinimumUnits 1' 'retailPrice null'; do
-    read -r PRICING_FIELD PRICING_VALUE <<<"$example"
-    export PRICING_FIELD PRICING_VALUE
-    run "$CLI" estimate --output json
-    [ "$status" -eq 0 ]
-    jq -e '.cost.partial_subtotal_usd == "235.80" and
-      (.cost.items[] | select(.name | startswith("App node")) |
-        .status == "UNKNOWN" and (has("monthly_usd") | not))' <<<"$output"
-  done
+  export PRICING_RATE=null
+  run "$CLI" estimate --output json
+  assert_all_unknown
 }
 
 @test "[heavy] estimate rejects ambiguous meters and duplicate tiers, but calculates progressive tiers" {
