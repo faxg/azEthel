@@ -24,20 +24,28 @@ the target; planned behavior is not evidence that a deployment path exists.
 ### Verified checkpoint
 
 - **Repository:** [faxg/azEthel](https://github.com/faxg/azEthel), branch `main`.
-  The published code/toolchain baseline checked for this handoff is
-  `d7b87c4` (`prep done`). Commit and push the handoff and Copilot configuration
-  changes made after that baseline before creating the Codespace.
+  The historical published Python-image baseline checked for this handoff was
+  `d7b87c4` (`prep done`). The replacement Go/Features image has not been built
+  or accepted. Commit and push the current container and documentation changes
+  before rebuilding the Codespace.
 - **CLI:** `doctor`, `refs`, `estimate`, and raw `az`/`azd` passthrough are
   implemented. Native interactive commands have the single-line
   `==[ azEthel ]==` banner and progress reporting; passthrough output and exit
   codes are preserved. `doctor` returns nonzero for FAIL or UNKNOWN results.
 - **Developer environment:** the shared
   [devcontainer configuration](../.devcontainer/devcontainer.json) and
-  [Dockerfile](../.devcontainer/Dockerfile) install pinned tools and locked
-  Python dependencies during the build. There is one container-only Python
-  environment at `/opt/azethel-venv`, outside the mounted checkout. The CLI
-  is installed editable, so source edits are immediate; dependency or tool
-  changes require a rebuild. No manual activation or installation is needed.
+  [Dockerfile](../.devcontainer/Dockerfile) use a digest-pinned Microsoft Go 1.27
+  Bookworm image. Exact-version Features install Python, Azure CLI/Bicep, azd,
+  and kubectl; the small Dockerfile retains only the checksum-verified Azure
+  kubelogin installer and venv-directory preparation. Helm, Minikube,
+  JupyterLab, and bundled Python linting tools are disabled. The automatic
+  [post-create hook](../.devcontainer/setup.sh) creates `/opt/azethel-venv`,
+  installs the locked Python dependencies and editable CLI from the mounted
+  checkout, checks dependencies, and smoke-tests CLI help as `vscode`.
+  `waitFor: postCreateCommand` prevents attachment before setup completes.
+  No manual setup, activation, or host venv is needed. Source edits remain
+  immediate; rebuild for dependency or tool changes. The CLI itself is still
+  Python until its Go replacement is implemented and validated.
 - **Portable invocation:** use `./azethel` from the repository root.
   `AZETHEL_PYTHON` selects the container interpreter before any checkout
   `.venv`; outside the container the existing local `.venv` behavior remains.
@@ -50,12 +58,16 @@ the target; planned behavior is not evidence that a deployment path exists.
   privileged mode, host Docker socket, or Azure/Kubernetes credential-directory
   mounts are configured. Startup does not sign in, register providers,
   provision resources, or apply manifests.
-- **Local evidence:** the Linux x86-64 image built successfully. All **51
+- **Historical local evidence (previous Python image):** that Linux x86-64
+  image built successfully. All **51
   tests**, `pip check`, CLI help and Azure passthrough, Bicep compilation,
   Kustomize rendering, and tool-version checks passed with the real checkout
   mounted read-only and network access disabled. The repository launcher also
-  passed from a login shell. ARM64 and a hosted Codespaces session have not
-  been executed.
+  passed from a login shell. These results do not validate the replacement
+  Go/Features image. Configuration/Feature-option checks and the Python suite
+  pass in the existing environment, but the new image build, automatic setup,
+  and complete rebuilt-container gate remain pending. ARM64 and hosted
+  Codespaces acceptance remain unverified.
 - **Infrastructure:** `azure.yaml` is infrastructure-only and references
   `infra/main.bicep`. Its network, shared resources, identities, AKS, and
   optional PostgreSQL modules are connected. PostgreSQL remains deliberately
@@ -85,8 +97,10 @@ the target; planned behavior is not evidence that a deployment path exists.
    with an entitled GitHub account if prompted; organization policies still
    apply. Extension installation and Copilot access must be confirmed in the
    hosted session.
-4. Run the [developer-environment acceptance gate](#developer-environment)
-   from the repository root before Azure authentication or deployment.
+4. Wait for automatic post-create setup after rebuilding, then run the
+   [developer-environment acceptance gate](#developer-environment) from the
+   repository root before Azure authentication or deployment. The image
+   build installs tools; the post-create hook installs the Python CLI.
 5. This local Copilot SDK conversation, machine-local tools, and customizations
    are not guaranteed to transfer. Start a fresh chat with the prompt below
    if necessary. Do not copy tokens or local credential directories.
@@ -110,8 +124,9 @@ remain blockers. Raw passthrough commands do not enforce deployment gates.
 
 ### Next development steps
 
-1. Confirm the clean hosted Codespaces gate and Copilot availability; record
-   actual results without replacing the local test evidence.
+1. Rebuild the Go/Features container, wait for automatic Python CLI setup,
+   then confirm the hosted Codespaces gate and Copilot availability. Record
+   actual results separately from the historical Python-image evidence.
 2. Resolve the [ETHEL inputs](ethel-alignment.md): version-compatible model
    catalog and derivation/document-processing configuration, separate
    migration/runtime database roles and secure key/bootstrap handoff,
@@ -1037,10 +1052,13 @@ unverified prices or present the subtotal as a complete bill.
 
 ### Developer environment
 
-Run from the repository root in the newly built Codespace or local Dev
-Container, without signing in to Azure or provisioning anything:
+After rebuilding the Codespace or local Dev Container, wait for automatic
+[post-create setup](../.devcontainer/setup.sh) to finish. No manual setup or
+activation is needed. The following optional acceptance checks run from the
+repository root, without signing in to Azure or provisioning anything:
 
 ```bash
+go version
 /opt/azethel-venv/bin/python -m unittest discover -s tests -v
 /opt/azethel-venv/bin/python -m pip check
 ./azethel --help
@@ -1052,9 +1070,12 @@ kubectl version --client --output json
 kubelogin --version
 ```
 
-All commands must exit zero; Azure CLI output must be valid JSON. The local
-Linux x86-64 image passed this gate with 51 tests on 2026-12-03. Re-run it in
-the first hosted Codespace and confirm Copilot is installed and usable. A
+All commands must exit zero; Azure CLI output must be valid JSON. The
+previous Python-based Linux x86-64 image passed its gate with 51 tests on
+2026-12-03; those results are historical, not acceptance of the replacement
+Go/Features image. Its build and full gate remain pending. Wait for automatic
+setup, run the gate in the rebuilt container, and confirm Copilot is installed
+and usable. A
 successful gate establishes developer-tooling readiness only, not Azure RBAC,
 capacity, source image build success, or application deployment readiness.
 ARM64 and hosted Codespaces results remain unverified until actually run.
@@ -1113,8 +1134,9 @@ ARM64 and hosted Codespaces results remain unverified until actually run.
 - [x] Confirm the intended repository: `faxg/azEthel`, branch `main`.
 - [x] Implement the root launcher, Typer CLI, source checks, read-only defaults,
   partial Azure context/SKU checks, and partial retail cost estimator.
-- [x] Provide the pinned, preinstalled Dev Container and declared Copilot
-  editor extensions; no startup Azure authentication or provisioning.
+- [x] Configure the pinned Go Dev Container, tool Features, and declared
+  Copilot editor extensions; configure automatic Python CLI setup with no
+  startup Azure authentication or provisioning.
 - [x] Connect infrastructure-only `azure.yaml`, clean Bicep, and staged
   PostgreSQL administrator-secret parameters.
 - [ ] Confirm an Azure target, access, regional compatibility, quotas and
@@ -1126,8 +1148,11 @@ ARM64 and hosted Codespaces results remain unverified until actually run.
 
 ### Phase 3 - Static validation
 
-- [x] Pass the local Linux x86-64 image build, all 51 Python tests, launcher
-  smoke including login-shell invocation, Bicep build, and Kustomize render.
+- [x] Record historical Python-image Linux x86-64 build/acceptance results:
+  all 51 tests, launcher smoke including login-shell invocation, Bicep build,
+  and Kustomize render. These do not accept the replacement image.
+- [ ] Build the Go/Features image, wait for automatic Python CLI setup,
+  and pass the complete developer-environment gate.
 - [ ] Re-run the developer-environment gate in hosted Codespaces and confirm
   Copilot installation/sign-in. ARM64 has not been tested.
 - [ ] Complete Windows/Git Bash launcher acceptance, Kubernetes schema/policy

@@ -19,19 +19,26 @@ results below provide supporting context.
 - The Bicep foundation and Kustomize namespace/static app-node pool exist. No
   Azure resources have been deployed. Do not apply the overlay: it can
   allocate a billable node, and the workloads are not ready.
-- The preinstalled Linux x86-64 Dev Container passed its build and all 51
-  tests. Copilot and Copilot Chat are declared in the editor configuration;
-  their hosted installation, account access, and the first Codespaces gate
-  must still be confirmed.
+- The container now uses a digest-pinned Go 1.27 Bookworm image and pinned
+  Features for Python, Azure CLI/Bicep, azd, and kubectl. Only Azure kubelogin
+  retains a custom checksum-verified installer. The new image has not been
+  built or accepted yet. The Python suite passes in the existing Python-based
+  environment; that does not validate the replacement image.
+- The [post-create hook](.devcontainer/setup.sh) automatically installs the
+  Python CLI into the container-only `/opt/azethel-venv` as `vscode`, checks
+  dependencies and CLI help, and blocks attachment until setup finishes.
+  No host venv, manual setup, or activation is needed. The Python CLI has not
+  yet been replaced by Go. Copilot installation/account access and the rebuilt
+  Codespaces gate remain unverified.
 
 ## Resume here
 
 1. Commit and push the current handoff and extension configuration before
    creating the Codespace. Follow the [switching checklist and fresh-chat prompt](.azure/deployment-plan.md#switching-to-codespaces);
    this local chat and its custom SDK tools are not guaranteed to migrate.
-2. Run the [first manual test](#first-manual-test) from a clean container
-   rebuild. Keep it local: no Azure sign-in, `azd provision`, or Kubernetes
-   apply.
+2. Rebuild the container, wait for automatic setup to finish, then run the
+   [first manual test](#first-manual-test). Keep it local:
+   no Azure sign-in, `azd provision`, or Kubernetes apply.
 3. Resolve the [open ETHEL inputs](.azure/ethel-alignment.md): model and
    derivation configuration, separate migration/runtime database roles and
    secure bootstrap, hostname/TLS, and measured per-process resource sizing.
@@ -43,15 +50,22 @@ results below provide supporting context.
 
 ## Implemented Dev Container
 
-The [Dockerfile](.devcontainer/Dockerfile) uses a digest-pinned Python 3.12
-Bookworm image (including Git) and pinned Azure CLI, Azure Developer CLI,
-Bicep, kubectl, and kubelogin versions with verified binary checksums.
+The [Dockerfile](.devcontainer/Dockerfile) uses a digest-pinned Microsoft
+Go 1.27 Bookworm Dev Container image with Git and Go tooling. Pinned
+[Features](.devcontainer/devcontainer.json) add Python 3.12.16, Azure CLI
+2.94.0, Bicep 0.49.2, azd 1.40.1, and kubectl 1.36.7. Helm, Minikube,
+JupyterLab, and bundled Python linting tools are disabled. The Dockerfile
+only installs Azure kubelogin 0.2.22 with verified amd64/arm64 checksums and
+prepares the user-owned `/opt/azethel-venv` directory.
 Use `kubectl kustomize` rather than installing a second renderer.
-The image build installs dependencies from `requirements.lock` and the
-editable CLI into `/opt/azethel-venv`; no startup installation hook is needed.
-Use `./azethel` without activation or using a host `.venv`; its explicit
-interpreter also works when a login shell resets PATH. VS Code selects the
-same environment. Rebuild after dependency changes.
+Features run after the Dockerfile build. The automatic
+[post-create setup](.devcontainer/setup.sh) then creates the venv, installs
+`requirements.lock` and the editable CLI, checks dependencies, and smoke-tests
+CLI help. `waitFor: postCreateCommand` prevents attachment before it finishes;
+setup failures remain visible. Use `./azethel` without manual setup, activation,
+or touching a host `.venv`; its explicit interpreter works when a login shell
+resets PATH. VS Code selects the same environment. Rebuild after tool or
+Python dependency changes; ordinary source edits remain immediate.
 The configuration also declares GitHub Copilot and Copilot Chat for editor
 installation. These are not Docker-image credentials or a transferred chat;
 sign in with an entitled GitHub account when prompted.
@@ -61,9 +75,9 @@ bind mount and avoid sharing `.venv`, file modes, and line endings with the
 host. A working, policy-approved container runtime is still a host prerequisite.
 
 Do not use privileged mode, mount the host Docker socket or Azure/Kubernetes
-credential directories, or bake credentials into the image. Keep package
-installation in the image build and run day-to-day commands as the non-root
-user. If corporate proxy or certificate configuration is needed, use the
+credential directories, or bake credentials into the image. Features install
+system tools during the build; the post-create Python CLI setup and day-to-day
+commands run as the non-root user. If corporate proxy or certificate configuration is needed, use the
 approved trust configuration rather than disabling TLS verification.
 
 A container standardizes local tooling and filesystem permissions, not
@@ -75,11 +89,13 @@ automatically sign in, register providers, or provision on container startup.
 
 ## First manual test
 
-Run this from the repository root in the freshly rebuilt container, after
-the automatic image build finishes. This is a local acceptance test;
-do not sign in to Azure, apply the overlay, or provision resources.
+Wait for automatic post-create setup to finish in the freshly rebuilt
+container, then run the commands below from the repository root. These are
+optional local acceptance checks, not manual setup steps. Do not sign in to
+Azure, apply the overlay, or provision resources.
 
 ```bash
+go version
 /opt/azethel-venv/bin/python -m unittest discover -s tests -v
 /opt/azethel-venv/bin/python -m pip check
 ./azethel --help
@@ -87,6 +103,8 @@ do not sign in to Azure, apply the overlay, or provision resources.
 ./azethel azd version
 ./azethel az bicep build --file infra/main.bicep --stdout >/dev/null
 kubectl kustomize k8s/overlays/azure-demo >/dev/null
+kubectl version --client --output json
+kubelogin --version
 ```
 
 Pass criteria: every command exits zero, Azure CLI version output is valid
@@ -99,14 +117,16 @@ The [deployment plan's acceptance gate](.azure/deployment-plan.md#developer-envi
 also includes kubectl/kubelogin version checks and is the authoritative gate
 for the first Codespaces session.
 
-### Container acceptance (2026-12-03)
+### Historical Python-image container acceptance (2026-12-03)
 
-The Linux x86-64 image built successfully with the locked Python dependencies
+The previous Python-based Linux x86-64 image built successfully with the locked Python dependencies
 and editable CLI installed. All 51 tests passed with the real checkout mounted
 read-only, networking disabled, and no Azure sign-in. CLI help, Azure CLI/azd
 passthrough, Bicep compilation, Kustomize rendering, and tool versions passed.
 The `./azethel` launcher also passed from a login shell whose PATH omits the
-virtual environment. ARM64 and a hosted Codespaces session have not been run.
+virtual environment. These results do not validate the replacement Go/Features
+image or its automatic Python CLI setup. Its rebuild and acceptance gate remain
+pending; ARM64 and a hosted Codespaces session have not been accepted.
 
 ### Pre-container baseline (2026-12-03)
 
