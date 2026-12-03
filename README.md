@@ -5,8 +5,7 @@ azEthel is a standalone AKS demonstrator for EthelApp and EthelFlow. The
 [ETHEL alignment log](.azure/ethel-alignment.md) describe the target. No Azure
 deployment has been run.
 
-See the [development handoff](HANDOFF.md) for what to resume next and the
-proposed VS Code Dev Container.
+See the [development handoff](HANDOFF.md) for what to resume next.
 
 The Typer CLI, azd/Bicep foundation, source-ref checks, read-only Azure
 preflight, and Kustomize namespace/static app-node pool exist. Application
@@ -16,7 +15,64 @@ hostname/TLS inputs, and measured per-process resource settings are unresolved.
 Do not apply the Kustomize overlay yet; its static `Standard_D8as_v5` node pool
 can incur charges.
 
-## CLI setup
+## Codespaces and Dev Containers (recommended)
+
+[Open in GitHub Codespaces](https://codespaces.new/faxg/azEthel?quickstart=1)
+and wait for the image build to finish. Access to this private repository
+and permission to use Codespaces are required.
+
+Locally, install a Linux container runtime and the
+[VS Code Dev Containers extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers),
+then run **Dev Containers: Clone Repository in Container Volume** with this
+repository's URL, or **Dev Containers: Reopen in Container** from an existing
+checkout. On Windows, prefer a container-volume checkout over a OneDrive or
+Windows bind mount.
+
+The [container configuration](.devcontainer/devcontainer.json) provides
+Python 3.12, Git, Azure CLI, Azure Developer CLI, Bicep, kubectl (including
+Kustomize), and Azure kubelogin. The [Dockerfile](.devcontainer/Dockerfile)
+pins the image and tool versions and verifies downloaded CLI checksums.
+It installs dependencies from `requirements.lock` and the editable azEthel
+package during the build, so no activation or post-create installation is
+needed. The first build requires internet access and may take several minutes.
+
+Use the repository launcher in the first terminal. It selects the installed
+environment even when a login shell resets PATH:
+
+```bash
+./azethel --help
+./azethel az login --use-device-code
+./azethel az account set --subscription "<subscription-name-or-id>"
+./azethel az account show --output table
+./azethel azd auth login --use-device-code
+```
+
+Azure CLI and azd authenticate separately. Use your organization's approved
+sign-in flow; if device-code login is blocked, use the tools' browser login
+instead. Review the active subscription and tenant before configuring the
+azd environment in [staged infrastructure provisioning](#staged-infrastructure-provisioning).
+
+azEthel and VS Code use `/opt/azethel-venv` as the non-root `vscode` user,
+outside the mounted checkout, without touching a host `.venv`. The root launcher honors the
+container's explicit `AZETHEL_PYTHON` interpreter; outside the container it
+continues to use the checkout's `.venv`. Source edits take effect immediately.
+Rebuild after changing Python dependencies or tool versions. Only the package
+sources and dependency manifests are sent as project content to the image
+build, not local credentials, Git history, or host environments.
+
+Startup never signs in, registers providers, provisions Azure resources,
+or applies Kubernetes manifests. No host Docker socket or Azure/Kubernetes
+credential directories are mounted. Sign in explicitly inside each new
+container; sign-in state is not guaranteed to survive rebuilding. Codespaces
+and later Azure deployments may incur charges.
+
+**Tooling-ready is not deployment-ready:** the application workloads and
+other deployment gates described above remain unfinished. `./azethel doctor`
+still reports those blockers; do not provision or apply the overlay yet.
+For local acceptance checks, follow the
+[container test](HANDOFF.md#first-manual-test); no Azure sign-in is required.
+
+## CLI setup without a container
 
 Install [Python 3.11+](https://www.python.org/downloads/). From the checkout root in Bash (Git Bash on Windows):
 
@@ -75,8 +131,9 @@ later with [Bicep](https://learn.microsoft.com/azure/azure-resource-manager/bice
 You can run `doctor` before installing them; its next steps link directly to
 installation instructions for missing tools and Bicep troubleshooting.
 
-The root launcher uses the checkout's `.venv`; no activation or PATH changes
-are needed. For source checks alone, use `./azethel refs`; pass `--app-ref`
+Outside the container, the root launcher uses the checkout's `.venv`; no
+activation or PATH changes are needed. For source checks alone, use
+`./azethel refs`; pass `--app-ref`
 and `--flow-ref` to select other branches, tags or full commit SHAs.
 The checks fetch into temporary Git repositories and verify required
 build/bootstrap files and documented build/process markers. They verify

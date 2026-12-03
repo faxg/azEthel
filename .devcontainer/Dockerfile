@@ -10,7 +10,10 @@ ARG KUBECTL_VERSION=1.36.7
 ARG KUBELOGIN_VERSION=0.2.22
 
 ENV AZURE_BICEP_USE_BINARY_FROM_PATH=true \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    VIRTUAL_ENV=/opt/azethel-venv \
+    AZETHEL_PYTHON=/opt/azethel-venv/bin/python \
+    PATH=/opt/azethel-venv/bin:${PATH}
 
 RUN set -eu; \
     apt-get update; \
@@ -57,9 +60,20 @@ RUN set -eu; \
     cd /; \
     rm -rf /tmp/azethel-tools
 
+ARG WORKSPACE_FOLDER=/workspaces/azEthel
+WORKDIR ${WORKSPACE_FOLDER}
+COPY --chown=vscode:vscode pyproject.toml requirements.lock ./
+COPY --chown=vscode:vscode src/ ./src/
+
+RUN python3 -m venv "$VIRTUAL_ENV" \
+    && chown -R vscode:vscode "$VIRTUAL_ENV" "$WORKSPACE_FOLDER"
+
 USER vscode
 
-RUN git --version \
+RUN python -m pip install --requirement requirements.lock --editable . \
+    && python -m pip check \
+    && azethel --help \
+    && git --version \
     && python --version \
     && az version --output json \
     && azd version \

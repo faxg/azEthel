@@ -17,8 +17,8 @@
 
 ## Resume here
 
-1. Implement the proposed Dev Container below, with pinned tools and a
-   container-local `.venv`.
+1. Open the implemented [Dev Container](.devcontainer/devcontainer.json)
+   locally or in Codespaces; see the [setup instructions](README.md#codespaces-and-dev-containers-recommended).
 2. Run the [first manual test](#first-manual-test) from a clean container
    rebuild. Keep it local: no Azure sign-in, `azd provision`, or Kubernetes
    apply.
@@ -31,14 +31,18 @@
    target context and required access have been independently confirmed.
    Don't add workload manifests based on guessed inputs.
 
-## Recommended Dev Container (not implemented)
+## Implemented Dev Container
 
-Use one non-root Linux VS Code Dev Container with a pinned Python base image
-and pinned versions of Git, Azure CLI (meeting the existing minimum), Azure
-Developer CLI, Bicep, kubectl, and kubelogin. Use `kubectl kustomize` rather
-than installing a second renderer. Install the CLI from `requirements.lock`
-into a container-local `.venv` so the existing `./azethel` launcher works and
-never picks up a Windows virtual environment. On Windows, prefer **Clone
+The [Dockerfile](.devcontainer/Dockerfile) uses a digest-pinned Python 3.12
+Bookworm image (including Git) and pinned Azure CLI, Azure Developer CLI,
+Bicep, kubectl, and kubelogin versions with verified binary checksums.
+Use `kubectl kustomize` rather than installing a second renderer.
+The image build installs dependencies from `requirements.lock` and the
+editable CLI into `/opt/azethel-venv`; no startup installation hook is needed.
+Use `./azethel` without activation or using a host `.venv`; its explicit
+interpreter also works when a login shell resets PATH. VS Code selects the
+same environment. Rebuild after dependency changes.
+On Windows, prefer **Clone
 Repository in Container Volume** to keep the Linux checkout off the OneDrive
 bind mount and avoid sharing `.venv`, file modes, and line endings with the
 host. A working, policy-approved container runtime is still a host prerequisite.
@@ -59,11 +63,12 @@ automatically sign in, register providers, or provision on container startup.
 ## First manual test
 
 Run this from the repository root in the freshly rebuilt container, after
-installing the CLI from `requirements.lock`. This is a local acceptance test;
+the automatic image build finishes. This is a local acceptance test;
 do not sign in to Azure, apply the overlay, or provision resources.
 
 ```bash
-.venv/bin/python -m unittest discover -s tests -v
+/opt/azethel-venv/bin/python -m unittest discover -s tests -v
+/opt/azethel-venv/bin/python -m pip check
 ./azethel --help
 ./azethel az version --output json
 ./azethel azd version
@@ -76,6 +81,15 @@ JSON, Bicep compiles, and Kustomize renders the overlay. If any command fails,
 save the exact failure and resolve it before moving to live checks. Successful
 rendering is not permission to apply the overlay or evidence that deployment
 will work.
+
+### Container acceptance (2026-12-03)
+
+The Linux x86-64 image built successfully with the locked Python dependencies
+and editable CLI installed. All 51 tests passed with the real checkout mounted
+read-only, networking disabled, and no Azure sign-in. CLI help, Azure CLI/azd
+passthrough, Bicep compilation, Kustomize rendering, and tool versions passed.
+The `./azethel` launcher also passed from a login shell whose PATH omits the
+virtual environment. ARM64 and a hosted Codespaces session have not been run.
 
 ### Pre-container baseline (2026-12-03)
 
@@ -94,5 +108,5 @@ source-resolution tests failed when Git accessed their temporary local
 `file://` fixtures (exit 128). Azure CLI `2.94.0` and Bicep compilation passed.
 Neither `kubectl` nor standalone `kustomize` is installed, so rendering could
 not run. The Windows shell could not launch the extensionless `./azethel`
-script directly. Dev Container setup and the clean Linux acceptance gate
-remain outstanding; do not deploy or apply the overlay.
+script directly. These are historical host results, not the Dev Container's
+acceptance result; do not deploy or apply the overlay.

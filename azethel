@@ -2,6 +2,15 @@
 set -euo pipefail
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -n "${AZETHEL_PYTHON:-}" ]]; then
+  if [[ ! -x "$AZETHEL_PYTHON" ]]; then
+    printf 'AZETHEL_PYTHON is not executable: %s\n' "$AZETHEL_PYTHON" >&2
+    exit 1
+  fi
+  cd -- "$root"
+  exec "$AZETHEL_PYTHON" -m azethel "$@"
+fi
+
 for python in "$root/.venv/bin/python" "$root/.venv/Scripts/python.exe"; do
   if [[ -x "$python" ]]; then
     cd -- "$root"

@@ -17,7 +17,8 @@
         "ms-kubernetes-tools.vscode-kubernetes-tools"
       ],
       "settings": {
-        "python.defaultInterpreterPath": "/opt/azethel-venv/bin/python"
+        "python.defaultInterpreterPath": "/opt/azethel-venv/bin/python",
+        "python.terminal.activateEnvironment": false
       }
     }
   }
