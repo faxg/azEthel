@@ -71,11 +71,12 @@ STUB
     set -euo pipefail
     source "$TEST_ROOT/scripts/runtime.sh"
     source "$TEST_ROOT/scripts/settings.sh"
+    root="$TEST_ROOT"
     runtime_init
     declare -A overrides=()
     settings_load
     [[ -n "$SETTINGS_ERROR" && ! ${env_values[AZURE_SUBSCRIPTION_ID]+present} ]]
-    [[ "${settings[AZURE_LOCATION]}" == westeurope ]]
+    [[ "${settings[AZURE_LOCATION]}" == switzerlandnorth ]]
   '
   [ "$status" -eq 0 ]
 }
@@ -90,6 +91,40 @@ STUB
   '
   [ "$status" -eq 0 ]
   [[ "$output" == *'time limit'* && "$output" != *private* ]]
+}
+
+@test "repository defaults load from shared configuration without changing override precedence" {
+  jq '.data.DEFAULT_AKS_KUBERNETES_VERSION="1.37" | .data.DEFAULT_POSTGRES_VERSION="17"' \
+    "$TEST_ROOT/config/settings.json" >"$TEST_ROOT/config/settings.next"
+  mv "$TEST_ROOT/config/settings.next" "$TEST_ROOT/config/settings.json"
+  export AZD_VALUES=$'AZURE_LOCATION="northeurope"\nPOSTGRES_VERSION="18"'
+  run bash -c '
+    set -euo pipefail
+    root="$TEST_ROOT"
+    source "$root/scripts/runtime.sh"
+    source "$root/scripts/settings.sh"
+    runtime_init
+    declare -A overrides=([POSTGRES_VERSION]=19)
+    settings_load
+    [[ "${settings[AKS_KUBERNETES_VERSION]}" == 1.37 && "${setting_sources[AKS_KUBERNETES_VERSION]}" == default ]]
+    [[ "${setting_defaults[AZURE_LOCATION]}" == switzerlandnorth && "${settings[AZURE_AI_LOCATION]}" == switzerlandnorth ]]
+    [[ "${setting_sources[AZURE_AI_LOCATION]}" == default ]]
+    [[ "${settings[AZURE_LOCATION]}" == northeurope && "${setting_sources[AZURE_LOCATION]}" == environment ]]
+    [[ "${settings[POSTGRES_VERSION]}" == 19 && "${setting_sources[POSTGRES_VERSION]}" == option ]]
+    [[ "${setting_defaults[POSTGRES_VERSION]}" == 17 ]]
+  '
+  [ "$status" -eq 0 ]
+}
+
+@test "invalid shared configuration fails explicitly before reading the selected environment" {
+  local invalid
+  for invalid in 'del(.data.DEFAULT_POSTGRES_VERSION)' '.data.APP_NODE_VCPUS="not-a-number"'; do
+    jq "$invalid" "$REPO_ROOT/config/settings.json" >"$TEST_ROOT/config/settings.json"
+    run "$CLI" estimate --output json
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'Cannot load config/settings.json'* ]]
+    [ ! -s "$TOOL_LOG" ]
+  done
 }
 
 @test "headless cancellation terminates children without publishing a partial report" {

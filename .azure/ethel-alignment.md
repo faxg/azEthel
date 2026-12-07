@@ -17,7 +17,7 @@ concurrency or availability baseline.
 | ETHEL | azEthel | Why |
 |---|---|---|
 | Terraform | Clean Bicep via `azd` | Self-contained Azure install without ETHEL's private IaC |
-| Reported `Standard_D8as_v5` app node | `Standard_D8as_v4` app node | v5 was reported restricted in Switzerland North; verify v4 availability and quota |
+| Reported `Standard_D8as_v5` app node | `Standard_D2as_v6` app node | Smaller demonstrator default; restricted in Switzerland North for the tested subscription. Verify SKU access, quota and workload sizing. |
 | cert-manager TLS; hostname setup unconfirmed | AKS-managed `aksapp.io` DNS and TLS when preview is explicitly accepted and available; otherwise customer hostname and cert-manager | No customer domain to provision on the managed path |
 | PostgreSQL authentication details unconfirmed | Password auth enabled alongside Entra, with the bootstrap administrator Entra-backed | Both pinned source contracts require password DSNs; no Entra-token DSN support was found |
 | Tested ACR images, private manifest Git and manual preview/apply; Flux planned | Fetch and build user-selected App and Flow refs, deploy by digest, record commits and digests | Simple standalone redeploy; no promotion workflow or Flux in v1 |

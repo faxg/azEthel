@@ -25,19 +25,19 @@ assert_all_unknown() {
   run "$CLI" estimate --output json
   [ "$status" -eq 0 ]
   jq -e '.command == "estimate" and .cost.approximate == true and
-    .cost.currency == "USD" and .cost.partial_subtotal_usd == "542.40" and
+    .cost.currency == "USD" and .cost.partial_subtotal_usd == "498.60" and
     .cost.total_status == "UNKNOWN" and (.cost.exclusions | length) == 5 and
     (.cost.items | length) == 8 and
-    (.cost.assumptions | any(contains("Standard_D8as_v4"))) and
+    (.cost.assumptions | any(contains("Standard_D2as_v6"))) and
     all(.cost.items[]; .status == "PASS" and (.monthly_usd | test("^[0-9]+\\.[0-9]{2}$"))) and
     (.cost.items[] | select(.name == "ACR Basic registry") | .monthly_usd == "7.60") and
     (.cost.items[] | select(.name | startswith("App node")) | .monthly_usd == "306.60")' <<<"$output"
   [ "$(wc -l <"$PRICING_LOG")" -eq 7 ]
-  grep -Fq "armSkuName%20eq%20'Standard_D8as_v4'" "$PRICING_LOG"
+  grep -Fq "armSkuName%20eq%20'Standard_D2as_v6'" "$PRICING_LOG"
 }
 
 @test "pricing rules validate rates and meter metadata without repeated CLI runs" {
-  jq -n --arg mode plan --arg location westeurope --arg sku Standard_D2s_v3 \
+  jq -n -L "$TEST_ROOT/scripts/filters" --arg mode plan --arg location westeurope --arg sku Standard_D2s_v3 \
     --arg tier GeneralPurpose -f "$TEST_ROOT/scripts/filters/prices.jq" >"$BATS_TEST_TMPDIR/plan.json"
   jq -nc --slurpfile plan "$BATS_TEST_TMPDIR/plan.json" \
     --slurpfile fixture "$PRICING_FIXTURES/retail.json" '
@@ -56,7 +56,7 @@ assert_all_unknown() {
       ($vm | .armRegionName = "eastus"), ($vm | .armSkuName = "Standard_D8as_v5"),
       ($vm | .tierMinimumUnits = 1)
     ][] | [$plan[0], {id:"vm", items:[.], error:null}]' >"$BATS_TEST_TMPDIR/price-cases.jsonl"
-  run jq -c --arg mode estimate -f "$TEST_ROOT/scripts/filters/prices.jq" "$BATS_TEST_TMPDIR/price-cases.jsonl"
+  run jq -c -L "$TEST_ROOT/scripts/filters" --arg mode estimate -f "$TEST_ROOT/scripts/filters/prices.jq" "$BATS_TEST_TMPDIR/price-cases.jsonl"
   [ "$status" -eq 0 ]
   jq -se '
     length == 20 and
@@ -67,15 +67,38 @@ assert_all_unknown() {
       (.items[0] | has("monthly_usd") | not) and (has("partial_subtotal_usd") | not))' <<<"$output"
 }
 
+@test "shared sizing and Azure SKUs drive pricing requests and quantities" {
+  jq '.data.APP_NODE_VM_SKU="Standard_D16as_v5" | .data.APP_NODE_VCPUS="16" |
+    .data.APP_NODE_REPLICAS="2" | .data.APP_NODE_RETAIL_PRODUCT="Virtual Machines Dasv5 Series" |
+    .data.APP_NODE_RETAIL_METER="D16as v5" | .data.POSTGRES_STORAGE_GB="256" |
+    .data.ACR_SKU_NAME="Premium" | .data.STORAGE_SKU_NAME="Standard_ZRS" |
+    .data.STORAGE_ACCESS_TIER="Cool"' \
+    "$TEST_ROOT/config/settings.json" >"$TEST_ROOT/config/settings.next"
+  mv "$TEST_ROOT/config/settings.next" "$TEST_ROOT/config/settings.json"
+  run jq -n -L "$TEST_ROOT/scripts/filters" --arg mode plan --arg location westeurope \
+    --arg sku Standard_D2s_v3 --arg tier GeneralPurpose -f "$TEST_ROOT/scripts/filters/prices.jq"
+  [ "$status" -eq 0 ]
+  jq -e '(.requests[] | select(.id == "vm") | .url | contains("Standard_D16as_v5")) and
+    (.meters[] | select(.source == "vm") |
+      .product == "Virtual Machines Dasv5 Series" and .meter == "D16as v5" and
+      .arm_sku == "Standard_D16as_v5" and .quantity == 1460) and
+    (.meters[] | select(.meter == "Automatic General Purpose") | .quantity == 23360) and
+    (.meters[] | select(.source == "pgstorage") | .quantity == 256) and
+    (.requests[] | select(.id == "acr") | .url | contains("Premium%20Registry%20Unit")) and
+    (.requests[] | select(.id == "blob") | .url | contains("Cool%20ZRS%20Data%20Stored")) and
+    (.meters[] | select(.source == "acr") | .sku == "Premium" and .meter == "Premium Registry Unit") and
+    (.meters[] | select(.source == "blob") | .sku == "Cool ZRS" and .meter == "Cool ZRS Data Stored")' <<<"$output"
+}
+
 @test "Switzerland North app node pricing remains UNKNOWN without a primary on-demand meter" {
-  jq -n --arg mode plan --arg location switzerlandnorth --arg sku Standard_D2s_v3 \
+  jq -n -L "$TEST_ROOT/scripts/filters" --arg mode plan --arg location switzerlandnorth --arg sku Standard_D2s_v3 \
     --arg tier GeneralPurpose -f "$TEST_ROOT/scripts/filters/prices.jq" >"$BATS_TEST_TMPDIR/swiss-plan.json"
   jq -nc --slurpfile plan "$BATS_TEST_TMPDIR/swiss-plan.json" \
     --slurpfile fixture "$PRICING_FIXTURES/retail.json" '
     [$plan[0], {id:"vm", error:null,
       items:($fixture[0].Items[:3] | map(.armRegionName = "switzerlandnorth" |
         .isPrimaryMeterRegion = (.skuName | endswith(" Spot"))))}]' >"$BATS_TEST_TMPDIR/swiss-prices.json"
-  run jq --arg mode estimate -f "$TEST_ROOT/scripts/filters/prices.jq" "$BATS_TEST_TMPDIR/swiss-prices.json"
+  run jq -L "$TEST_ROOT/scripts/filters" --arg mode estimate -f "$TEST_ROOT/scripts/filters/prices.jq" "$BATS_TEST_TMPDIR/swiss-prices.json"
   [ "$status" -eq 0 ]
   jq -e '.items[0].name == "App node (switzerlandnorth)" and .items[0].status == "UNKNOWN" and
     (.items[0].detail | contains("primary")) and (.items[0] | has("monthly_usd") | not) and
@@ -87,7 +110,7 @@ assert_all_unknown() {
   for body in 'not JSON' '{"Items":null}' '{"Items":[null]}' '{"Items":[42]}' \
     '{"Items":[],"NextPageLink":""}' '{"Items":[],"NextPageLink":17}' \
     '{"Items":[{"retailPrice":1e999}]}' '{"Items":[{"retailPrice":1e-999}]}'; do
-    run jq -Rsc --arg mode page -f "$TEST_ROOT/scripts/filters/prices.jq" <<<"$body"
+    run jq -Rsc -L "$TEST_ROOT/scripts/filters" --arg mode page -f "$TEST_ROOT/scripts/filters/prices.jq" <<<"$body"
     [ "$status" -ne 0 ]
   done
 }
@@ -99,7 +122,7 @@ assert_all_unknown() {
     : >"$PRICING_LOG"
     run "$CLI" estimate --output json
     [ "$status" -eq 0 ]
-    jq -e '.cost.partial_subtotal_usd == "542.40" and all(.cost.items[]; .status == "PASS")' <<<"$output"
+    jq -e '.cost.partial_subtotal_usd == "498.60" and all(.cost.items[]; .status == "PASS")' <<<"$output"
     [ "$(wc -l <"$PRICING_LOG")" -eq 14 ]
   done
 }
@@ -240,19 +263,19 @@ STUB
   export PRICING_SCENARIO=duplicate
   run "$CLI" estimate --output json
   [ "$status" -eq 0 ]
-  jq -e '.cost.partial_subtotal_usd == "235.80" and
+  jq -e '.cost.partial_subtotal_usd == "192.00" and
     (.cost.items[] | select(.name | startswith("App node")) | .status == "UNKNOWN")' <<<"$output"
 
   export PRICING_SCENARIO=tiered
   run "$CLI" estimate --output json
   [ "$status" -eq 0 ]
-  jq -e '.cost.partial_subtotal_usd == "540.40" and
+  jq -e '.cost.partial_subtotal_usd == "496.60" and
     (.cost.items[] | select(.name == "Log Analytics ingestion") | .monthly_usd == "8.00")' <<<"$output"
 
   export PRICING_SCENARIO=duplicate-tier
   run "$CLI" estimate --output json
   [ "$status" -eq 0 ]
-  jq -e '.cost.partial_subtotal_usd == "532.40" and
+  jq -e '.cost.partial_subtotal_usd == "488.60" and
     (.cost.items[] | select(.name == "Log Analytics ingestion") |
       .status == "UNKNOWN" and (has("monthly_usd") | not))' <<<"$output"
 }
@@ -266,7 +289,7 @@ STUB
   export AZD_VALUES=$'AZURE_LOCATION="westeurope"\nPOSTGRES_SKU_NAME="Standard_B1ms"\nPOSTGRES_SKU_TIER="Burstable"'
   run "$CLI" estimate --output json
   [ "$status" -eq 0 ]
-  jq -e '.cost.partial_subtotal_usd == "469.40" and
+  jq -e '.cost.partial_subtotal_usd == "425.60" and
     (.cost.items[] | select(.name == "PostgreSQL compute") |
       .status == "UNKNOWN" and (.detail | contains("Unsupported PostgreSQL")))' <<<"$output"
   [ "$(wc -l <"$PRICING_LOG")" -eq 6 ]
@@ -278,7 +301,7 @@ STUB
   export PRICING_POSTGRES_PRODUCT='Azure Database for PostgreSQL Flexible Server Memory Optimized Edsv4 Series Compute'
   run "$CLI" estimate --output json
   [ "$status" -eq 0 ]
-  jq -e '.cost.partial_subtotal_usd == "615.40" and
+  jq -e '.cost.partial_subtotal_usd == "571.60" and
     (.cost.items[] | select(.name == "PostgreSQL compute") |
       .status == "PASS" and .monthly_usd == "146.00")' <<<"$output"
 
@@ -286,7 +309,7 @@ STUB
   : >"$PRICING_LOG"
   run "$CLI" estimate --output json
   [ "$status" -eq 0 ]
-  jq -e '.cost.partial_subtotal_usd == "469.40" and
+  jq -e '.cost.partial_subtotal_usd == "425.60" and
     (.cost.items[] | select(.name == "PostgreSQL compute") |
       .status == "UNKNOWN" and (.detail | contains("does not match")))' <<<"$output"
   [ "$(wc -l <"$PRICING_LOG")" -eq 6 ]
@@ -296,7 +319,7 @@ STUB
   export PRICING_SCENARIO=pg-live
   run "$CLI" estimate --output json
   [ "$status" -eq 0 ]
-  jq -e '.cost.partial_subtotal_usd == "617.59" and
+  jq -e '.cost.partial_subtotal_usd == "573.79" and
     (.cost.items[] | select(.name == "PostgreSQL compute") |
       .status == "PASS" and .monthly_usd == "148.19")' <<<"$output"
   grep -Fq "productName%20eq%20'Azure%20Database%20for%20PostgreSQL%20Flexible%20Server%20General%20Purpose%20Dsv3%20Series%20Compute'" "$PRICING_LOG"
@@ -305,7 +328,7 @@ STUB
   jq '.Items += [.Items[0]]' "$PRICING_FIXTURES/postgres-dsv3.json" >"$PRICING_POSTGRES_FIXTURE"
   run "$CLI" estimate --output json
   [ "$status" -eq 0 ]
-  jq -e '.cost.partial_subtotal_usd == "469.40" and
+  jq -e '.cost.partial_subtotal_usd == "425.60" and
     (.cost.items[] | select(.name == "PostgreSQL compute") |
       .status == "UNKNOWN" and (has("monthly_usd") | not))' <<<"$output"
 }

@@ -2,7 +2,7 @@
 
 completion() {
   local commands='diagnose refs estimate validate provision deprovision menu ui az azd version completion'
-  local options='--help --output --no-color --no-progress --location --ai-location --kubernetes-version --postgres-version --postgres-sku-name --postgres-sku-tier --ai-mode --app-ref --flow-ref --check-refs --check-azure --managed-domain --skip-postgres --yes --deployed --purge'
+  local options='--help --output --no-color --no-progress --location --ai-location --kubernetes-version --postgres-version --postgres-sku-name --postgres-sku-tier --ai-mode --app-ref --flow-ref --check-refs --check-azure --managed-domain --skip-postgres --yes --deployed --purge --create-resource-group --project-prefix'
   case "$1" in
     bash)
       # shellcheck disable=SC2016

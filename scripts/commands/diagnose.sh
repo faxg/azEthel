@@ -78,23 +78,9 @@ diagnose_identity() {
 
 diagnose_preview() {
   local subscription=$1 group=$2 postgres=true
-  local pg_version=${settings[POSTGRES_VERSION]} sku=${settings[POSTGRES_SKU_NAME]} tier=${settings[POSTGRES_SKU_TIER]}
-  if [[ $skip_postgres == true ]]; then
-    postgres=false
-    pg_version=${setting_defaults[POSTGRES_VERSION]}
-    sku=${setting_defaults[POSTGRES_SKU_NAME]}
-    tier=${setting_defaults[POSTGRES_SKU_TIER]}
-  fi
-  jq -n --arg name "${env_values[AZURE_ENV_NAME]}" \
-    --arg location "${settings[AZURE_LOCATION]}" --arg aks "${settings[AKS_KUBERNETES_VERSION]}" \
-    --arg pg_version "$pg_version" --arg sku "$sku" --arg tier "$tier" --arg pg "$postgres" '
-      { "$schema":"https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
-        contentVersion:"1.0.0.0", parameters:{
-          environmentName:{value:$name}, location:{value:$location}, kubernetesVersion:{value:$aks},
-          postgresVersion:{value:$pg_version}, postgresSkuName:{value:$sku}, postgresSkuTier:{value:$tier},
-          provisionPostgres:{value:$pg}, postgresAdminPassword:{value:"PreviewOnly123!NotARealPassword"}
-        }}' >"$work/preview-parameters.json"
-  chmod 600 "$work/preview-parameters.json"
+  [[ "$skip_postgres" != true ]] || postgres=false
+  settings_write_infrastructure_parameters "$postgres" "$work/preview-parameters.json" ||
+    die 1 "Cannot prepare infrastructure what-if parameters."
   if ! run_capture "$work/preview.json" 180 env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no \
     AZURE_CORE_COLLECT_TELEMETRY=no az deployment group what-if \
     --resource-group "$group" --subscription "$subscription" --template-file "$work/diagnose-template.txt" \
@@ -142,7 +128,7 @@ diagnose_regions() {
 }
 
 diagnose_live() {
-  local subscription="" expression
+  local subscription=""
   if [[ -n ${SETTINGS_ERROR:-} ]]; then
     report_add "Azure context" UNKNOWN "Context alignment cannot be verified until the selected azd environment can be read completely."
     report_add "azd subscription target" UNKNOWN "The selected azd environment is incomplete; partially parsed targets are not used."
@@ -195,6 +181,10 @@ diagnose_live() {
   fi
   diagnose_identity "$subscription" "${env_values[AZURE_TENANT_ID]}" || return
 
+  diagnose_azure_query "Microsoft.PolicyInsights" \
+    'provider_checks | select(.name == "Microsoft.PolicyInsights")' \
+    provider list --subscription "$subscription"
+
   if [[ -z ${env_values[AZURE_RESOURCE_GROUP]:-} ]]; then
     report_add "resource group" FAIL "Set AZURE_RESOURCE_GROUP in the selected azd environment to an existing resource group."
   else
@@ -210,19 +200,29 @@ diagnose_live() {
     return
   fi
 
-  # Configured values stay in jq arguments, not executable filter text.
-  expression='aks_version_check($version)'
+  diagnose_node_prerequisites "$subscription" "$diagnose_location"
+  if [[ $skip_postgres != true ]] && run_capture "$work/diagnose-postgres.json" 90 \
+    env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_CORE_COLLECT_TELEMETRY=no \
+    az postgres flexible-server list-skus --location "$diagnose_location" --subscription "$subscription" --output json --only-show-errors; then
+    diagnose_checks "PostgreSQL regional SKU" 'postgres_sku_check($sku; $tier)' \
+      --arg sku "${settings[POSTGRES_SKU_NAME]}" --arg tier "${settings[POSTGRES_SKU_TIER]}" "$work/diagnose-postgres.json"
+  elif [[ $skip_postgres != true ]]; then
+    report_add "PostgreSQL regional SKU" UNKNOWN "The PostgreSQL SKU query failed or timed out."
+  fi
+}
+
+diagnose_node_prerequisites() {
+  local subscription=$1 location=$2 family=""
   if run_capture "$work/diagnose-aks.json" 90 \
     env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_CORE_COLLECT_TELEMETRY=no \
-    az aks get-versions --location "$diagnose_location" --subscription "$subscription" --output json --only-show-errors; then
-    diagnose_checks "AKS regional version" "$expression" --arg version "${settings[AKS_KUBERNETES_VERSION]}" "$work/diagnose-aks.json"
+    az aks get-versions --location "$location" --subscription "$subscription" --output json --only-show-errors; then
+    diagnose_checks "AKS regional version" 'aks_version_check($version)' --arg version "${settings[AKS_KUBERNETES_VERSION]}" "$work/diagnose-aks.json"
   else
     report_add "AKS regional version" UNKNOWN "The regional AKS version query failed or timed out."
   fi
-  local family=""
   if run_capture "$work/diagnose-skus.json" 90 \
     env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_CORE_COLLECT_TELEMETRY=no \
-    az vm list-skus --location "$diagnose_location" --size Standard_D8as_v4 \
+    az vm list-skus --location "$location" --size "${platform_settings[APP_NODE_VM_SKU]}" \
     --resource-type virtualMachines --all --subscription "$subscription" --output json --only-show-errors; then
     diagnose_checks "app node SKU" app_node_sku_check "$work/diagnose-skus.json"
     family=$(jq -rs -L "$root/scripts/filters" \
@@ -233,19 +233,11 @@ diagnose_live() {
   fi
   if run_capture "$work/diagnose-usage.json" 90 \
     env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_CORE_COLLECT_TELEMETRY=no \
-    az vm list-usage --location "$diagnose_location" --subscription "$subscription" --output json --only-show-errors; then
+    az vm list-usage --location "$location" --subscription "$subscription" --output json --only-show-errors; then
     diagnose_checks "compute quota" 'compute_quota_checks($family)' --arg family "$family" "$work/diagnose-usage.json"
   else
     report_add "regional vCPU quota" UNKNOWN "The compute usage query failed or timed out."
     report_add "app VM family vCPU quota" UNKNOWN "The compute usage query failed or timed out."
-  fi
-  if [[ $skip_postgres != true ]] && run_capture "$work/diagnose-postgres.json" 90 \
-    env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_CORE_COLLECT_TELEMETRY=no \
-    az postgres flexible-server list-skus --location "$diagnose_location" --subscription "$subscription" --output json --only-show-errors; then
-    diagnose_checks "PostgreSQL regional SKU" 'postgres_sku_check($sku; $tier)' \
-      --arg sku "${settings[POSTGRES_SKU_NAME]}" --arg tier "${settings[POSTGRES_SKU_TIER]}" "$work/diagnose-postgres.json"
-  elif [[ $skip_postgres != true ]]; then
-    report_add "PostgreSQL regional SKU" UNKNOWN "The PostgreSQL SKU query failed or timed out."
   fi
 }
 

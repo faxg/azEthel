@@ -33,30 +33,34 @@ HELP
         printf '\n## Settings (options > environment > defaults; saved to azd)\n'
       else printf '\n## Settings (options > environment > defaults; never saved to azd)\n'; fi
       cat <<'HELP'
-    --location REGION               Application region (default: westeurope)
-    --postgres-sku-name SKU          Default: Standard_D2s_v3
-    --postgres-sku-tier TIER         Default: GeneralPurpose
+    Repository defaults and node sizing: config/settings.json
+    --location REGION               Application region
+    --postgres-sku-name SKU          PostgreSQL compute SKU
+    --postgres-sku-tier TIER         PostgreSQL compute tier
 HELP
       if [[ "$command_name" == provision || "$command_name" == validate ]]; then
         cat <<'HELP'
-    --kubernetes-version VERSION    Default: 1.36
-    --postgres-version VERSION      Default: 16
+    --kubernetes-version VERSION    AKS Kubernetes version
+    --postgres-version VERSION      PostgreSQL major version
     --skip-postgres                 Omit PostgreSQL (does not delete an existing server)
 
-Select an azd environment, subscription/tenant and existing resource group first.
+Select an azd environment and matching subscription/tenant first.
 HELP
         if [[ "$command_name" == provision ]]; then
+          printf '    --create-resource-group         Target rg-<prefix> and create it if missing\n'
+          printf '    --project-prefix PREFIX         Resource group prefix with --create-resource-group (default: ethel)\n'
           printf '    --yes                           Confirm creation of billable Azure infrastructure\n'
+          printf '\nWithout --create-resource-group, provision requires an existing selected resource group.\n'
           printf '\nProvision saves settings, validates Bicep against Azure, creates dependencies and stores/reuses a Key Vault secret before PostgreSQL. Applications are not deployed.\n'
         else
-          printf '    --deployed                      Also check deployed resource existence/provisioning state\n\nValidation changes no resources or settings. Secret access and application health are not checked.\n'
+          printf '    --deployed                      Also check deployed resource existence/provisioning state\n\nValidation requires an existing selected resource group and changes no resources or settings. Secret access and application health are not checked.\n'
         fi
       elif [[ "$command_name" == diagnose ]]; then
         cat <<'HELP'
-    --ai-location REGION            AI region (default: westeurope)
-    --kubernetes-version VERSION    Default: 1.36
-    --postgres-version VERSION      Default: 16
-    --ai-mode MODE                  managed (default), existing or disabled
+    --ai-location REGION            AI region
+    --kubernetes-version VERSION    AKS Kubernetes version
+    --postgres-version VERSION      PostgreSQL major version
+    --ai-mode MODE                  managed, existing or disabled
     --skip-postgres                 Check prerequisites without PostgreSQL
     --check-refs                    Verify complete source contracts (default)
     --check-azure                   Check Azure prerequisites (default)
@@ -78,6 +82,7 @@ cli_parse() {
   command_name='' output=text help=false no_progress=false
   check_refs=false check_azure=false managed_domain=false
   skip_postgres=false skip_postgres_set=false yes=false deployed=false purge=false
+  create_resource_group=false
   app_ref_set=false flow_ref_set=false app_ref='' flow_ref=''
   declare -gA overrides=()
   local -a positionals=() domain_flags=()
@@ -88,7 +93,7 @@ cli_parse() {
       -h|--help) help=true; shift ;;
       --version|-v) command_name=version; shift ;;
       -o?*) output=${1#-o}; output=${output#=}; shift ;;
-      --no-color|--no-progress|--check-refs|--check-azure|--managed-domain|--skip-postgres|--yes|--deployed|--purge)
+      --no-color|--no-progress|--check-refs|--check-azure|--managed-domain|--skip-postgres|--yes|--deployed|--purge|--create-resource-group)
         value=true
         [[ "$1" != *=* ]] || value=${1#*=}
         [[ "$value" == true || "$value" == false ]] || die 2 "$flag expects true or false."
@@ -102,9 +107,10 @@ cli_parse() {
           --yes) yes=$value; domain_flags+=("$flag") ;;
           --deployed) deployed=$value; domain_flags+=("$flag") ;;
           --purge) purge=$value; domain_flags+=("$flag") ;;
+          --create-resource-group) create_resource_group=$value; domain_flags+=("$flag") ;;
         esac
         shift ;;
-      -o|--output|--location|--ai-location|--kubernetes-version|--postgres-version|--postgres-sku-name|--postgres-sku-tier|--ai-mode|--app-ref|--flow-ref)
+      -o|--output|--location|--ai-location|--kubernetes-version|--postgres-version|--postgres-sku-name|--postgres-sku-tier|--ai-mode|--app-ref|--flow-ref|--project-prefix)
         if [[ "$1" == *=* ]]; then value=${1#*=}; shift
         else (( $# >= 2 )) || die 2 "$flag requires a value."; value=$2; shift 2; fi
         case "$flag" in
@@ -117,6 +123,7 @@ cli_parse() {
               --kubernetes-version) key=AKS_KUBERNETES_VERSION ;; --postgres-version) key=POSTGRES_VERSION ;;
               --postgres-sku-name) key=POSTGRES_SKU_NAME ;; --postgres-sku-tier) key=POSTGRES_SKU_TIER ;;
               --ai-mode) key=AZURE_AI_MODE ;;
+              --project-prefix) key=PROJECT_PREFIX ;;
             esac
             overrides[$key]=$value ;;
         esac
@@ -146,10 +153,11 @@ cli_parse() {
   if [[ "$command_name" != completion && ${#positionals[@]} -gt 0 ]]; then die 2 "Unexpected argument. Run ./azethel --help."; fi
   for flag in "${domain_flags[@]}"; do
     case "$command_name:$flag" in
-      provision:--location|provision:--kubernetes-version|provision:--postgres-version|provision:--postgres-sku-name|provision:--postgres-sku-tier|provision:--skip-postgres|provision:--yes) ;;
+      provision:--location|provision:--kubernetes-version|provision:--postgres-version|provision:--postgres-sku-name|provision:--postgres-sku-tier|provision:--skip-postgres|provision:--yes|provision:--create-resource-group) ;;
+      provision:--project-prefix) [[ "$create_resource_group" == true ]] || die 2 "--project-prefix requires --create-resource-group." ;;
       validate:--location|validate:--kubernetes-version|validate:--postgres-version|validate:--postgres-sku-name|validate:--postgres-sku-tier|validate:--skip-postgres|validate:--deployed|deprovision:--yes|deprovision:--purge) ;;
       diagnose:--skip-postgres) ;;
-      *:--skip-postgres|*:--yes|*:--deployed|*:--purge) die 2 "$flag is not supported by this command." ;;
+      *:--skip-postgres|*:--yes|*:--deployed|*:--purge|*:--create-resource-group|*:--project-prefix) die 2 "$flag is not supported by this command." ;;
       diagnose:*|refs:--app-ref|refs:--flow-ref|estimate:--location|estimate:--postgres-sku-name|estimate:--postgres-sku-tier) ;;
       *) die 2 "$flag is not supported by this command." ;;
     esac

@@ -3,9 +3,9 @@ kind: NodePool
 metadata:
   name: ethel-application
 spec:
-  replicas: 1
+  replicas: 0 # Replaced from config/settings.json by Kustomize.
   limits:
-    nodes: "2"
+    nodes: "0"
   template:
     metadata:
       labels:
@@ -33,7 +33,7 @@ spec:
         - key: karpenter.azure.com/sku-name
           operator: In
           values:
-            - Standard_D8as_v4
+            - configured-by-kustomize
       taints:
         - key: azethel.org/workload
           value: application

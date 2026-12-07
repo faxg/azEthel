@@ -22,6 +22,9 @@ runtime_init() {
 runtime_cleanup() {
   local status=$? pid=${ACTIVE_PID:-}
   trap - EXIT
+  if declare -F provision_timeline_exit >/dev/null; then
+    provision_timeline_exit "$status"
+  fi
   if [[ -n "${work:-}" && "$work" == "${TMPDIR:-/tmp}"/azethel.* && -d "$work" && ! -L "$work" ]]; then
     [[ ! -s "$work/command.pid" ]] || read -r pid <"$work/command.pid"
     if [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 && "$pid" != "$$" ]] && kill -0 "$pid" 2>/dev/null; then
@@ -49,7 +52,7 @@ run_capture() {
   local destination=$1 seconds=$2 status tool
   shift 2
   tool=${1##*/}
-  if [[ -n "${AZETHEL_TUI_SOCKET:-}" ]]; then
+  if [[ -n "${AZETHEL_TUI_SOCKET:-}" && "${command_name:-}" != provision ]]; then
     printf 'AZETHEL_PROGRESS\t%s\n' "${RUN_TITLE:-Checking $tool}" >&2
   fi
   local -a bounded=(timeout --signal=TERM --kill-after=1 "$seconds" env GIT_TERMINAL_PROMPT=0 AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no "$@")

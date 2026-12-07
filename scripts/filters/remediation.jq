@@ -45,7 +45,7 @@ def remediation:
     {owner:"Operator", action:"Select an allowed EU region with --location / --ai-location and rerun ./azethel diagnose --check-azure.",
      url:"https://github.com/faxg/azEthel#start-here"}
   elif (.name | test("^Microsoft\\.")) or .name == "providers" then
-    {owner:"Operator", action:"Ask the subscription administrator to register the reported resource provider, then rerun ./azethel diagnose --check-azure.",
+    {owner:"Operator", action:"Run ./azethel provision to register required providers after confirmation, or ask a subscription administrator to register the provider; rerun preflight.",
      url:"https://learn.microsoft.com/azure/azure-resource-manager/management/resource-providers-and-types"}
   elif (.name | test("quota|SKU|AKS regional|managed domain feature|aks-preview")) then
     {owner:"Operator", action:"Inspect the selected region's service availability, SKU restrictions and quota; request missing capacity or choose a supported configuration, then rerun Azure checks.",

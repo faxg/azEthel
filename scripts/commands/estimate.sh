@@ -136,7 +136,7 @@ pricing_fetch() {
 
     pricing_capture "$parsed" "$deadline" 15 \
       'Azure retail prices returned malformed or unsupported price data.' \
-      jq -Rsc --arg mode page -f "$root/scripts/filters/prices.jq" "$body" || return 1
+      jq -Rsc -L "$root/scripts/filters" --arg mode page -f "$root/scripts/filters/prices.jq" "$body" || return 1
     pricing_capture "$records" "$deadline" 15 'Azure retail prices could not be processed.' \
       jq -c '.items[]' "$parsed" || return 1
     if ! cat "$records" >>"$output"; then
@@ -165,7 +165,7 @@ command_estimate() {
   deadline=$((PRICING_NOW + 120))
   COST_FILE="$work/cost.json"
   if ! pricing_capture "$plan" "$deadline" 15 'Could not prepare the approximate price lookup.' \
-    jq -n --arg mode plan \
+    jq -n -L "$root/scripts/filters" --arg mode plan \
     --arg location "${settings[AZURE_LOCATION]-}" \
     --arg sku "${settings[POSTGRES_SKU_NAME]-}" \
     --arg tier "${settings[POSTGRES_SKU_TIER]-}" \
@@ -177,7 +177,7 @@ command_estimate() {
   # Prepare a valid all-UNKNOWN report before retrieval. If the shared deadline
   # expires, do not start more JSON processing just to assemble partial results.
   if ! pricing_capture "$COST_FILE" "$deadline" 15 'Could not prepare the budget-limited estimate.' \
-    jq --arg mode budget -f "$root/scripts/filters/prices.jq" "$plan"; then
+    jq -L "$root/scripts/filters" --arg mode budget -f "$root/scripts/filters/prices.jq" "$plan"; then
     report_add pricing FAIL 'Could not prepare the approximate price estimate.'
     COST_FILE=''
     return 1
@@ -223,7 +223,7 @@ command_estimate() {
   done <"$requests"
   if ((!PRICING_EXHAUSTED)); then
     if pricing_capture "$completed" "$deadline" 15 'Could not assemble the approximate price estimate.' \
-      jq -s --arg mode estimate -f "$root/scripts/filters/prices.jq" "$plan" "$responses"; then
+      jq -s -L "$root/scripts/filters" --arg mode estimate -f "$root/scripts/filters/prices.jq" "$plan" "$responses"; then
       if ! mv "$completed" "$COST_FILE"; then
         report_add pricing FAIL 'Could not save the approximate price estimate.'
         COST_FILE=''

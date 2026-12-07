@@ -103,6 +103,9 @@ ui_azure_targets() {
   local -a choices=()
   for tool in jq timeout az azd; do require "$tool"; done
   [[ -n "${work:-}" ]] || runtime_init
+  # shellcheck source=scripts/settings.sh
+  source "$root/scripts/settings.sh"
+  settings_defaults_load
   if ! RUN_TITLE='Discovering Azure subscriptions' run_capture "$work/subscriptions.json" 90 \
     az account list --refresh --output json --only-show-errors; then
     printf 'Error: cannot discover subscriptions: %s Sign in to Azure CLI (az) first; azd login is separate.\n' "$RUN_ERROR" >&2
@@ -153,7 +156,7 @@ ui_azure_targets() {
         printf 'Error: choose a valid, unused resource group name (up to 90 characters, not ending in a period). No resources or targets were changed.\n' >&2
         return 1
       fi
-      if ! group_region=$(ui_choose_region 'Resource group region (EU policy)' "${AZURE_LOCATION:-westeurope}"); then return 1; fi
+      if ! group_region=$(ui_choose_region 'Resource group region (EU policy)' "${AZURE_LOCATION:-${setting_defaults[AZURE_LOCATION]}}"); then return 1; fi
       [[ "$group_region" != Back ]] || return 130
       ;;
     group:*)
@@ -221,7 +224,7 @@ ui_azure_targets() {
   fi
   if [[ "$create" == true ]]; then
     ui_azure_command azd --cwd "$root" env new "$environment" --subscription "$subscription" \
-      --location "${group_region:-${AZURE_LOCATION:-westeurope}}" --no-prompt || return
+      --location "${group_region:-${AZURE_LOCATION:-${setting_defaults[AZURE_LOCATION]}}}" --no-prompt || return
   fi
   ui_azure_command az account set --subscription "$subscription" || return
   ui_azure_command azd --cwd "$root" env set "AZURE_SUBSCRIPTION_ID=$subscription" \

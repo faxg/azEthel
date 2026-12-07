@@ -1,0 +1,32 @@
+{
+  "apiVersion": "v1",
+  "kind": "ConfigMap",
+  "metadata": {
+    "name": "azethel-platform-settings",
+    "namespace": "ethel"
+  },
+  "data": {
+    "DEFAULT_AZURE_LOCATION": "switzerlandnorth",
+    "DEFAULT_AZURE_AI_LOCATION": "switzerlandnorth",
+    "DEFAULT_AKS_KUBERNETES_VERSION": "1.36",
+    "DEFAULT_POSTGRES_VERSION": "16",
+    "DEFAULT_POSTGRES_SKU_NAME": "Standard_D2s_v3",
+    "DEFAULT_POSTGRES_SKU_TIER": "GeneralPurpose",
+    "DEFAULT_AZURE_AI_MODE": "managed",
+    "DEFAULT_PROJECT_PREFIX": "ethel",
+    "AKS_SKU_NAME": "Automatic",
+    "AKS_SKU_TIER": "Standard",
+    "ACR_SKU_NAME": "Basic",
+    "KEY_VAULT_SKU_NAME": "standard",
+    "STORAGE_SKU_NAME": "Standard_LRS",
+    "STORAGE_ACCESS_TIER": "Hot",
+    "LOG_ANALYTICS_SKU_NAME": "PerGB2018",
+    "APP_NODE_VM_SKU": "Standard_D2as_v6",
+    "APP_NODE_VCPUS": "2",
+    "APP_NODE_RETAIL_PRODUCT": "Virtual Machines Dasv6 Series",
+    "APP_NODE_RETAIL_METER": "D2as v6",
+    "APP_NODE_REPLICAS": "1",
+    "APP_NODE_MAX_NODES": "2",
+    "POSTGRES_STORAGE_GB": "128"
+  }
+}

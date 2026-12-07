@@ -76,21 +76,33 @@ assert_not_ready() {
   assert_check ethelflow PASS
   assert_check "deployment preview" PASS
   assert_check "deployment identity" PASS
+  assert_check "Microsoft.PolicyInsights" PASS
   assert_check "app node SKU" PASS
   assert_check "app VM family vCPU quota" PASS
   grep -q '^az deployment group what-if ' "$TOOL_LOG"
-  grep -q '^az vm list-skus --location switzerlandnorth --size Standard_D8as_v4 --resource-type virtualMachines ' "$TOOL_LOG"
+  grep -q '^az vm list-skus --location switzerlandnorth --size Standard_D2as_v6 --resource-type virtualMachines ' "$TOOL_LOG"
   ! grep -Eq '^azd (provision|env set)|^az (login|account set|deployment group create|group create)|unexpected curl' "$TOOL_LOG"
   ! printf '%s\n' "$output" | grep -Eiq 'pricing|retail|monthly|USD'
   [ "$(grep -c '^azd env get-values$' "$TOOL_LOG")" -eq 1 ]
 }
 
-@test "app node checks distinguish the selected v4 SKU from v5" {
+@test "preflight reports unregistered PolicyInsights with administrator remediation" {
+  set_response providers "$(jq -c '.providers | map(if .namespace == "Microsoft.PolicyInsights" then
+    .registrationState="NotRegistered" else . end)' "$AZURE_RESPONSES")"
+  run "$CLI" diagnose --output json
+  assert_not_ready
+  assert_check "Microsoft.PolicyInsights" FAIL
+  jq -e '.checks[] | select(.name == "Microsoft.PolicyInsights") |
+    .remediation.action | contains("subscription administrator")' <<<"$output"
+  ! grep -q '^az provider register' "$TOOL_LOG"
+}
+
+@test "app node checks distinguish the selected v6 SKU from a different SKU" {
   run jq -nc -L "$TEST_ROOT/scripts/filters" '
     include "checks";
     [
-      {name:"Standard_D8as_v4", resourceType:"virtualMachines",
-        family:"standardDASv4Family", restrictions:[]},
+      {name:"Standard_D2as_v6", resourceType:"virtualMachines",
+        family:"standardDav6Family", restrictions:[]},
       {name:"Standard_D8as_v5", resourceType:"virtualMachines",
         family:"standardDASv5Family", restrictions:[{type:"Location"}]}
     ] |
@@ -101,9 +113,46 @@ assert_not_ready() {
       missing: (.[1:] | app_node_sku_check)
     }'
   [ "$status" -eq 0 ]
-  jq -e '.selected.status == "PASS" and .family == "standardDASv4Family" and
-    .restricted.status == "FAIL" and (.restricted.detail | contains("Standard_D8as_v4")) and
-    .missing.status == "FAIL" and (.missing.detail | contains("Standard_D8as_v4"))' <<<"$output"
+  jq -e '.selected.status == "PASS" and .family == "standardDav6Family" and
+    .restricted.status == "FAIL" and (.restricted.detail | contains("Standard_D2as_v6")) and
+    .missing.status == "FAIL" and (.missing.detail | contains("Standard_D2as_v6"))' <<<"$output"
+}
+
+@test "Azure CLI default AKS version with official support and null preview metadata is recognized" {
+  run jq -nc -L "$TEST_ROOT/scripts/filters" '
+    include "checks";
+    {values:[{version:"1.36", isPreview:null, isDefault:true, capabilities:{supportPlan:["KubernetesOfficial"]}}]} |
+    [ (aks_version_check("1.36").status),
+      (del(.values[0].capabilities) | aks_version_check("1.36").status),
+      (.values[0].isPreview = true | aks_version_check("1.36").status) ]'
+  [ "$status" -eq 0 ]
+  [ "$output" = '["PASS","UNKNOWN","FAIL"]' ]
+}
+
+@test "shared node sizing drives SKU queries and the exact quota threshold" {
+  jq '.data.APP_NODE_VM_SKU="Standard_D16as_v5" | .data.APP_NODE_VCPUS="16" |
+    .data.APP_NODE_REPLICAS="2"' "$TEST_ROOT/config/settings.json" >"$TEST_ROOT/config/settings.next"
+  mv "$TEST_ROOT/config/settings.next" "$TEST_ROOT/config/settings.json"
+  set_response skus '[{"name":"Standard_D16as_v5","resourceType":"virtualMachines",
+    "family":"standardDASv5Family","restrictions":[]}]'
+  set_response usage '[{"name":{"value":"cores"},"limit":"10","currentValue":"0"},
+    {"name":{"value":"standardDASv5Family"},"limit":"10","currentValue":"0"}]'
+  run "$CLI" diagnose --output json
+  assert_not_ready
+  assert_check "app node SKU" PASS
+  assert_check "regional vCPU quota" FAIL
+  assert_check "app VM family vCPU quota" FAIL
+  grep -q '^az vm list-skus --location switzerlandnorth --size Standard_D16as_v5 ' "$TOOL_LOG"
+
+  run jq -n -L "$TEST_ROOT/scripts/filters" '
+    include "checks";
+    [31,32] | map(. as $available |
+      [{name:{value:"cores"},limit:$available,currentValue:0},
+       {name:{value:"fixtureFamily"},limit:$available,currentValue:0}] |
+      [compute_quota_checks("fixtureFamily")]) |
+    all(.[0][]; .status == "FAIL") and all(.[1][]; .status == "PASS")'
+  [ "$status" -eq 0 ]
+  [ "$output" = true ]
 }
 
 @test "[heavy] preview uses effective defaults and placeholders without revealing real credentials" {
@@ -126,6 +175,7 @@ assert_not_ready() {
   run "$CLI" diagnose --skip-postgres --output json
   [ "$status" -eq 0 ]
   jq -e '.parameters.provisionPostgres.value == "false" and
+    .parameters.postgresAdminPassword.value == "" and
     .parameters.postgresVersion.value == "16" and
     .parameters.postgresSkuName.value == "Standard_D2s_v3" and
     .parameters.postgresSkuTier.value == "GeneralPurpose"' "$PREVIEW_PARAMS_CAPTURE"
@@ -281,7 +331,7 @@ STUB
   grep -q '^kubectl kustomize ' "$TOOL_LOG"
 }
 
-@test "[heavy] read-only Azure checks verify context versions SKUs and the eight-vCPU minimum" {
+@test "[heavy] read-only Azure checks verify context versions SKUs and the app-node quota minimum" {
   select_azure_targets
   run "$CLI" diagnose --check-azure --output json
   [ "$status" -eq 0 ]
@@ -359,7 +409,7 @@ AZURE_RESOURCE_GROUP="rg-fixture"'
   select_azure_targets
   set_response providers '[{"namespace":"Microsoft.Compute"}]'
   set_response aks '{"orchestrators":[{"orchestratorType":"Kubernetes","orchestratorVersion":"1.36.4"}]}'
-  set_response skus '[{"name":"Standard_D8as_v4","resourceType":"virtualMachines"}]'
+  set_response skus '[{"name":"Standard_D2as_v6","resourceType":"virtualMachines"}]'
   set_response usage '[{"name":{"value":"cores"},"limit":true,"currentValue":0}]'
   set_response postgres '[{"name":"Standard_D2s_v3"}]'
   run "$CLI" diagnose --check-azure --output json
@@ -375,8 +425,8 @@ AZURE_RESOURCE_GROUP="rg-fixture"'
   select_azure_targets
   set_response providers '[{"namespace":"Microsoft.Compute","registrationState":"NotRegistered"}]'
   set_response aks '{"orchestrators":[{"orchestratorType":"Kubernetes","orchestratorVersion":"1.36.4","isPreview":true}]}'
-  set_response skus '[{"name":"Standard_D8as_v4","resourceType":"virtualMachines","family":"standardDASv4Family","restrictions":[{"type":"Location"}]}]'
-  set_response usage '[{"name":{"value":"cores"},"limit":16,"currentValue":9},{"name":{"value":"standardDASv4Family"},"limit":8,"currentValue":1}]'
+  set_response skus '[{"name":"Standard_D2as_v6","resourceType":"virtualMachines","family":"standardDav6Family","restrictions":[{"type":"Location"}]}]'
+  set_response usage '[{"name":{"value":"cores"},"limit":"10","currentValue":"9"},{"name":{"value":"standardDav6Family"},"limit":"10","currentValue":"9"}]'
   set_response postgres '[{"name":"Standard_D2s_v3","tier":"Burstable"}]'
   run "$CLI" diagnose --check-azure --output json
   assert_not_ready
@@ -389,7 +439,7 @@ AZURE_RESOURCE_GROUP="rg-fixture"'
 
 @test "[heavy] duplicate quota records and zone restrictions are ambiguous, not successful" {
   select_azure_targets
-  set_response skus '[{"name":"Standard_D8as_v4","resourceType":"virtualMachines","family":"standardDASv4Family","restrictions":[{"type":"Zone"}]}]'
+  set_response skus '[{"name":"Standard_D2as_v6","resourceType":"virtualMachines","family":"standardDav6Family","restrictions":[{"type":"Zone"}]}]'
   set_response usage '[{"name":{"value":"cores"},"limit":16,"currentValue":0},{"name":{"value":"cores"},"limit":16,"currentValue":0}]'
   run "$CLI" diagnose --check-azure --output json
   assert_not_ready

@@ -49,6 +49,7 @@ resource registry 'Microsoft.ContainerRegistry/registries@2025-04-01' existing =
 
 var networkContributorRole = '4d97b98b-1d4f-4787-a291-c67834d212e7'
 var blobDataContributorRole = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
+var acrPullRole = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
 var keyVaultSecretsUserRole = '4633458b-17de-408a-b874-0445c86b69e6'
 var keyVaultSecretsOfficerRole = 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'
 var managedIdentityOperatorRole = 'f1a07417-d97a-45cb-824c-7a7467783830'
@@ -94,13 +95,10 @@ resource bootstrapVaultRole 'Microsoft.Authorization/roleAssignments@2022-04-01'
 }
 
 resource kubeletAcrPullRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(registry.id, kubeletIdentity.id, '7f951dda-4ed3-4680-a7ca-43fe172d538d')
+  name: guid(registry.id, kubeletIdentity.id, acrPullRole)
   scope: registry
   properties: {
-    roleDefinitionId: subscriptionResourceId(
-      'Microsoft.Authorization/roleDefinitions',
-      '7f951dda-4ed3-4680-a7ca-43fe172d538d'
-    )
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', acrPullRole)
     principalId: kubeletIdentity.properties.principalId
     principalType: 'ServicePrincipal'
   }

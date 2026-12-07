@@ -1,3 +1,5 @@
+include "configuration";
+
 # jq doubles are intentional: this is a partial planning estimate, not billing.
 # Limit numeric representations before parsing so overflow/underflow cannot turn
 # an unsupported nonzero rate into an apparently valid finite number or zero.
@@ -60,45 +62,57 @@ def meter($name; $source; $product; $sku; $meter; $unit; $region; $quantity; $ti
   {name:$name, source:$source, product:$product, sku:$sku, meter:$meter,
    unit:$unit, region:$region, quantity:$quantity, tiered:$tiered};
 
+def meter_filter($sku; $meter):
+  " and skuName eq '" + $sku + "' and meterName eq '" + $meter + "'";
+
+def blob_retail_sku:
+  .STORAGE_ACCESS_TIER + " " + (.STORAGE_SKU_NAME | ltrimstr("Standard_"));
+
 def make_plan:
   $ARGS.named as $args |
+  platform_settings as $config |
+  ($config | blob_retail_sku) as $blob |
+  ($blob + " Data Stored") as $blob_meter |
+  $config.ACR_SKU_NAME as $acr |
+  ($acr + " Registry Unit") as $acr_meter |
+  (($config.APP_NODE_REPLICAS | tonumber) * 730) as $node_hours |
   $args.location as $region |
   # capture() produces no values on mismatch, so provide an explicit fallback.
   (pg_shape($args.sku; $args.tier) // {error:"Unsupported PostgreSQL SKU: only mapped D/E vCore families are estimated."}) as $pg |
   (if $region == "" then "Select an Azure application region; no prices were looked up."
    elif ($region | test("^[a-z0-9]+$") | not) then
-     "Use an Azure region name such as westeurope; no prices were looked up."
+     "Use an Azure region name such as switzerlandnorth; no prices were looked up."
    else null end) as $region_error |
   {region_error:$region_error,
    requests:(if $region_error != null then [] else [
-     request("vm"; "Virtual Machines"; $region; " and armSkuName eq 'Standard_D8as_v4'"),
+     request("vm"; "Virtual Machines"; $region; " and armSkuName eq '" + $config.APP_NODE_VM_SKU + "'"),
      request("aks"; "Azure Kubernetes Service"; $region; ""),
-     request("blob"; "Storage"; $region; " and skuName eq 'Hot LRS' and meterName eq 'Hot LRS Data Stored'"),
-     request("logs"; "Log Analytics"; $region; " and skuName eq 'Analytics Logs' and meterName eq 'Analytics Logs Data Ingestion'"),
-     request("pgstorage"; "Azure Database for PostgreSQL"; $region; " and skuName eq 'Storage' and meterName eq 'Storage Data Stored'"),
+     request("blob"; "Storage"; $region; meter_filter($blob; $blob_meter)),
+     request("logs"; "Log Analytics"; $region; meter_filter("Analytics Logs"; "Analytics Logs Data Ingestion")),
+     request("pgstorage"; "Azure Database for PostgreSQL"; $region; meter_filter("Storage"; "Storage Data Stored")),
      (if $pg.error == null then
        request("pgcompute"; "Azure Database for PostgreSQL"; $region; " and productName eq '" + $pg.product + "'")
       else empty end),
-     request("acr"; "Container Registry"; "Global"; " and skuName eq 'Basic' and meterName eq 'Basic Registry Unit'")
+     request("acr"; "Container Registry"; "Global"; meter_filter($acr; $acr_meter))
    ] end),
    meters:[
-     (meter("App node (" + $region + ")"; "vm"; "Virtual Machines Dasv4 Series"; null;
-       "D8as v4"; "1 Hour"; $region; 730; false) + {arm_sku:"Standard_D8as_v4"}),
+     (meter("App node (" + $region + ")"; "vm"; $config.APP_NODE_RETAIL_PRODUCT; null;
+       $config.APP_NODE_RETAIL_METER; "1 Hour"; $region; $node_hours; false) + {arm_sku:$config.APP_NODE_VM_SKU}),
      meter("AKS Automatic hosted control plane"; "aks"; "Azure Kubernetes Service - Automatic"; null;
        "Automatic Hosted Control Plane"; "1 Hour"; $region; 730; false),
      meter("AKS Automatic general-purpose vCPU surcharge"; "aks"; "Azure Kubernetes Service - Automatic"; null;
-       "Automatic General Purpose"; "1 Hour"; $region; (730 * 8); false),
-     meter("Blob Hot LRS storage"; "blob"; "Blob Storage"; "Hot LRS";
-       "Hot LRS Data Stored"; "1 GB/Month"; $region; 50; true),
+       "Automatic General Purpose"; "1 Hour"; $region; ($node_hours * ($config.APP_NODE_VCPUS | tonumber)); false),
+     meter("Blob " + $blob + " storage"; "blob"; "Blob Storage"; $blob;
+       $blob_meter; "1 GB/Month"; $region; 50; true),
      meter("Log Analytics ingestion"; "logs"; "Log Analytics"; "Analytics Logs";
        "Analytics Logs Data Ingestion"; "1 GB"; $region; 5; true),
      meter("PostgreSQL Flexible Server storage"; "pgstorage"; "Azure Database for PostgreSQL Flex Server Storage"; "Storage";
-       "Storage Data Stored"; "1 GB/Month"; $region; 128; true),
+       "Storage Data Stored"; "1 GB/Month"; $region; ($config.POSTGRES_STORAGE_GB | tonumber); true),
      (meter("PostgreSQL compute"; "pgcompute"; $pg.product; null;
        "vCore"; "1 Hour"; $region; (($pg.cores // 0) * 730); false) +
        {unsupported:$pg.error}),
-     meter("ACR Basic registry"; "acr"; "Container Registry"; "Basic";
-       "Basic Registry Unit"; "1/Day"; "Global"; (365 / 12); false)
+     meter("ACR " + $acr + " registry"; "acr"; "Container Registry"; $acr;
+       $acr_meter; "1/Day"; "Global"; (365 / 12); false)
    ]};
 
 def matches($m):
@@ -144,6 +158,7 @@ def estimate_item($m; $responses):
   ) catch {name:$m.name, status:"UNKNOWN", detail:.};
 
 def estimate:
+  platform_settings as $config |
   .[0] as $p | .[1:] as $responses |
   (if $p.region_error != null then
     [{name:"pricing", status:"UNKNOWN", detail:$p.region_error}]
@@ -153,14 +168,14 @@ def estimate:
    rounding_policy:"jq double arithmetic; nonnegative amounts rounded to nearest cent (half up) and displayed with two decimals. The subtotal rounds the sum of unrounded supported amounts.",
    assumptions:[
      "Approximate, partial pay-as-you-go USD planning estimate; not billing accuracy. Taxes and discounts excluded.",
-     "One Linux Standard_D8as_v4 app node runs 730 hours/month; AKS surcharge assumes 8 vCPUs.",
-     "50 GB hot LRS Blob data, 5 GB Log Analytics ingestion, 128 GB PostgreSQL storage.",
-     "Selected supported PostgreSQL D/E compute runs 730 hours/month; ACR Basic uses 365/12 days/month.",
-     "AKS Automatic system nodes are not billed to the customer; PostgreSQL backup allowance and ACR Basic included storage assumed sufficient."
+     "\($config.APP_NODE_REPLICAS) Linux \($config.APP_NODE_VM_SKU) app node(s) run 730 hours/month; AKS surcharge assumes \($config.APP_NODE_VCPUS) vCPUs per node.",
+     "50 GB \($config | blob_retail_sku) Blob data, 5 GB Log Analytics ingestion, \($config.POSTGRES_STORAGE_GB) GB PostgreSQL storage.",
+     "Selected supported PostgreSQL D/E compute runs 730 hours/month; ACR \($config.ACR_SKU_NAME) uses 365/12 days/month.",
+     "AKS Automatic system nodes are not billed to the customer; PostgreSQL backup allowance and ACR included storage assumed sufficient."
    ],
    items:($items | map(del(.amount))), total_status:"UNKNOWN",
    exclusions:[
-     "ACR storage/build usage beyond Basic allowances; Key Vault operations.",
+     "ACR storage/build usage beyond the selected tier's allowances; Key Vault operations.",
      "Gateway, load balancer, public IP, private DNS queries, disks and network data transfer.",
      "Additional AKS user nodes or transient surge nodes; actual workload sizing is not verified.",
      "Backup consumption above the included allowance.",

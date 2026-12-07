@@ -110,6 +110,23 @@ esac
 	}
 }
 
+func TestTimelineEventsAreDecodedWithoutDuplicatingLogs(t *testing.T) {
+	var messages []tea.Msg
+	writer := &eventWriter{send: func(msg tea.Msg) { messages = append(messages, msg) }}
+	_, _ = writer.Write([]byte("AZETHEL_TIMELINE\tstart\tdeploy\tProvision "))
+	_, _ = writer.Write([]byte("infrastructure\nordinary output\n"))
+	if len(messages) != 2 {
+		t.Fatalf("unexpected messages: %#v", messages)
+	}
+	event, ok := messages[0].(timelineMsg)
+	if !ok || event.action != "start" || event.id != "deploy" || event.label != "Provision infrastructure" {
+		t.Fatalf("bad timeline event: %#v", messages[0])
+	}
+	if line, ok := messages[1].(logMsg); !ok || line != "ordinary output" {
+		t.Fatalf("ordinary output was lost: %#v", messages[1])
+	}
+}
+
 func TestCancellationTerminatesTaskAndChild(t *testing.T) {
 	root := t.TempDir()
 	pidFile := filepath.Join(root, "child.pid")

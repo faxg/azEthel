@@ -11,12 +11,14 @@ param nameToken string
 @description('Tags applied to resources.')
 param tags object = {}
 
+var platformSettings = loadJsonContent('../../config/settings.json').data
+
 resource registry 'Microsoft.ContainerRegistry/registries@2025-04-01' = {
   name: 'acr${nameToken}'
   location: location
   tags: tags
   sku: {
-    name: 'Basic'
+    name: platformSettings.ACR_SKU_NAME
   }
   properties: {
     adminUserEnabled: false
@@ -33,7 +35,7 @@ resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
     tenantId: tenant().tenantId
     sku: {
       family: 'A'
-      name: 'standard'
+      name: platformSettings.KEY_VAULT_SKU_NAME
     }
     enableRbacAuthorization: true
     enableSoftDelete: true
@@ -50,11 +52,11 @@ resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   location: location
   tags: tags
   sku: {
-    name: 'Standard_LRS'
+    name: platformSettings.STORAGE_SKU_NAME
   }
   kind: 'StorageV2'
   properties: {
-    accessTier: 'Hot'
+    accessTier: platformSettings.STORAGE_ACCESS_TIER
     allowBlobPublicAccess: false
     allowSharedKeyAccess: false
     minimumTlsVersion: 'TLS1_2'
@@ -81,6 +83,9 @@ resource workspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
   location: location
   tags: tags
   properties: {
+    sku: {
+      name: platformSettings.LOG_ANALYTICS_SKU_NAME
+    }
     retentionInDays: 30
     features: {
       enableLogAccessUsingOnlyResourcePermissions: true

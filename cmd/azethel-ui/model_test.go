@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -33,6 +34,76 @@ func TestProvisionNeedsPreflightAndExplicitConsent(t *testing.T) {
 		t.Fatal("explicit confirmation did not prepare provisioning")
 	}
 	m.cancel()
+}
+
+func TestProvisionTimelineShowsProgressFailureAndRetry(t *testing.T) {
+	m := newModel("", "", "", true)
+	m.noColor, m.active, m.screen, m.busy = true, "provision", "task", true
+	m.width, m.height = 80, 24
+	m.started = time.Now()
+	m.Update(timelineMsg{"plan", "target", "Check target"})
+	m.Update(timelineMsg{"plan", "deploy", "Provision infrastructure"})
+	m.Update(timelineMsg{"plan", "verify", "Verify resources"})
+	m.Update(timelineMsg{"start", "target", "Check target"})
+	m.Update(timelineMsg{"done", "target", "Check target"})
+	m.Update(timelineMsg{"start", "deploy", "Provision infrastructure"})
+	m.Update(timelineMsg{"detail", "deploy", "Provisioning dependencies"})
+	view := m.View().Content
+	for _, expected := range []string{"[+] Check target", "[>] Provision infrastructure", "[ ] Verify resources", "Provisioning dependencies"} {
+		if !strings.Contains(view, expected) {
+			t.Fatalf("timeline missing %q:\n%s", expected, view)
+		}
+	}
+	m.Update(timelineMsg{"fail", "deploy", "Provision infrastructure"})
+	m.finish(doneMsg{err: errors.New("deployment failed")})
+	view = m.View().Content
+	if !strings.Contains(view, "[!] Provision infrastructure (failed or interrupted)") || !strings.Contains(view, "[ ] Verify resources") {
+		t.Fatal("failure or pending step was not retained")
+	}
+	m.ready = true
+	m.startTask("provision")
+	if len(m.timeline) != 0 {
+		t.Fatal("retry retained stale timeline")
+	}
+}
+
+func TestProvisionTimelineSmallTerminalKeepsActiveStepVisible(t *testing.T) {
+	m := newModel("", "", "", true)
+	m.noColor, m.active, m.screen, m.busy = true, "provision", "task", true
+	m.width, m.height = 32, 12
+	m.started = time.Now()
+	for _, id := range []string{"one", "two", "three", "four", "five", "six", "seven"} {
+		m.Update(timelineMsg{"plan", id, id})
+	}
+	m.Update(timelineMsg{"start", "six", "six"})
+	if !strings.Contains(m.View().Content, "[>] six") {
+		t.Fatal("active timeline step was hidden on a small terminal")
+	}
+}
+
+func TestStyledTimelineAnimationAndReducedMotion(t *testing.T) {
+	m := newModel("", "", "", false)
+	m.noColor, m.active, m.screen, m.busy = false, "provision", "task", true
+	m.width, m.height, m.started = 80, 24, time.Now()
+	m.Update(timelineMsg{"plan", "deploy", "Provision infrastructure"})
+	m.Update(timelineMsg{"start", "deploy", "Provision infrastructure"})
+	m.Update(timelineMsg{"detail", "deploy", "Creating resources"})
+	first := m.View().Content
+	m.Update(tickMsg(time.Now()))
+	second := m.View().Content
+	if !strings.Contains(first, "◐") || !strings.Contains(second, "◓") || !strings.Contains(second, "Creating resources") {
+		t.Fatal("styled timeline did not animate the current step and display its detail")
+	}
+	m.noProgress = true
+	first = m.View().Content
+	m.frame++
+	if m.View().Content != first || !strings.Contains(first, "◉") {
+		t.Fatal("no-progress did not disable timeline animation")
+	}
+	m.noColor = true
+	if view := m.View().Content; strings.Contains(view, "\x1b") || !strings.Contains(view, "[>] Provision infrastructure") {
+		t.Fatal("no-color timeline lost its plain-text state")
+	}
 }
 
 func TestDeprovisionIsSeparateFromGuidedSetupAndInvalidatesReadiness(t *testing.T) {

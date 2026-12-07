@@ -28,11 +28,14 @@ param administratorPassword string
 param delegatedSubnetId string
 param privateDnsZoneId string
 
-@description('Bootstrap user-assigned managed identity display name.')
+@description('Bootstrap user-assigned managed identity display name and Entra object ID.')
 param bootstrapIdentityName string
+param bootstrapIdentityPrincipalId string
 
 @description('Tags applied to resources.')
 param tags object = {}
+
+var platformSettings = loadJsonContent('../../config/settings.json').data
 
 resource server 'Microsoft.DBforPostgreSQL/flexibleServers@2025-08-01' = {
   name: serverName
@@ -56,7 +59,7 @@ resource server 'Microsoft.DBforPostgreSQL/flexibleServers@2025-08-01' = {
       geoRedundantBackup: 'Disabled'
     }
     storage: {
-      storageSizeGB: 128
+      storageSizeGB: int(platformSettings.POSTGRES_STORAGE_GB)
     }
     network: {
       delegatedSubnetResourceId: delegatedSubnetId
@@ -71,7 +74,7 @@ resource server 'Microsoft.DBforPostgreSQL/flexibleServers@2025-08-01' = {
 
 resource bootstrapAdministrator 'Microsoft.DBforPostgreSQL/flexibleServers/administrators@2025-08-01' = {
   parent: server
-  name: 'ActiveDirectory'
+  name: bootstrapIdentityPrincipalId
   properties: {
     principalName: bootstrapIdentityName
     principalType: 'ServicePrincipal'

@@ -43,18 +43,8 @@ step_colors() {
 
 logo() {
   [[ "$logo_shown" == false ]] || return 0
-  local art
-  art=$(cat <<'LOGO'
-              _____ _   _          _
-   __ _ ____ | ____| |_| |__   ___| |
-  / _` |_  / |  _| | __| '_ \ / _ \ |
- | (_| |/ /  | |___| |_| | | |  __/ |
-  \__,_/___| |_____|\__|_| |_|\___|_|
-LOGO
-)
-  (( columns >= 40 )) || art=azEthel
-  gum style --foreground 81 --bold --width "$columns" "$art"
-  gum style --foreground 245 --width "$columns" 'Ethel on Azure / command line tools'
+  gum style --foreground 81 --bold 'azEthel'
+  gum style --foreground 245 'Azure infrastructure / command line'
   logo_shown=true
 }
 

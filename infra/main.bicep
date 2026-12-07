@@ -8,7 +8,7 @@ param environmentName string
 @description('Application and data region explicitly selected in the azd environment.')
 param location string
 
-@description('Explicit currently supported Kubernetes major.minor, for example 1.36.')
+@description('Explicit currently supported Kubernetes major.minor selected by the operator.')
 param kubernetesVersion string
 
 @description('Explicitly selected PostgreSQL version, SKU, and tier; no silent sizing default.')
@@ -97,6 +97,7 @@ module postgres 'modules/postgres.bicep' = if (provisionPostgres == 'true') {
     delegatedSubnetId: network.outputs.postgresSubnetId
     privateDnsZoneId: network.outputs.postgresDnsZoneId
     bootstrapIdentityName: identities.outputs.bootstrapIdentityName
+    bootstrapIdentityPrincipalId: identities.outputs.bootstrapIdentityPrincipalId
     tags: tags
   }
 }

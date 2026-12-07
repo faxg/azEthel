@@ -13,8 +13,10 @@
 > **Lifecycle:** Bash + Gum CLI, `azd` and clean Bicep, with Kustomize for workloads
 > **ETHEL alignment:** See the [open questions and deviations log](ethel-alignment.md).
 
-Revised: 2026-12-03. The application node uses `Standard_D8as_v4` because the
-reported v5 baseline was restricted in Switzerland North. CLI operations use
+Revised: 2026-12-04. Application and AI regions default to Switzerland North.
+The default application node is `Standard_D2as_v6` (2 vCPUs / 8 GiB), which
+is restricted in that region for the tested subscription. Select an available
+SKU with sufficient quota or obtain access before provisioning. CLI operations use
 Bash/Gum and native tools directly; the separate Bubble Tea UI reuses their
 shell commands and setup helpers. This plan includes the current development
 checkpoint and Codespaces handoff.
@@ -36,6 +38,10 @@ not authorization to deploy or remove live Azure resources.
    password placeholder. Provisioning uses the same validation gate, verifies
    matching Azure CLI/azd principals, and aligns azd's process target/settings
    with the selected environment before mutation.
+   `provision --create-resource-group` can target `rg-<prefix>` (default
+   `rg-ethel`), creating it after confirmation if absent, then applying the
+   same provider validation gate before deploying infrastructure. Provision
+   stops on known compute quota shortfalls and warns if quota cannot be verified.
 2. **Provision in dependency order:** networking/DNS and shared services complete
    before dependent identities/RBAC; AKS waits for these modules, federation
    waits for its OIDC issuer, and PostgreSQL waits for networking and its bootstrap
@@ -60,10 +66,23 @@ not authorization to deploy or remove live Azure resources.
    shell-owned confirmation/operations. CLI help/completion document the commands.
 
 Local regression tests and Bicep compilation cover this implementation; no live
-Azure deployment, removal, capacity allocation or service acceptance is claimed.
+successful lifecycle or service acceptance is claimed.
 The next operator gate is an explicitly approved cycle in a dedicated disposable
 resource group, including missing permissions, retries, PostgreSQL omission and
 soft-delete/name-reuse behavior.
+
+**2026-12-07 live evidence (read-only):** The former group was deleted on
+December 3, so ARM deployment records were unavailable. Azure Activity Log
+confirmed the API-subnet delegation failure, an
+`aks-managed-azure-monitor-logs` Helm readiness timeout, and cancellation
+of a later AKS write after group deletion began. `Microsoft.PolicyInsights`
+is now registered. The reason the monitoring extension failed to become
+ready is not established. Do not treat a longer local wait as a fix.
+Switzerland North currently reports `NotAvailableForSubscription` for the
+configured app-node SKU and the checked small D-series alternatives, despite
+positive regional quota. Obtain SKU access or use another eligible
+subscription before the manual run; use a fresh azd environment to avoid
+references into the deleted group.
 
 ### Diagnose preflight redesign (approved; local validation complete)
 
@@ -174,7 +193,7 @@ confirmation or grant permissions.
   validation of permissions, ordering, regional support, or allocation.
 - **Kubernetes:** only the namespace and static app-node pool are present.
   Rendering the overlay is safe; applying it is not an application rollout
-  and can allocate a billable `Standard_D8as_v4` node.
+  and can allocate a billable `Standard_D2as_v6` node.
 - **Not implemented:** Foundry provisioning and compatible model selection,
   App/Flow workload manifests, secure database/application bootstrap,
   source-image build/deploy hooks, `azethel up`, a Deploy to Azure button,
@@ -334,7 +353,7 @@ remain blockers. Raw passthrough commands do not enforce deployment gates.
 
 - Microsoft documents [static NAP NodePools](https://learn.microsoft.com/azure/aks/node-auto-provisioning-node-pools)
   with `replicas` and an exact `karpenter.azure.com/sku-name` requirement.
-  This is a candidate for the one D8as_v4 app node; verify support for the
+  This is a candidate for the one D2as_v6 app node; verify support for the
   selected Automatic/Kubernetes version and isolate app scheduling without
   removing managed system/surge capacity. Node replacement may temporarily
   require extra capacity.
@@ -383,7 +402,7 @@ remain blockers. Raw passthrough commands do not enforce deployment gates.
   This avoids plaintext in local environment values or deployment outputs.
   A bootstrap process for migration/runtime roles is still unbuilt.
 - `k8s/base` currently contains only the namespace and a static NAP NodePool
-  constrained to one on-demand `Standard_D8as_v4` user node. Its Cilium
+  constrained to one on-demand `Standard_D2as_v6` user node. Its Cilium
   dataplane label lets NAP account for per-node Cilium overhead; its node limit
   permits temporary replacement capacity. The app/Flow Deployments, Services,
   NetworkPolicies, Gateway and HTTPRoute are intentionally withheld until
@@ -465,11 +484,11 @@ settings. They are inputs to the design only.
 
 ### 2.2 Decision record
 
-Use **AKS Automatic**, with one dedicated `Standard_D8as_v4` application node
+Use **AKS Automatic**, with one dedicated `Standard_D2as_v6` application node
 plus Automatic-managed system/surge capacity. It follows ETHEL's reported
 topology and uses the upstream Kubernetes contracts without translation. The
-reported v5 size was restricted in Switzerland North; verify v4 availability and
-quota for the selected subscription and region.
+configured node size is restricted in Switzerland North for the tested
+subscription; verify node availability, quota, and workload sizing.
 Use one replica per workload. This does not imply high availability or a
 concurrency guarantee. Do not implement smaller Standard, staging, production,
 or Container Apps profiles in the first release.
@@ -630,7 +649,7 @@ These choices are difficult or disruptive to change later:
 | Egress | Standard load balancer with known outbound IP | Allows restrictive service firewalls |
 | Node OS and disk | Supported Automatic defaults | Check the selected version and SKU; no retired node images |
 | Initial pool | One dedicated app node plus Automatic system/surge capacity | Match reported topology; verify supported pool configuration and scheduling |
-| Initial node | `Standard_D8as_v4` (8 vCPU / 32 GiB) | Retain reported capacity after the v5 restriction in Switzerland North; verify SKU and quota, no silent downsizing |
+| Initial node | `Standard_D2as_v6` (2 vCPUs / 8 GiB) | Restricted in Switzerland North for the tested subscription; resolve access or select an available SKU, then verify allocation and workload headroom. |
 | Pod identity | OIDC issuer + Workload Identity | No Azure client secrets in pods |
 | Secrets | AKS Key Vault Secrets Provider add-on and CSI driver | Centralized secret source with rotation |
 | Registry | ACR attached through kubelet identity | Digest-pinned private images |
@@ -862,8 +881,8 @@ chat-completions call is not an adequate proxy.
 | Parameter | Recommended initial value | Notes |
 |---|---|---|
 | `AZURE_ENV_NAME` | chosen by operator | Drives globally unique names |
-| `AZURE_LOCATION` | `westeurope` for read-only CLI checks | Must be in the maintained EU Data Boundary allowlist; configure azd separately |
-| `AZURE_AI_LOCATION` | `westeurope` for read-only CLI checks | May differ to obtain compatible models and quota |
+| `AZURE_LOCATION` | `switzerlandnorth` | Must be in the maintained EU Data Boundary allowlist; existing azd settings can override the default |
+| `AZURE_AI_LOCATION` | `switzerlandnorth` | Existing azd settings can override the default; model availability and quota must be verified |
 | `ETHELAPP_SOURCE_URL` | canonical GitLab URL | Public source |
 | `ETHELAPP_SOURCE_REF` | Pinned App tag in §1 | Branch, tag, or SHA |
 | `ETHELFLOW_SOURCE_URL` | canonical GitLab URL | Public source |
@@ -878,7 +897,7 @@ chat-completions call is not an adequate proxy.
 
 | Parameter | Default | Notes |
 |---|---|---|
-| Application node | `Standard_D8as_v4`, one node | Validate SKU and quota, including system/surge headroom |
+| Application node | `Standard_D2as_v6`, one node | Validate SKU and quota, including system/surge headroom |
 | AKS Kubernetes version | `1.36` for read-only CLI checks | Validate regional support and configure azd separately |
 | PostgreSQL SKU / tier | `Standard_D2s_v3` / `GeneralPurpose` for read-only CLI checks | Temporary demonstrator sizing; validate against ETHEL, region, pgvector and connection capacity |
 | `POSTGRES_VERSION` | `16` for read-only CLI checks | Validate version and pgvector support before deployment |
@@ -1163,7 +1182,7 @@ provisioning. Keep per-service rollouts separate from shared configuration;
 do not introduce a runtime adapter or a release controller.
 
 Implemented so far: the base defines the `ethel` namespace and one static NAP
-NodePool constrained to an on-demand `Standard_D8as_v4` node. It is not a
+NodePool constrained to an on-demand `Standard_D2as_v6` node. It is not a
 workload rollout. Do not apply it until remaining configuration, hostname/TLS,
 database bootstrap and measured per-process resource requirements are resolved.
 
@@ -1227,7 +1246,7 @@ out of automation; use explicit flags and meaningful nonzero exit codes.
 
 ## 13. Cost Model
 
-Show an estimate before provisioning: Automatic management charges, the D8
+Show an estimate before provisioning: Automatic management charges, the D2
 node and system/surge compute, disks, Gateway load balancer and public IP,
 PostgreSQL and backups, ACR, Storage, logs and model usage in the separately
 selected AI region. Separate fixed and usage-based costs; clearly label

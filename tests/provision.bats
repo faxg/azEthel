@@ -7,6 +7,14 @@ setup() {
   cat >"$AZD_STATE" <<'JSON'
 {"AZURE_ENV_NAME":"test","AZURE_RESOURCE_GROUP":"rg-fixture","AZURE_SUBSCRIPTION_ID":"11111111-1111-1111-1111-111111111111","AZURE_TENANT_ID":"22222222-2222-2222-2222-222222222222"}
 JSON
+  export REGISTERED_PROVIDERS
+  REGISTERED_PROVIDERS=$(jq -nc '["Microsoft.Authorization","Microsoft.Compute","Microsoft.ContainerRegistry",
+    "Microsoft.ContainerService","Microsoft.CognitiveServices","Microsoft.DBforPostgreSQL",
+    "Microsoft.Insights","Microsoft.KeyVault","Microsoft.ManagedIdentity","Microsoft.Network",
+    "Microsoft.OperationalInsights","Microsoft.PolicyInsights","Microsoft.Storage"] |
+    map({namespace:.,registrationState:"Registered"})')
+  export PROVIDERS_RESPONSE="$REGISTERED_PROVIDERS"
+  export NODE_RESPONSES="$BATS_TEST_DIRNAME/fixtures/diagnose/azure.json"
   cat >"$TOOLS/azd" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -27,7 +35,8 @@ case "$*" in
     mv "$AZD_STATE.next" "$AZD_STATE" ;;
   'env get-value KEY_VAULT_NAME') jq -r .KEY_VAULT_NAME "$AZD_STATE" ;;
   'provision --no-prompt')
-    [[ "$AZURE_RESOURCE_GROUP" == rg-fixture && "$AZURE_ENV_NAME" == test ]]
+    [[ "$AZURE_RESOURCE_GROUP" == "${EXPECTED_GROUP:-rg-fixture}" && "$AZURE_ENV_NAME" == test ]]
+    if [[ -n "${PROVISION_DELAY:-}" ]]; then sleep "$PROVISION_DELAY"; fi
     printf 'provision phase=%s\n' "$PROVISION_POSTGRES" >>"$TOOL_LOG"
     printf 'postgres params=%s,%s,%s secret=%s\n' "$POSTGRES_VERSION" "$POSTGRES_SKU_NAME" "$POSTGRES_SKU_TIER" "${POSTGRES_ADMIN_PASSWORD:+present}" >>"$TOOL_LOG"
     if [[ "${FAIL_PROVISION:-}" == true ]]; then
@@ -50,8 +59,25 @@ case "$*" in
   'account get-access-token '*)
     payload=$(printf '{"oid":"33333333-3333-3333-3333-333333333333","tid":"22222222-2222-2222-2222-222222222222"}' | base64 -w0 | tr '+/' '-_' | tr -d '=')
     printf '{"accessToken":"x.%s.x"}\n' "$payload" ;;
+  'provider list '*)
+    if [[ "${FAIL_PROVIDERS:-}" == true ]]; then printf 'PRIVATE-PROVIDER-ERROR\n' >&2; exit 7; fi
+    printf '%s\n' "$PROVIDERS_RESPONSE" ;;
+  'provider register '*)
+    [[ "${FAIL_PROVIDER_REGISTER:-}" != "$4" ]] || exit 7 ;;
+  'provider show '*)
+    jq -n --arg namespace "$4" --arg state "${PROVIDER_SHOW_STATE:-Registered}" \
+      '{namespace:$namespace,registrationState:$state}' ;;
   'bicep build '*) printf '{}\n' ;;
   'bicep version') printf 'Bicep fixture\n' ;;
+  'aks get-versions '*) jq -c .aks "$NODE_RESPONSES" ;;
+  'vm list-skus '*)
+    if [[ -n "${RESTRICT_REGION:-}" && "$*" == *"--location $RESTRICT_REGION "* ]]; then
+      jq -c '.skus | map(.restrictions=[{type:"Location"}])' "$NODE_RESPONSES"
+    else jq -c .skus "$NODE_RESPONSES"; fi ;;
+  'vm list-usage '*)
+    [[ "${FAIL_USAGE:-}" != true ]] || exit 7
+    if [[ -n "${USAGE_RESPONSE:-}" ]]; then printf '%s\n' "$USAGE_RESPONSE"
+    else jq -c .usage "$NODE_RESPONSES"; fi ;;
   'deployment group validate '*)
     while (( $# )); do
       if [[ "$1" == --parameters ]]; then cp "${2#@}" "$TEST_ROOT/validated-parameters.json"; break; fi
@@ -70,8 +96,10 @@ case "$*" in
   'resource show '*)
     jq -n --arg id "$4" --arg state "${RESOURCE_STATE:-Succeeded}" '{id:$id,properties:{provisioningState:$state}}' ;;
   'group exists '*)
-    if [[ -f "$TEST_ROOT/deleted" && "${DELETE_INCOMPLETE:-}" != true ]]; then printf 'false\n'
+    if [[ "${GROUP_MISSING:-}" == true && ! -f "$TEST_ROOT/created" ]] ||
+       [[ -f "$TEST_ROOT/deleted" && "${DELETE_INCOMPLETE:-}" != true ]]; then printf 'false\n'
     else printf 'true\n'; fi ;;
+  'group create '*) touch "$TEST_ROOT/created" ;;
   'group delete '*)
     [[ "${FAIL_DELETE:-}" != true ]] || exit 7
     touch "$TEST_ROOT/deleted" ;;
@@ -97,12 +125,125 @@ esac
 STUB
 }
 
+@test "opt-in group creation requires consent and validates the new default group before provisioning" {
+  export GROUP_MISSING=true EXPECTED_GROUP=rg-ethel FAIL_USAGE=true
+  jq 'del(.AZURE_RESOURCE_GROUP)' "$AZD_STATE" >"$AZD_STATE.next"
+  mv "$AZD_STATE.next" "$AZD_STATE"
+  run "$CLI" provision --create-resource-group --location swedencentral --skip-postgres
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'Create the resource group and billable infrastructure in rg-ethel'* ]]
+  ! grep -Eq '^az group create|^azd (env set|provision)' "$TOOL_LOG"
+
+  export FAIL_VALIDATE=true
+  run "$CLI" provision --create-resource-group --location swedencentral --skip-postgres --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Resource group rg-ethel created. It is not rolled back'* ]]
+  ! grep -Eq '^azd (env set|provision)' "$TOOL_LOG"
+  unset FAIL_VALIDATE
+
+  run "$CLI" provision --create-resource-group --location swedencentral --skip-postgres --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Azure will enforce quota during provisioning'* ]]
+  [ "$(grep -c '^az group create --name rg-ethel --location swedencentral ' "$TOOL_LOG")" -eq 1 ]
+  awk '/^az group create/ {create=NR}
+       /^az deployment group validate .*--resource-group rg-ethel / {validate=NR}
+       /^azd env set AZURE_RESOURCE_GROUP rg-ethel$/ {save=NR}
+       /^azd provision/ {provision=NR}
+       END {exit !(create && create<validate && validate<save && save<provision)}' "$TOOL_LOG"
+  jq -e '.AZURE_RESOURCE_GROUP == "rg-ethel"' "$AZD_STATE"
+}
+
+@test "resource group opt-in reuses an existing prefix target and rejects invalid prefixes or stale vault state" {
+  run "$CLI" provision --create-resource-group --project-prefix 'Invalid!' --yes
+  [ "$status" -eq 2 ]
+  ! grep -q '^az group ' "$TOOL_LOG"
+  jq '.KEY_VAULT_NAME="kv-fixture"' "$AZD_STATE" >"$AZD_STATE.next"
+  mv "$AZD_STATE.next" "$AZD_STATE"
+  run "$CLI" provision --create-resource-group --project-prefix retry --yes --skip-postgres
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'Select a fresh azd environment'* ]]
+  ! grep -Eq '^az group create|^azd (env set|provision)' "$TOOL_LOG"
+  jq 'del(.KEY_VAULT_NAME)' "$AZD_STATE" >"$AZD_STATE.next"
+  mv "$AZD_STATE.next" "$AZD_STATE"
+
+  export EXPECTED_GROUP=rg-retry
+  run "$CLI" provision --create-resource-group --project-prefix retry --yes --skip-postgres
+  [ "$status" -eq 0 ]
+  ! grep -q '^az group create' "$TOOL_LOG"
+  jq -e '.AZURE_RESOURCE_GROUP == "rg-retry"' "$AZD_STATE"
+}
+
+@test "reported vCPU shortfall blocks provisioning before resource group creation" {
+  export GROUP_MISSING=true
+  export USAGE_RESPONSE='[{"name":{"value":"cores"},"limit":"10","currentValue":"9"}]'
+  run "$CLI" provision --create-resource-group --yes --skip-postgres
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'regional vCPU quota: 1 vCPUs available'* ]]
+  ! grep -Eq '^az group create|^azd (env set|provision)' "$TOOL_LOG"
+}
+
+@test "restricted node error identifies the effective region and a location override changes the check" {
+  export RESTRICT_REGION=switzerlandnorth GROUP_MISSING=true
+  jq '.AZURE_LOCATION="switzerlandnorth"' "$AZD_STATE" >"$AZD_STATE.next"
+  mv "$AZD_STATE.next" "$AZD_STATE"
+  run "$CLI" provision --create-resource-group --skip-postgres --yes
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'Node prerequisites blocked provisioning in switzerlandnorth.'* ]]
+  [[ "$output" == *'diagnose --location switzerlandnorth'* ]]
+  ! grep -Eq '^az group create|^azd (env set|provision)' "$TOOL_LOG"
+
+  run "$CLI" provision --create-resource-group --skip-postgres --location swedencentral
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'billable infrastructure in rg-ethel'* ]]
+  ! grep -Eq '^az group create|^azd (env set|provision)' "$TOOL_LOG"
+}
+
+@test "compiled infrastructure preserves the required AKS API subnet delegation on redeployment" {
+  command -v bicep >/dev/null || skip "Standalone Bicep CLI is required for template regression checks."
+  run bicep build "$TEST_ROOT/infra/main.bicep" --stdout
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | jq -e '
+    [.. | objects | select(.type? == "Microsoft.Network/virtualNetworks") |
+      .properties.subnets[]] as $subnets |
+    [$subnets[] | select(.name == "aks-api")] |
+    length == 1 and
+    any(.[0].properties.delegations[]; .properties.serviceName == "Microsoft.ContainerService/managedClusters")
+  '
+}
+
+@test "compiled infrastructure carries custom shared SKUs and uses the bootstrap principal as PostgreSQL administrator" {
+  command -v bicep >/dev/null || skip "Standalone Bicep CLI is required for template regression checks."
+  local config="$TEST_ROOT/config/settings.json"
+  jq '.data.ACR_SKU_NAME = "Premium" | .data.KEY_VAULT_SKU_NAME = "premium" |
+    .data.STORAGE_SKU_NAME = "Standard_ZRS" | .data.STORAGE_ACCESS_TIER = "Cool"' "$config" >"$config.next"
+  mv "$config.next" "$config"
+  run bicep build "$TEST_ROOT/infra/main.bicep" --stdout
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | jq -e '
+    def deployment($name): .resources[] | select(.name == $name);
+    def configured($key; $expected; $actual):
+      any(.variables[] | objects; .data[$key] == $expected) and
+      ($actual | endswith("." + $key + "]"));
+    (deployment("shared") | .properties.template |
+      (.resources | INDEX(.type)) as $resources |
+      configured("ACR_SKU_NAME"; "Premium"; $resources["Microsoft.ContainerRegistry/registries"].sku.name) and
+      configured("KEY_VAULT_SKU_NAME"; "premium"; $resources["Microsoft.KeyVault/vaults"].properties.sku.name) and
+      configured("STORAGE_SKU_NAME"; "Standard_ZRS"; $resources["Microsoft.Storage/storageAccounts"].sku.name) and
+      configured("STORAGE_ACCESS_TIER"; "Cool"; $resources["Microsoft.Storage/storageAccounts"].properties.accessTier)) and
+    (deployment("postgres") | .properties |
+      (.parameters.bootstrapIdentityPrincipalId.value | endswith(".outputs.bootstrapIdentityPrincipalId.value]")) and
+      any(.template.resources[] | select(.type == "Microsoft.DBforPostgreSQL/flexibleServers/administrators");
+        .name | contains("bootstrapIdentityPrincipalId")))
+  '
+}
+
 @test "provision applies defaults and orders dependencies secret storage and PostgreSQL internally" {
   export AZURE_RESOURCE_GROUP=rg-stale AZURE_SUBSCRIPTION_ID=stale AZURE_TENANT_ID=stale
   run "$CLI" provision --yes --no-progress
   [ "$status" -eq 0 ]
   [[ "$output" == *'not a working application deployment'* ]]
-  jq -e '.AZURE_LOCATION == "westeurope" and .AKS_KUBERNETES_VERSION == "1.36" and
+  [[ "$output" == *'|  + Check Azure target and settings'*'|  + Validate infrastructure'*'|  + Save deployment settings'*'|  + Provision dependencies'*'|  + Prepare PostgreSQL secret'*'|  + Provision infrastructure'*'|  + Verify deployed resources'* ]]
+  jq -e '.AZURE_LOCATION == "switzerlandnorth" and .AKS_KUBERNETES_VERSION == "1.36" and
     .PROVISION_POSTGRES == "true" and
     .POSTGRES_ADMIN_PASSWORD == "akvs://11111111-1111-1111-1111-111111111111/kv-fixture/postgres-admin-password"' "$AZD_STATE"
   [ "$(grep '^provision phase=' "$TOOL_LOG")" = "$(printf 'provision phase=false\nprovision phase=true')" ]
@@ -120,6 +261,7 @@ STUB
   : >"$TOOL_LOG"
   run "$CLI" provision --yes --no-progress --postgres-sku-name Standard_D4s_v3
   [ "$status" -eq 0 ]
+  [[ "$output" == *'|  - Provision dependencies (skipped)'*'|  + Prepare PostgreSQL secret'* ]]
   cmp "$VAULT_SECRET" "$TEST_ROOT/original-secret"
   ! grep -q 'keyvault secret set\|phase=false' "$TOOL_LOG"
   [ "$(grep -c '^provision phase=true$' "$TOOL_LOG")" -eq 1 ]
@@ -145,6 +287,8 @@ STUB
   run "$CLI" provision --yes --no-progress
   [ "$status" -eq 1 ]
   [[ "$output" == *"$PROVISION_STDOUT"* && "$output" == *"$PROVISION_STDERR"* ]]
+  [[ "$output" == *'|  ! Provision dependencies (interrupted or failed)'* ]]
+  [[ "$output" != *'|  + Provision dependencies'* && "$output" != *'|  + Verify deployed resources'* ]]
   [[ "$output" == *'azd exited with code 7'* && "$output" == *'No further lifecycle steps were attempted'* ]]
   [ "$(grep '^provision phase=' "$TOOL_LOG")" = 'provision phase=false' ]
   ! grep -q 'keyvault secret\|deployment group show' "$TOOL_LOG"
@@ -163,6 +307,55 @@ STUB
   [[ "$output" != *'Infrastructure provisioning completed'* ]]
 }
 
+@test "provision timeline skips PostgreSQL stages when omitted" {
+  run "$CLI" provision --yes --no-progress --skip-postgres
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'|  - Provision dependencies (skipped)'*'|  - Prepare PostgreSQL secret (skipped)'*'|  + Provision infrastructure'*'|  + Verify deployed resources'* ]]
+}
+
+@test "interactive provisioning uses styled steps and keeps a plain no-color fallback" {
+  run env -u NO_COLOR TERM=xterm-256color script -qec \
+    'stty cols 100 rows 30; "$CLI" provision --yes --skip-postgres --no-progress' /dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'INFRASTRUCTURE  /  PROVISION'* && "$output" == *'✓  Provision infrastructure'* && "$output" == *'–  Prepare PostgreSQL secret (skipped)'* ]]
+  [[ "$output" == *$'\033['* ]]
+  run env TERM=xterm-256color script -qec \
+    'stty cols 100 rows 30; "$CLI" provision --yes --skip-postgres --no-progress --no-color' /dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'|  + Provision infrastructure'* ]]
+  ! printf '%s' "$output" | grep -qE $'\033\\[[0-9;]*(38|48|91|92|93)[;m:]'
+}
+
+@test "[heavy] interactive provisioning animates only when progress is enabled" {
+  export PROVISION_DELAY=1
+  run env -u NO_COLOR TERM=xterm-256color script -qec \
+    'stty cols 100 rows 30; "$CLI" provision --yes --skip-postgres' /dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Provisioning infrastructure without PostgreSQL'* ]]
+  printf '%s' "$output" | grep -qE '[⣽⣻⢿⡿⣟⣯⣷⣾]'
+  run env -u NO_COLOR TERM=xterm-256color script -qec \
+    'stty cols 100 rows 30; "$CLI" provision --yes --skip-postgres --no-progress' /dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'│     Provisioning infrastructure without PostgreSQL'* ]]
+  ! printf '%s' "$output" | grep -qE '[⣽⣻⢿⡿⣟⣯⣷⣾]'
+}
+
+@test "provision emits ordered timeline events to the UI without duplicate progress logs" {
+  export AZETHEL_TUI_SOCKET=fixture
+  run "$CLI" provision --yes --no-progress --skip-postgres
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'AZETHEL_TIMELINE\tplan\ttarget\tCheck Azure target and settings'* ]]
+  [[ "$output" == *$'AZETHEL_TIMELINE\tskip\tsecret\tPrepare PostgreSQL secret'* ]]
+  [[ "$output" == *$'AZETHEL_TIMELINE\tstart\tdeploy\tProvision infrastructure'*$'AZETHEL_TIMELINE\tdone\tdeploy\tProvision infrastructure'*$'AZETHEL_TIMELINE\tstart\tverify\tVerify deployed resources'* ]]
+  [[ "$output" != *$'AZETHEL_PROGRESS\t'* ]]
+
+  export FAIL_PROVISION=true
+  run "$CLI" provision --yes --no-progress --skip-postgres
+  [ "$status" -eq 1 ]
+  [[ "$output" == *$'AZETHEL_TIMELINE\tfail\tdeploy\tProvision infrastructure'* ]]
+  [[ "$output" != *$'AZETHEL_TIMELINE\tdone\tdeploy\tProvision infrastructure'* ]]
+}
+
 @test "validation failures and mismatched identities stop provisioning before any mutations" {
   export FAIL_VALIDATE=true
   run "$CLI" provision --yes
@@ -179,6 +372,83 @@ STUB
   [ "$status" -eq 2 ]
   [[ "$output" == *'matching Azure CLI and azd deployment identities'* ]]
   ! grep -q '^azd env set\|^azd provision\|^az keyvault secret' "$TOOL_LOG"
+}
+
+@test "provision registers missing required providers after confirmation and before environment changes" {
+  export PROVIDERS_RESPONSE
+  PROVIDERS_RESPONSE=$(jq -nc '["Microsoft.Authorization","Microsoft.Compute","Microsoft.ContainerRegistry",
+    "Microsoft.ContainerService","Microsoft.CognitiveServices","Microsoft.DBforPostgreSQL",
+    "Microsoft.Insights","Microsoft.KeyVault","Microsoft.ManagedIdentity","Microsoft.Network",
+    "Microsoft.OperationalInsights","Microsoft.PolicyInsights","Microsoft.Storage"] |
+    map({namespace:.,registrationState:(if . == "Microsoft.PolicyInsights" or
+      . == "Microsoft.DBforPostgreSQL" then "NotRegistered"
+      elif . == "Microsoft.CognitiveServices" then "Registering"
+      else "Registered" end)})')
+  cp "$AZD_STATE" "$TEST_ROOT/before.json"
+  run "$CLI" provision --yes --skip-postgres
+  [ "$status" -eq 0 ]
+  [ "$(grep '^az provider register ' "$TOOL_LOG")" = "$(printf '%s\n' \
+    'az provider register --namespace Microsoft.CognitiveServices --subscription 11111111-1111-1111-1111-111111111111 --wait' \
+    'az provider register --namespace Microsoft.DBforPostgreSQL --subscription 11111111-1111-1111-1111-111111111111 --wait' \
+    'az provider register --namespace Microsoft.PolicyInsights --subscription 11111111-1111-1111-1111-111111111111 --wait')" ]
+  [ "$(grep -c '^az provider show ' "$TOOL_LOG")" -eq 3 ]
+  awk '/az provider register/ { register=NR } /azd env set AZURE_LOCATION/ { save=NR }
+    /azd provision/ { deploy=NR } END { exit !(register < save && save < deploy) }' "$TOOL_LOG"
+  [[ "$output" == *'|  + Register required Azure resource providers'* ]]
+  awk '/\|  > Register required Azure resource providers/ { start=NR }
+    /\|  \+ Register required Azure resource providers/ { done=NR }
+    /\|  > Save deployment settings/ { save=NR }
+    END { exit !(start && start < done && done < save) }' <<<"$output"
+
+  : >"$TOOL_LOG"
+  run "$CLI" validate --skip-postgres
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'One or more required Azure resource providers are not registered'* ]]
+  ! grep -Eq '^azd env set|^azd provision|^az deployment|^az provider register' "$TOOL_LOG"
+}
+
+@test "unverifiable PolicyInsights metadata and query failures never start deployment" {
+  local response
+  for response in null '[]' 'malformed PRIVATE-PROVIDER-ERROR'; do
+    export PROVIDERS_RESPONSE="$response"
+    run "$CLI" provision --yes --skip-postgres
+    [ "$status" -eq 2 ]
+    [[ "$output" == *'Cannot safely verify the required Azure resource providers'* && "$output" != *PRIVATE-PROVIDER-ERROR* ]]
+  done
+  for response in Unregistering Unknown; do
+    export PROVIDERS_RESPONSE
+    PROVIDERS_RESPONSE=$(jq -c --arg state "$response" \
+      'map(if .namespace == "Microsoft.PolicyInsights" then .registrationState=$state else . end)' \
+      <<<"$REGISTERED_PROVIDERS")
+    run "$CLI" provision --yes --skip-postgres
+    [ "$status" -eq 2 ]
+    [[ "$output" == *'Cannot safely verify the required Azure resource providers'* ]]
+  done
+  export FAIL_PROVIDERS=true
+  run "$CLI" provision --yes --skip-postgres
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Checking required Azure resource provider registrations failed'* && "$output" != *PRIVATE-PROVIDER-ERROR* ]]
+  ! grep -Eq '^azd env set|^azd provision --no-prompt|^az deployment group (create|start)|^az keyvault|^az provider register' "$TOOL_LOG"
+
+  unset FAIL_PROVIDERS
+  PROVIDERS_RESPONSE=$(jq -c 'map(if .namespace == "Microsoft.PolicyInsights" then
+    .registrationState="NotRegistered" else . end)' <<<"$REGISTERED_PROVIDERS")
+  export PROVIDERS_RESPONSE
+  export FAIL_PROVIDER_REGISTER=Microsoft.PolicyInsights
+  : >"$TOOL_LOG"
+  run "$CLI" provision --yes --skip-postgres
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Registering Azure resource provider Microsoft.PolicyInsights (waiting for completion) failed'* ]]
+  ! grep -Eq '^azd env set|^azd provision --no-prompt|^az deployment group (create|start)' "$TOOL_LOG"
+
+  unset FAIL_PROVIDER_REGISTER
+  export PROVIDERS_RESPONSE='[{"namespace":"Microsoft.Authorization","registrationState":"NotRegistered"},{"namespace":"Microsoft.Compute","registrationState":"Registered"},{"namespace":"Microsoft.ContainerRegistry","registrationState":"Registered"},{"namespace":"Microsoft.ContainerService","registrationState":"Registered"},{"namespace":"Microsoft.CognitiveServices","registrationState":"Registered"},{"namespace":"Microsoft.DBforPostgreSQL","registrationState":"Registered"},{"namespace":"Microsoft.Insights","registrationState":"Registered"},{"namespace":"Microsoft.KeyVault","registrationState":"Registered"},{"namespace":"Microsoft.ManagedIdentity","registrationState":"Registered"},{"namespace":"Microsoft.Network","registrationState":"Registered"},{"namespace":"Microsoft.OperationalInsights","registrationState":"Registered"},{"namespace":"Microsoft.PolicyInsights","registrationState":"Registered"},{"namespace":"Microsoft.Storage","registrationState":"Registered"}]'
+  export PROVIDER_SHOW_STATE=Registering
+  : >"$TOOL_LOG"
+  run "$CLI" provision --yes --skip-postgres
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Azure did not confirm Microsoft.Authorization registration'* ]]
+  ! grep -Eq '^azd env set|^azd provision --no-prompt|^az deployment group (create|start)' "$TOOL_LOG"
 }
 
 @test "deployed validation checks live resources and rejects failed provisioning state" {

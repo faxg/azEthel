@@ -31,6 +31,9 @@ var tasks = []task{
 
 type tickMsg time.Time
 type nativeDone struct{ err error }
+type timelineStep struct {
+	id, label, status string
+}
 
 type model struct {
 	root, socket, binary string
@@ -47,6 +50,8 @@ type model struct {
 	frame                int
 	noProgress, noColor  bool
 	logs                 []string
+	timeline             []timelineStep
+	timelineDetail       string
 	content, outcome     string
 	statuses             map[string]string
 	ready                bool
@@ -113,6 +118,7 @@ func (m *model) openForm(p prompt, accept func(string) tea.Cmd, abort func()) {
 func (m *model) startTask(id string) tea.Cmd {
 	m.active, m.screen = id, "task"
 	m.logs, m.content, m.outcome, m.scroll = nil, "", "", 0
+	m.timeline, m.timelineDetail = nil, ""
 	m.cancelling = false
 	if id == "deprovision" {
 		m.invalidatePreflight()
@@ -225,6 +231,11 @@ func (m *model) finish(result doneMsg) {
 	if result.err != nil {
 		m.outcome = "Needs attention"
 		m.content += "\nCommand result: " + clean(result.err.Error())
+		for i := range m.timeline {
+			if m.timeline[i].status == "running" {
+				m.timeline[i].status = "failed"
+			}
+		}
 	}
 	if m.active == "diagnose" {
 		m.ready = result.err == nil && result.report != nil && result.report.Ready
@@ -250,6 +261,33 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.logs = append(m.logs, string(msg))
 		if len(m.logs) > 200 {
 			m.logs = m.logs[len(m.logs)-200:]
+		}
+	case timelineMsg:
+		if m.active != "provision" || !m.busy {
+			break
+		}
+		if msg.action == "plan" {
+			m.timeline = append(m.timeline, timelineStep{msg.id, msg.label, "pending"})
+		} else if msg.action == "detail" {
+			m.timelineDetail = msg.label
+		} else {
+			for i := range m.timeline {
+				if m.timeline[i].id == msg.id {
+					switch msg.action {
+					case "start":
+						m.timeline[i].status = "running"
+						m.timelineDetail = ""
+					case "done":
+						m.timeline[i].status = "done"
+						m.timelineDetail = ""
+					case "skip":
+						m.timeline[i].status = "skipped"
+					case "fail":
+						m.timeline[i].status = "failed"
+					}
+					break
+				}
+			}
 		}
 	case tickMsg:
 		if m.busy && !m.noProgress {
@@ -474,14 +512,21 @@ func (m *model) View() tea.View {
 				status = "Cancelling - waiting for child cleanup"
 			}
 			fmt.Fprintf(&body, "%s (%s elapsed)\n\n", status, time.Since(m.started).Truncate(time.Second))
-			start := max(0, len(m.logs)-max(1, bodyHeight-3))
+			if m.active == "provision" && len(m.timeline) > 0 {
+				body.WriteString(m.renderTimeline())
+			}
+			start := max(0, len(m.logs)-max(1, bodyHeight-3-len(m.timeline)-2))
 			body.WriteString(strings.Join(m.logs[start:], "\n"))
 			footer = "Esc cancels; Azure changes remain"
 		} else {
 			body.WriteString(m.outcome + "\n\n")
+			if m.active == "provision" && len(m.timeline) > 0 {
+				body.WriteString(m.renderTimeline() + "\n")
+			}
 			if len(m.logs) > 0 {
 				body.WriteString(strings.Join(m.logs, "\n") + "\n\n")
 			}
+
 			body.WriteString(m.content)
 			footer = "Up/Down scroll  Enter next  r retry  Esc home"
 		}
@@ -508,6 +553,14 @@ func (m *model) View() tea.View {
 	}
 	lines := strings.Split(ansi.Hardwrap(clean(body.String()), width, true), "\n")
 	offset := min(m.scroll, max(0, len(lines)-bodyHeight))
+	if m.busy && m.active == "provision" && m.form == nil {
+		for i, line := range lines {
+			if strings.Contains(line, m.timelineActiveMarker()) {
+				offset = min(max(0, i-bodyHeight/2), max(0, len(lines)-bodyHeight))
+				break
+			}
+		}
+	}
 	if m.form != nil || m.screen == "home" || m.screen == "workflow" {
 		selected := 0
 		for i, line := range lines {
@@ -515,6 +568,7 @@ func (m *model) View() tea.View {
 				selected = i
 				break
 			}
+
 		}
 		offset = max(0, selected-bodyHeight+1)
 		offset = min(offset, max(0, len(lines)-bodyHeight))
@@ -527,7 +581,23 @@ func (m *model) View() tea.View {
 	for i, line := range visible {
 		switch {
 		case strings.HasPrefix(line, "> "):
+			visible[i] = m.color("1;96;48;5;236", line)
+		case strings.HasPrefix(line, "│") && strings.Contains(line, m.timelineActiveMarker()):
 			visible[i] = m.color("1;96", line)
+		case strings.HasPrefix(line, "│") && strings.Contains(line, "✓"):
+			visible[i] = m.color("1;92", line)
+		case strings.HasPrefix(line, "│") && strings.Contains(line, "✕"):
+			visible[i] = m.color("1;91", line)
+		case strings.HasPrefix(line, "│"):
+			visible[i] = m.color("2", line)
+		case (strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "` ")) && strings.Contains(line, "[>]"):
+			visible[i] = m.color("1;96", line)
+		case (strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "` ")) && strings.Contains(line, "[+]"):
+			visible[i] = m.color("1;92", line)
+		case (strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "` ")) && strings.Contains(line, "[!]"):
+			visible[i] = m.color("1;91", line)
+		case (strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "` ")) && strings.Contains(line, "[-]"):
+			visible[i] = m.color("2", line)
 		case strings.HasPrefix(line, "PASS"), strings.Contains(line, "[Completed]"):
 			visible[i] = m.color("1;92", line)
 		case strings.HasPrefix(line, "FAIL"), strings.HasPrefix(line, "Needs attention"), strings.Contains(line, "[Needs attention]"):
@@ -554,18 +624,76 @@ func (m *model) View() tea.View {
 	return view
 }
 
+func (m *model) renderTimeline() string {
+	var out strings.Builder
+	for i, step := range m.timeline {
+		if !m.noColor {
+			marker := "○"
+			switch step.status {
+			case "running":
+				marker = m.timelineActiveMarker()
+			case "done":
+				marker = "✓"
+			case "skipped":
+				marker = "–"
+			case "failed":
+				marker = "✕"
+			}
+			fmt.Fprintf(&out, "│  %s  %s", marker, step.label)
+			if step.status == "skipped" {
+				out.WriteString("  · skipped")
+			} else if step.status == "failed" {
+				out.WriteString("  · failed or interrupted")
+			}
+			out.WriteByte('\n')
+			if step.status == "running" && m.timelineDetail != "" {
+				fmt.Fprintf(&out, "│     %s\n", m.timelineDetail)
+			}
+			continue
+		}
+		marker := "[ ]"
+		switch step.status {
+		case "running":
+			marker = "[>]"
+		case "done":
+			marker = "[+]"
+		case "skipped":
+			marker = "[-]"
+		case "failed":
+			marker = "[!]"
+		}
+		connector := "|"
+		if i == len(m.timeline)-1 {
+			connector = "`"
+		}
+		fmt.Fprintf(&out, "%s %s %s", connector, marker, step.label)
+		if step.status == "skipped" {
+			out.WriteString(" (skipped)")
+		} else if step.status == "failed" {
+			out.WriteString(" (failed or interrupted)")
+		}
+		out.WriteByte('\n')
+		if step.status == "running" && m.timelineDetail != "" {
+			fmt.Fprintf(&out, "|     %s\n", m.timelineDetail)
+		}
+	}
+	return out.String()
+}
+
+func (m *model) timelineActiveMarker() string {
+	if m.noColor {
+		return "[>]"
+	}
+	if m.noProgress || m.cancelling {
+		return "◉"
+	}
+	return []string{"◐", "◓", "◑", "◒"}[m.frame%4]
+}
+
 func (m *model) header(width, height int) []string {
 	var lines []string
-	if width >= 45 && height >= 22 {
-		for _, line := range []string{
-			"              _____ _   _          _",
-			"   __ _ ____ | ____| |_| |__   ___| |",
-			"  / _` |_  / |  _| | __| '_ \\ / _ \\ |",
-			" | (_| |/ /  | |___| |_| | | |  __/ |",
-			"  \\__,_/___| |_____|\\__|_| |_|\\___|_|",
-		} {
-			lines = append(lines, m.color("1;96", line))
-		}
+	if width >= 45 {
+		lines = append(lines, m.color("1;96", "azEthel")+m.color("2", "  /  AZURE WORKSPACE"))
 	} else {
 		lines = append(lines, m.color("1;96", ansi.Truncate("azEthel", width, "")))
 	}

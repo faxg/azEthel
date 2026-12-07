@@ -2,10 +2,89 @@
 # Shared CLI state is supplied by the dispatcher.
 # shellcheck disable=SC2154
 
+provision_timeline_event() {
+  local action=$1 id=$2 label=${3:-}
+  [[ "${command_name:-}" == provision ]] || return 0
+  if [[ -n "${AZETHEL_TUI_SOCKET:-}" ]]; then
+    printf 'AZETHEL_TIMELINE\t%s\t%s\t%s\n' "$action" "$id" "$label"
+  elif [[ "$rich" == true && -z "${NO_COLOR:-}" ]]; then
+    case "$action" in
+      start) gum style --bold --foreground 81 "│  ◉  $label" ;;
+      done) gum style --foreground 42 "│  ✓  $label" ;;
+      skip) gum style --foreground 245 "│  –  $label (skipped)" ;;
+      fail) gum style --bold --foreground 203 "│  ✕  $label (interrupted or failed)" ;;
+    esac
+  else
+    case "$action" in
+      start) printf '|  > %s\n' "$label" ;;
+      done) printf '|  + %s\n' "$label" ;;
+      skip) printf '|  - %s (skipped)\n' "$label" ;;
+      fail) printf '|  ! %s (interrupted or failed)\n' "$label" ;;
+    esac
+  fi
+}
+
+provision_timeline_init() {
+  [[ "$command_name" == provision ]] || return 0
+  local record label
+  if [[ -z "${AZETHEL_TUI_SOCKET:-}" ]]; then
+    if [[ "$rich" == true && -z "${NO_COLOR:-}" ]]; then
+      gum style --bold --foreground 81 '  INFRASTRUCTURE  /  PROVISION'
+      gum style --foreground 245 '  Progress follows the actual deployment phases.'
+      gum style --foreground 245 '│'
+    else printf '%s\n' 'Infrastructure provisioning'; fi
+  fi
+  while IFS='|' read -r record label; do
+    provision_timeline_event plan "$record" "$label"
+  done <<'STEPS'
+target|Check Azure target and settings
+validate|Validate infrastructure
+providers|Register required Azure resource providers
+settings|Save deployment settings
+dependencies|Provision dependencies
+secret|Prepare PostgreSQL secret
+deploy|Provision infrastructure
+verify|Verify deployed resources
+STEPS
+}
+
+provision_timeline_start() {
+  [[ "$command_name" == provision ]] || return 0
+  timeline_id=$1 timeline_label=$2
+  provision_timeline_event start "$timeline_id" "$timeline_label"
+}
+
+provision_timeline_done() {
+  [[ "$command_name" == provision ]] || return 0
+  provision_timeline_event done "$timeline_id" "$timeline_label"
+  timeline_id='' timeline_label=''
+}
+
+provision_timeline_skip() {
+  provision_timeline_event skip "$1" "$2"
+}
+
+provision_timeline_exit() {
+  local status=$1
+  if [[ "$status" != 0 && -n "${timeline_id:-}" ]]; then
+    provision_timeline_event fail "$timeline_id" "$timeline_label"
+  fi
+}
+
 provision_run() {
   local seconds=$1 title=$2 stream
   shift 2
-  printf '%s\n' "$title"
+  if [[ "$command_name" == provision && -n "${AZETHEL_TUI_SOCKET:-}" ]]; then
+    provision_timeline_event detail "${timeline_id:-}" "$title"
+  elif [[ "$command_name" == provision && "$rich" == true && -z "${NO_COLOR:-}" ]]; then
+    if [[ "$no_progress" == true || ! -t 2 ]]; then
+      gum style --foreground 245 "│     $title"
+    fi
+  elif [[ "$command_name" == provision ]]; then
+    printf '|    %s\n' "$title"
+  else
+    printf '%s\n' "$title"
+  fi
   if ! RUN_TITLE="$title" run_capture "$work/provision.out" "$seconds" "$@"; then
     # Do not replay other calls: their output can contain credentials.
     if [[ "$1" == azd && "${2:-}" == provision && ( -s "$work/provision.out" || -s "$work/command.err" ) ]]; then
@@ -32,8 +111,9 @@ provision_context() {
   settings_load
   [[ -z "$SETTINGS_ERROR" ]] || die 1 "$SETTINGS_ERROR"
   [[ -n "${env_values[AZURE_ENV_NAME]:-}" ]] || die 2 "Select an azd environment first: azd env new <name> or azd env select <name>."
-  [[ -n "${env_values[AZURE_RESOURCE_GROUP]:-}" ]] ||
-    die 2 "Set AZURE_RESOURCE_GROUP in the selected azd environment first."
+  if [[ "$create_resource_group" != true && -z "${env_values[AZURE_RESOURCE_GROUP]:-}" ]]; then
+    die 2 "Set AZURE_RESOURCE_GROUP in the selected azd environment first, or use provision --create-resource-group."
+  fi
   provision_run 30 "Verifying the selected Azure context" az account show --output json --only-show-errors
   jq -e -L "$root/scripts/filters" \
     --arg subscription "${env_values[AZURE_SUBSCRIPTION_ID]-}" --arg tenant "${env_values[AZURE_TENANT_ID]-}" '
@@ -42,19 +122,33 @@ provision_context() {
     die 2 "Select matching AZURE_SUBSCRIPTION_ID and AZURE_TENANT_ID in azd and the active Azure CLI context; run diagnose --check-azure."
 }
 
+provision_confirm() {
+  local action='Create billable infrastructure'
+  [[ "$1" != true ]] || action='Create the resource group and billable infrastructure'
+  local prompt="$action in ${env_values[AZURE_RESOURCE_GROUP]} (${env_values[AZURE_SUBSCRIPTION_ID]}, ${settings[AZURE_LOCATION]}; applications are not deployed)?"
+  [[ "$yes" != true ]] || return 0
+  [[ "$rich" == true && -t 0 ]] ||
+    die 2 "$prompt Run interactively or rerun with --yes to confirm."
+  gum confirm "$prompt" || exit 130
+}
+
+provision_check_nodes() {
+  local name status detail failure=''
+  diagnose_node_prerequisites "$1" "${settings[AZURE_LOCATION]}"
+  while IFS= read -r -d '' name && IFS= read -r -d '' status && IFS= read -r -d '' detail; do
+    case "$status:$name" in
+      PASS:*) ;;
+      UNKNOWN:*'vCPU quota') printf 'Warning: %s: %s Azure will enforce quota during provisioning.\n' "$name" "$detail" >&2 ;;
+      *) failure+=" $name: $detail" ;;
+    esac
+  done <"$work/checks.records"
+  [[ -z "$failure" ]] || die 2 "Node prerequisites blocked provisioning in ${settings[AZURE_LOCATION]}.$failure Run ./azethel diagnose --location ${settings[AZURE_LOCATION]} for details, or select a suitable region with --location."
+}
+
 provision_validate() {
-  local postgres=$1 password='{"value":""}'
-  if [[ "$postgres" == true ]]; then
-    password='{"value":"PreviewOnly123!NotARealPassword"}'
-  fi
-  jq -n --arg name "${env_values[AZURE_ENV_NAME]}" \
-    --arg location "${settings[AZURE_LOCATION]}" --arg aks "${settings[AKS_KUBERNETES_VERSION]}" \
-    --arg version "${settings[POSTGRES_VERSION]}" --arg sku "${settings[POSTGRES_SKU_NAME]}" \
-    --arg tier "${settings[POSTGRES_SKU_TIER]}" --arg pg "$postgres" --argjson password "$password" \
-    '{parameters:{environmentName:{value:$name}, location:{value:$location},
-      kubernetesVersion:{value:$aks}, postgresVersion:{value:$version},
-      postgresSkuName:{value:$sku}, postgresSkuTier:{value:$tier},
-      provisionPostgres:{value:$pg}, postgresAdminPassword:$password}}' >"$work/validation-parameters.json"
+  local postgres=$1
+  settings_write_infrastructure_parameters "$postgres" "$work/validation-parameters.json" ||
+    die 1 "Cannot prepare infrastructure validation parameters."
   provision_run 180 "Validating infrastructure parameters and Azure deployment permissions (PostgreSQL: $postgres)" \
     az deployment group validate --subscription "${env_values[AZURE_SUBSCRIPTION_ID]}" \
     --resource-group "${env_values[AZURE_RESOURCE_GROUP]}" --template-file "$work/provision-template.json" \
@@ -62,6 +156,21 @@ provision_validate() {
   jq -e 'type == "object" and .error == null and .properties.error == null and
     .properties.provisioningState == "Succeeded"' "$work/provision.out" >/dev/null ||
     die 1 "Azure did not return a successful infrastructure validation; no further steps were attempted."
+}
+
+provision_register_providers() {
+  local namespace state
+  while IFS=$'\t' read -r namespace state; do
+    [[ "$state" == Registered ]] && continue
+    provision_run 3600 "Registering Azure resource provider $namespace (waiting for completion)" \
+      az provider register --namespace "$namespace" --subscription "$subscription" --wait
+    provision_run 120 "Verifying Azure resource provider $namespace registration" \
+      az provider show --namespace "$namespace" --subscription "$subscription" --output json --only-show-errors
+      jq -e --arg namespace "$namespace" \
+        '(.namespace | ascii_downcase) == ($namespace | ascii_downcase) and
+         .registrationState == "Registered"' "$work/provision.out" >/dev/null ||
+      die 1 "Azure did not confirm $namespace registration. Some earlier provider registrations may have completed; no environment settings or infrastructure deployment were attempted."
+  done < <(jq -r '.[] | [.namespace, .registrationState] | @tsv' "$work/provider-registration.json")
 }
 
 provision_deployed() {
@@ -99,7 +208,10 @@ provision_deployed() {
 }
 
 command_provision() {
-  local key line region_ok=false reference vault subscription
+  local key line region_ok=false reference vault subscription group saved_group group_missing=false postgres=true
+  local timeline_id='' timeline_label=''
+  provision_timeline_init
+  provision_timeline_start target 'Check Azure target and settings'
   provision_context
   if [[ "$command_name" == validate && "$skip_postgres_set" == false && "${env_values[PROVISION_POSTGRES]-}" == false ]]; then
     skip_postgres=true
@@ -112,6 +224,23 @@ command_provision() {
   report_init
   diagnose_identity "${env_values[AZURE_SUBSCRIPTION_ID]}" "${env_values[AZURE_TENANT_ID]}" ||
     die 2 "Cannot verify matching Azure CLI and azd deployment identities. Sign in to both with the same account/tenant and run diagnose."
+  provision_run 60 "Checking required Azure resource provider registrations" \
+    az provider list --subscription "${env_values[AZURE_SUBSCRIPTION_ID]}" --output json --only-show-errors
+  if ! jq -es -L "$root/scripts/filters" '
+      include "checks"; (if length == 1 then .[0] else null end) | provider_states |
+      length > 0 and all(.[]; .registrationState == "Registered" or
+        .registrationState == "NotRegistered" or .registrationState == "Registering")' \
+      "$work/provision.out" >/dev/null 2>&1; then
+    die 2 "Cannot safely verify the required Azure resource providers. Inspect az provider list for the selected subscription; no registrations, settings or resource deployments were attempted."
+  fi
+  jq -es -L "$root/scripts/filters" '
+    include "checks"; (if length == 1 then .[0] else null end) | provider_states' \
+    "$work/provision.out" >"$work/provider-registration.json" ||
+    die 2 "Cannot interpret Azure resource provider registration state; no registrations or resource deployments were attempted."
+  if [[ "$command_name" == validate ]] && ! jq -e 'all(.[]; .registrationState == "Registered")' \
+    "$work/provider-registration.json" >/dev/null; then
+    die 2 "One or more required Azure resource providers are not registered. Run ./azethel provision to register them after confirmation, or use ./azethel az provider register for a separate explicit registration."
+  fi
   reference=${env_values[POSTGRES_ADMIN_PASSWORD]-}
   if [[ "$command_name" == provision && "$skip_postgres" != true && -z "$reference" ]]; then
     require openssl
@@ -138,42 +267,70 @@ command_provision() {
   jq -e '. == true' "$work/provision-valid.json" >/dev/null ||
     die 2 "Invalid infrastructure settings; run ./azethel diagnose and correct version/SKU/tier selections."
   subscription=${env_values[AZURE_SUBSCRIPTION_ID]}
+  if [[ "$create_resource_group" == true ]]; then
+    [[ "${settings[PROJECT_PREFIX]}" =~ ^[a-z][a-z0-9-]{0,86}$ ]] ||
+      die 2 "The project prefix must start with a lowercase letter and contain only lowercase letters, digits and hyphens (at most 87 characters)."
+    group="rg-${settings[PROJECT_PREFIX]}"
+    saved_group=${env_values[AZURE_RESOURCE_GROUP]:-}
+    provision_run 60 "Checking resource group $group" az group exists \
+      --name "$group" --subscription "$subscription" --output json --only-show-errors
+    group_missing=$(jq -ers 'if . == [true] then "false" elif . == [false] then "true" else empty end' "$work/provision.out") ||
+      die 1 "Azure did not confirm whether $group exists. No resources or settings were changed."
+    if [[ "$group_missing" == true || "${group,,}" != "${saved_group,,}" ]] &&
+      [[ -n "${env_values[KEY_VAULT_NAME]:-}" || -n "$reference" ]]; then
+      die 2 "The selected azd environment has existing Key Vault deployment state. Select a fresh azd environment before targeting $group."
+    fi
+    env_values[AZURE_RESOURCE_GROUP]=$group
+  fi
+  if [[ "$command_name" == provision ]]; then
+    provision_check_nodes "$subscription"
+  fi
+  provision_timeline_done
+  provision_timeline_start validate 'Validate infrastructure'
   provision_run 20 "Checking the installed Bicep CLI" az bicep version
   [[ -s "$work/provision.out" ]] || die 1 "Install the Bicep CLI before provisioning."
   provision_run 60 "Compiling infrastructure before provisioning" \
     az bicep build --file "$root/infra/main.bicep" --stdout
   [[ -s "$work/provision.out" ]] || die 1 "Bicep compilation returned no template."
   cp "$work/provision.out" "$work/provision-template.json"
-  if [[ "$skip_postgres" == true ]]; then
-    # Omitted PostgreSQL settings must not block core-only validation.
-    settings[POSTGRES_VERSION]=${setting_defaults[POSTGRES_VERSION]}
-    settings[POSTGRES_SKU_NAME]=${setting_defaults[POSTGRES_SKU_NAME]}
-    settings[POSTGRES_SKU_TIER]=${setting_defaults[POSTGRES_SKU_TIER]}
-    provision_validate false
-  else
-    provision_validate true
+  [[ "$skip_postgres" != true ]] || postgres=false
+  if [[ "$group_missing" == true ]]; then
+    # Provider validation needs a resource group. Keep creation behind the same consent as deployment.
+    provision_confirm true
+    provision_run 120 "Creating resource group $group" az group create --name "$group" \
+      --location "${settings[AZURE_LOCATION]}" --subscription "$subscription" --output none --only-show-errors
+    printf 'Resource group %s created. It is not rolled back if later steps fail.\n' "$group"
   fi
+  provision_validate "$postgres"
+  provision_timeline_done
   if [[ "$command_name" == validate ]]; then
     if [[ "$deployed" == true ]]; then provision_deployed; fi
     printf '%s\n' 'Infrastructure validation passed using current settings. No resources or azd settings were changed. PostgreSQL uses an inert placeholder; secret access, live capacity and deployed service health are not verified.'
     return
   fi
 
-  if [[ "$yes" != true ]]; then
-    [[ "$rich" == true && -t 0 ]] ||
-      die 2 "Provision creates billable Azure resources but does not deploy applications. Review diagnose --check-azure and rerun with --yes to confirm."
-    gum confirm 'Create billable infrastructure in the selected azd environment (applications are not deployed)?' || exit 130
-  fi
+  [[ "$group_missing" == true ]] || provision_confirm false
+  provision_timeline_start providers 'Register required Azure resource providers'
+  provision_register_providers
+  provision_timeline_done
+  provision_timeline_start settings 'Save deployment settings'
   local -a keys=(AZURE_LOCATION AKS_KUBERNETES_VERSION)
   [[ $skip_postgres == true ]] || keys+=(POSTGRES_VERSION POSTGRES_SKU_NAME POSTGRES_SKU_TIER)
   export AZURE_SUBSCRIPTION_ID="$subscription" AZURE_TENANT_ID="${env_values[AZURE_TENANT_ID]}"
   export AZURE_ENV_NAME="${env_values[AZURE_ENV_NAME]}" AZURE_RESOURCE_GROUP="${env_values[AZURE_RESOURCE_GROUP]}"
+  if [[ "$create_resource_group" == true ]]; then
+    provision_set AZURE_RESOURCE_GROUP "$AZURE_RESOURCE_GROUP"
+  fi
   for key in "${keys[@]}"; do
     provision_set "$key" "${settings[$key]}"
     # azd loads environment variables before its .env; keep both sources aligned.
     export "$key=${settings[$key]}"
   done
+  provision_timeline_done
   if [[ "$skip_postgres" == true ]]; then
+    provision_timeline_skip dependencies 'Provision dependencies'
+    provision_timeline_skip secret 'Prepare PostgreSQL secret'
+    provision_timeline_start deploy 'Provision infrastructure'
     provision_set PROVISION_POSTGRES false
     export PROVISION_POSTGRES=false POSTGRES_ADMIN_PASSWORD=''
     export POSTGRES_VERSION="${setting_defaults[POSTGRES_VERSION]}" POSTGRES_SKU_NAME="${setting_defaults[POSTGRES_SKU_NAME]}"
@@ -183,13 +340,18 @@ command_provision() {
     if [[ -z "$reference" ]]; then
       vault=${env_values[KEY_VAULT_NAME]-}
       if [[ -z "$vault" ]]; then
+        provision_timeline_start dependencies 'Provision dependencies'
         provision_set PROVISION_POSTGRES false
         provision_set POSTGRES_ADMIN_PASSWORD ""
         export PROVISION_POSTGRES=false POSTGRES_ADMIN_PASSWORD=''
         provision_run 3600 "Provisioning PostgreSQL dependencies" azd provision --no-prompt
         provision_run 30 "Reading the provisioned Key Vault name" azd env get-value KEY_VAULT_NAME
         vault=$(cat "$work/provision.out")
+        provision_timeline_done
+      else
+        provision_timeline_skip dependencies 'Provision dependencies'
       fi
+      provision_timeline_start secret 'Prepare PostgreSQL secret'
       [[ "$vault" =~ ^[a-zA-Z][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]$ ]] ||
         die 1 "The selected environment has no valid KEY_VAULT_NAME after dependency provisioning."
       # List metadata only: a denied request must never be treated as an absent secret.
@@ -215,14 +377,22 @@ command_provision() {
         rm -- "$work/postgres-password"
       fi
       reference="akvs://$subscription/$vault/postgres-admin-password"
+    else
+      provision_timeline_skip dependencies 'Provision dependencies'
+      provision_timeline_start secret 'Prepare PostgreSQL secret'
     fi
     provision_set POSTGRES_ADMIN_PASSWORD "$reference"
     export POSTGRES_ADMIN_PASSWORD="$reference"
     provision_set PROVISION_POSTGRES true
     export PROVISION_POSTGRES=true
+    provision_timeline_done
+    provision_timeline_start deploy 'Provision infrastructure'
     provision_run 3600 "Provisioning infrastructure including PostgreSQL" azd provision --no-prompt
   fi
+  provision_timeline_done
+  provision_timeline_start verify 'Verify deployed resources'
   provision_deployed
+  provision_timeline_done
   printf '%s\n' 'Infrastructure provisioning completed. Applications, bootstrap jobs, image builds and HTTPS rollout are not implemented; this is not a working application deployment.'
 }
 

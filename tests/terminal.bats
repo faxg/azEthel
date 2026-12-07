@@ -336,6 +336,8 @@ STUB
 }
 
 @test "menu suggests and creates a resource group only after confirmation and saves it" {
+  jq '.data.DEFAULT_AZURE_LOCATION="northeurope"' "$TEST_ROOT/config/settings.json" >"$TEST_ROOT/config/settings.next"
+  mv "$TEST_ROOT/config/settings.next" "$TEST_ROOT/config/settings.json"
   setup_target_menu
   export MENU_GROUPS='[]' SAVE_TARGETS=false
   printf '%s\n' '11111111-1111-1111-1111-111111111111' \
@@ -344,7 +346,7 @@ STUB
   [ "$status" -eq 130 ]
   [[ "$output" == *'Cancelled. No targets were changed.'* ]]
   grep -qx 'group suggestion=rg-azethel' "$TOOL_LOG"
-  grep -qx 'region suggestion=westeurope' "$TOOL_LOG"
+  grep -qx 'region suggestion=northeurope' "$TOOL_LOG"
   grep -q '^confirm Create this Azure resource group' "$TOOL_LOG"
   ! grep -Eq '^az group create|^az account set|env (new|set|select)' "$TOOL_LOG"
 
@@ -407,7 +409,7 @@ STUB
   [ "$status" -eq 0 ]
   [[ "$output" == *'Locations saved.'* && "$output" == *'AI deployment is not implemented.'* ]]
   jq -e '.targets.AZURE_LOCATION=="northeurope" and .targets.AZURE_AI_LOCATION=="francecentral"' "$MENU_STATE"
-  [ "$(grep -c '^region suggestion=westeurope$' "$TOOL_LOG")" -eq 2 ]
+  [ "$(grep -c '^region suggestion=switzerlandnorth$' "$TOOL_LOG")" -eq 2 ]
   ! grep -Eq '^az group create|^az account set|provision' "$TOOL_LOG"
   run "$CLI" diagnose --output json
   [ "$status" -eq 1 ]

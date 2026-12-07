@@ -24,13 +24,15 @@ param logAnalyticsWorkspaceId string
 @description('Tags applied to resources.')
 param tags object = {}
 
+var platformSettings = loadJsonContent('../../config/settings.json').data
+
 resource cluster 'Microsoft.ContainerService/managedClusters@2026-06-02-preview' = {
   name: clusterName
   location: location
   tags: tags
   sku: {
-    name: 'Automatic'
-    tier: 'Standard'
+    name: platformSettings.AKS_SKU_NAME
+    tier: platformSettings.AKS_SKU_TIER
   }
   identity: {
     type: 'UserAssigned'

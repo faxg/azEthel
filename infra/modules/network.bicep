@@ -26,6 +26,14 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
         name: 'aks-api'
         properties: {
           addressPrefix: '10.77.0.0/28'
+          delegations: [
+            {
+              name: 'aks-apiserver'
+              properties: {
+                serviceName: 'Microsoft.ContainerService/managedClusters'
+              }
+            }
+          ]
         }
       }
       {

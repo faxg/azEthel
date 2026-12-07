@@ -1,3 +1,5 @@
+include "configuration";
+
 def _check($name; $status; $detail): {name: $name, status: $status, detail: $detail};
 def _object: if type == "object" then . else {} end;
 def _text: if type == "string" then . else "" end;
@@ -82,20 +84,31 @@ def azure_context($subscription_target; $tenant_target):
   ] as $checks |
   {checks: $checks, subscription: (if all($checks[]; .status == "PASS") then $v.id else "" end)};
 
-def provider_checks:
+def provider_states:
   . as $response |
   ["Microsoft.Authorization", "Microsoft.Compute", "Microsoft.ContainerRegistry",
    "Microsoft.ContainerService", "Microsoft.CognitiveServices", "Microsoft.DBforPostgreSQL",
    "Microsoft.Insights", "Microsoft.KeyVault", "Microsoft.ManagedIdentity", "Microsoft.Network",
-   "Microsoft.OperationalInsights", "Microsoft.PolicyInsights", "Microsoft.Storage"][] as $name |
-  (if ($response | type) == "array" then
-    [$response[] | _object | select((.namespace | _text | ascii_downcase) == ($name | ascii_downcase))]
-  else [] end) as $matches |
-  if ($matches | length) != 1 or ($matches[0].registrationState | _text) == "" then
-    _check($name; "UNKNOWN"; "Provider registration state is unavailable or ambiguous.")
-  elif $matches[0].registrationState == "Registered" then
-    _check($name; "PASS"; "Registered; no provider registration was changed.")
-  else _check($name; "FAIL"; "Provider is not registered; request registration explicitly. No changes were made.") end;
+   "Microsoft.OperationalInsights", "Microsoft.PolicyInsights", "Microsoft.Storage"] |
+  map(. as $name |
+    (if ($response | type) == "array" then
+      [$response[] | _object | select((.namespace | _text | ascii_downcase) == ($name | ascii_downcase))]
+    else [] end) as $matches |
+    {namespace:$name, registrationState:(
+      if ($matches | length) == 1 and ($matches[0].registrationState | _text) != ""
+      then $matches[0].registrationState else "Unknown" end)});
+
+def provider_checks:
+  provider_states[] |
+  _check(.namespace;
+    if .registrationState == "Registered" then "PASS"
+    elif .registrationState == "NotRegistered" then "FAIL"
+    elif .registrationState == "Registering" then "FAIL"
+    elif .registrationState == "Unregistering" then "FAIL"
+    else "UNKNOWN" end;
+    if .registrationState == "Registered" then "Registered; no provider registration was changed."
+    elif .registrationState == "Unknown" then "Provider registration state is unavailable or ambiguous."
+    else "Registration state is \(.registrationState); provisioning must wait for registration to complete." end);
 
 def aks_version_check($configured):
   _object as $response |
@@ -103,7 +116,11 @@ def aks_version_check($configured):
     [$response.orchestrators[] | _object |
       {version: (if .orchestratorType == "Kubernetes" then .orchestratorVersion else null end), preview: .isPreview, patches: null}]
   elif ($response.values | type) == "array" then
-    [$response.values[] | _object | {version: .version, preview: .isPreview, patches: .patchVersions}]
+    [$response.values[] | _object |
+      {version, patches: .patchVersions, preview: (
+        if .isPreview == null and .isDefault == true and
+          ((.capabilities | _object | .supportPlan | arrays) // [] | index("KubernetesOfficial")) != null
+        then false else .isPreview end)}]
   else [] end) as $rows |
   [$rows[] | select(.version | _aks_version)] as $valid |
   [$valid[] | . as $row |
@@ -128,7 +145,7 @@ def aks_version_check($configured):
 
 def _app_sku_rows:
   if type == "array" then
-    [.[] | _object | select((.name | _text | ascii_downcase) == "standard_d8as_v4" and .resourceType == "virtualMachines")]
+    [.[] | _object | select((.name | _text | ascii_downcase) == (platform_settings.APP_NODE_VM_SKU | ascii_downcase) and .resourceType == "virtualMachines")]
   else [] end;
 
 def app_vm_family:
@@ -142,27 +159,32 @@ def app_node_sku_check:
     _check("app node SKU"; "UNKNOWN"; "Node SKU availability is unavailable or ambiguous.")
   elif ($matches | length) == 0 then
     if all($response[]; type == "object" and (.name | _text) != "" and (.resourceType | _text) != "") then
-      _check("app node SKU"; "FAIL"; "Standard_D8as_v4 was not listed in the selected region.")
+      _check("app node SKU"; "FAIL"; "\(platform_settings.APP_NODE_VM_SKU) was not listed in the selected region.")
     else _check("app node SKU"; "UNKNOWN"; "Node SKU response contains incomplete metadata.") end
   elif ($matches[0].restrictions | type) != "array" then
     _check("app node SKU"; "UNKNOWN"; "SKU restrictions were not returned.")
   elif ($matches[0].restrictions | length) == 0 then
     _check("app node SKU"; "PASS"; "Listed without subscription restrictions; allocation is not guaranteed.")
   elif any($matches[0].restrictions[]; (_object | .type) == "Location") then
-    _check("app node SKU"; "FAIL"; "Standard_D8as_v4 has a location restriction in the selected region.")
+    _check("app node SKU"; "FAIL"; "\(platform_settings.APP_NODE_VM_SKU) has a location restriction in the selected region.")
   else _check("app node SKU"; "UNKNOWN"; "SKU restrictions require explicit zone and capacity review.") end;
+
+def _quota_count:
+  if type == "string" and test("^[0-9]+$") then tonumber else . end;
 
 def compute_quota_checks($family):
   . as $response |
   [{name: "regional vCPU quota", key: "cores"}, {name: "app VM family vCPU quota", key: $family}][] as $quota |
   (if ($response | type) == "array" and $quota.key != "" then
-    [$response[] | _object | select((.name | _object | .value | _text | ascii_downcase) == ($quota.key | ascii_downcase))]
+    [$response[] | _object | select((.name | _object | .value | _text | ascii_downcase) == ($quota.key | ascii_downcase)) |
+      (.limit, .currentValue) |= _quota_count]
   else [] end) as $matches |
   if ($matches | length) == 1 and
     all($matches[0] | .limit, .currentValue; type == "number" and isfinite and . >= 0 and floor == .) then
     ($matches[0].limit - $matches[0].currentValue) as $remaining |
-    _check($quota.name; if $remaining >= 8 then "PASS" else "FAIL" end;
-      "\($remaining) vCPUs available; one app node needs 8. System, gateway and surge headroom remain unverified.")
+    (platform_settings | (.APP_NODE_VCPUS | tonumber) * (.APP_NODE_REPLICAS | tonumber)) as $required |
+    _check($quota.name; if $remaining >= $required then "PASS" else "FAIL" end;
+      "\($remaining) vCPUs available; \(platform_settings.APP_NODE_REPLICAS) app node(s) need \($required). System, gateway and surge headroom remain unverified.")
   else _check($quota.name; "UNKNOWN"; "Quota usage or the SKU family is unavailable, incomplete or ambiguous.") end;
 
 def postgres_sku_check($sku; $tier):

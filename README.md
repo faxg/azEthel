@@ -14,10 +14,10 @@ app-node pool exist. Application workloads, Foundry deployment, and bootstrap
 are not ready: the ETHEL-owned model/derivation configuration, database
 role/bootstrap contract, public hostname/TLS inputs, and measured per-process
 resource settings are unresolved.
-Do not apply the Kustomize overlay yet; its static `Standard_D8as_v4` node pool
-can incur charges. This replaces the reported v5 baseline because of a
-Switzerland North restriction; verify v4 availability and quota for the
-selected subscription and region.
+Do not apply the Kustomize overlay yet; its configured application node pool
+can incur charges. The default node SKU is restricted in Switzerland North
+for the tested subscription. Verify SKU availability and quota, as well as
+workload sizing, before deploying.
 
 ## Codespaces and Dev Containers (recommended)
 
@@ -91,6 +91,15 @@ claims about Azure readiness. The renderer updates changed cells instead of
 clearing/reprinting the entire terminal. `--no-progress` disables animation;
 `--no-color` or `NO_COLOR` disables color.
 
+Provisioning shows a vertical timeline of validation, settings, dependencies,
+secret preparation, deployment and verification. The full-screen UI displays
+completed, current, skipped and failed/interrupted steps together, with an
+animated active indicator and current operation. Interactive CLI output uses
+styled step transitions and a spinner; piped output stays plain and readable.
+`--no-progress` disables animation and `--no-color` uses plain styling. The
+timeline reflects actual phases, not per-resource Azure deployment progress;
+cancellation may leave Azure changes.
+
 **First manual test:** run `./azethel ui`, open **Guided setup**, then try
 sign-in, target/environment selection, locations and readiness. Native sign-in
 temporarily takes over the terminal and returns to the UI; device codes are
@@ -112,17 +121,17 @@ targets** (the next step in Guided setup):
 1. Select an enabled subscription from Azure CLI's discovered subscriptions.
    The tenant is taken from that subscription; it need not be copied manually.
 2. Select an existing resource group, or create one. The suggested name is
-   `rg-azethel` and the suggested region is `westeurope` (or `AZURE_LOCATION`
+   `rg-azethel` and the suggested region is `switzerlandnorth` (or `AZURE_LOCATION`
    if set); both can be changed. The region must be in the EU policy.
 3. Select an azd environment or create one (default name `dev`, location
-   `westeurope`, or `AZURE_LOCATION` if set).
+   `switzerlandnorth`, or `AZURE_LOCATION` if set).
 4. Confirm the displayed targets. If you chose a new resource group, the CLI
    creates it only after confirmation. It then sets the active Azure CLI
    subscription and persists `AZURE_SUBSCRIPTION_ID`, `AZURE_TENANT_ID`, and
    `AZURE_RESOURCE_GROUP` in the selected azd environment for later runs.
 5. Use **Select locations** to choose application and AI regions from the EU
    policy list. Saved choices are suggested on your next visit; initial choices
-   default to `westeurope`. Confirm to save `AZURE_LOCATION` and
+   default to `switzerlandnorth`. Confirm to save `AZURE_LOCATION` and
    `AZURE_AI_LOCATION` to the selected azd environment. No Azure resource is
    changed. The AI region is reserved for future configuration; AI deployment
    and regional model availability are not implemented or verified.
@@ -309,15 +318,46 @@ up prices. It requires network access and a selected, authenticated Azure
 target for a complete result; local failures skip the online checks.
 Run `./azethel estimate` separately for approximate public retail prices.
 
-The read-only `diagnose` and `estimate` commands use these initial defaults:
+### Shared configuration
 
-| Setting | Default |
+Edit [config/settings.json](config/settings.json) for repository-wide defaults
+and platform sizing. It is the single source consumed by the shell CLI,
+terminal setup, preflight/quota checks, pricing, Bicep infrastructure SKUs, and
+the Kustomize application NodePool:
+
+| Keys in `data` | Purpose |
 |---|---|
-| Application and AI regions | `westeurope` |
-| AKS Kubernetes version | `1.36` |
-| PostgreSQL version | `16` |
-| PostgreSQL SKU / tier | `Standard_D2s_v3` / `GeneralPurpose` |
-| AI mode | `managed` |
+| `DEFAULT_*` | CLI defaults, named after their environment variables |
+| `APP_NODE_VM_SKU`, `APP_NODE_VCPUS` | Application-node SKU and vCPUs per node |
+| `APP_NODE_RETAIL_PRODUCT`, `APP_NODE_RETAIL_METER` | Matching Linux on-demand retail product/meter for that SKU |
+| `APP_NODE_REPLICAS`, `APP_NODE_MAX_NODES` | Static NodePool replicas and node limit; quota/pricing use the replica count |
+| `ACR_SKU_NAME`, `KEY_VAULT_SKU_NAME` | Container Registry and Key Vault service tiers |
+| `STORAGE_SKU_NAME`, `STORAGE_ACCESS_TIER` | Blob Storage redundancy SKU and access tier |
+| `AKS_SKU_NAME`, `AKS_SKU_TIER`, `LOG_ANALYTICS_SKU_NAME` | AKS Automatic/Standard and the supported Log Analytics pay-as-you-go SKU |
+| `POSTGRES_STORAGE_GB` | Provisioned and estimated PostgreSQL storage |
+
+Values are strings because this file is also a native Kubernetes ConfigMap.
+`DEFAULT_PROJECT_PREFIX` supplies the `ethel` prefix for opt-in resource group creation.
+Kustomize replacements populate the NodePool; always render the overlay rather
+than applying the placeholder base NodePool file directly. No generation step
+or additional configuration parser is needed. Never put secrets, identities,
+subscription IDs, or environment-specific values in this tracked file.
+
+Change a node SKU together with its vCPU count and matching retail product/meter;
+the current pool and surcharge model assume Linux amd64 general-purpose nodes.
+This is a repository-wide sizing baseline, not a new environment/CLI override.
+Per-environment selections remain in azd (`azd env set <NAME> <VALUE>`), without
+the `DEFAULT_` prefix. Explicit CLI options still take precedence over process
+environment values, then the selected azd environment, then repository defaults.
+Already-saved selections are not overwritten by editing a default.
+
+Compatibility minima, supported tier/mode validation, security/networking
+policy and resource API versions remain implementation constraints, not user
+defaults. Alternate AKS modes and Log Analytics billing models are not supported
+by this topology. Azure controls the SKUs of AKS Automatic's managed nodes; the
+application-node SKU only applies to the separate Kustomize NodePool.
+Dev-container tool versions remain installation pins rather than
+cluster-version settings; keep kubectl compatible with the selected cluster.
 
 These are demonstrator starting points, **not verified availability or sizing**.
 Options override environment values, which override defaults; output labels the
@@ -427,13 +467,11 @@ operations as their native counterparts, without running `diagnose` first.
 The deployment gates and infrastructure setup below still apply; application
 deployment is not ready.
 
-For read-only preflight, use the displayed defaults or override settings:
+For read-only preflight, use the shared defaults or override selected settings:
 
 ```bash
-./azethel diagnose \
-  --location westeurope \
-  --kubernetes-version 1.36 --postgres-version 16 \
-  --postgres-sku-name Standard_D2s_v3 --postgres-sku-tier GeneralPurpose
+./azethel diagnose
+./azethel diagnose --location northeurope --postgres-sku-name Standard_D4s_v3
 ```
 
 Replace the example selections with values that have been verified for your
@@ -447,7 +485,7 @@ what-if checks the resource-group template with provider validation and a
 temporary placeholder instead of the real PostgreSQL secret. It does not
 execute azd hooks or verify Key Vault data-plane access. An absent resource
 group, failed/incomplete preview or missing prerequisites prevents a green
-result. What-if and the eight-vCPU minimum do not guarantee live allocation,
+result. What-if and the configured application-node vCPU minimum do not guarantee live allocation,
 system/surge capacity, all quotas, future Key Vault access or app readiness.
 The managed-domain preview check
 (`--managed-domain`) does not grant consent, install extensions, or register
@@ -456,15 +494,15 @@ features. Options passed to `diagnose` do not configure `azd`.
 
 Pricing is exclusively an explicit, read-only `./azethel estimate` operation;
 it uses the displayed environment values or defaults unless options override
-them. It looks up one Linux `Standard_D8as_v4` app node and includes currently
-matchable AKS Automatic charges, ACR Basic, 50 GB of Hot LRS Blob data, 5 GB of
-monthly Log Analytics ingestion, and 128 GB of PostgreSQL storage. PostgreSQL
+them. It looks up the application-node sizing in `config/settings.json` and includes currently
+matchable AKS Automatic charges, the selected ACR tier, 50 GB of Blob data at
+the selected access tier and redundancy, 5 GB of
+monthly Log Analytics ingestion, and the configured PostgreSQL storage. PostgreSQL
 compute is based on the displayed PostgreSQL SKU and tier. It reports a partial
-subtotal only for items whose current primary retail prices are unambiguous. On
-2026-12-03, the Switzerland North Linux v4 on-demand meter was non-primary, so
-its node price was `UNKNOWN`. The total remains `UNKNOWN`: Gateway/load
+subtotal only for items whose current primary retail prices are unambiguous.
+The total remains `UNKNOWN`: Gateway/load
 balancer/public IP, networking, extra or surge nodes,
-excess backup, Key Vault operations, ACR build/image usage beyond Basic
+excess backup, Key Vault operations, ACR build/image usage beyond the selected tier's
 allowances, and AI model deployment and usage are not included. Assumptions
 include 730 hours per month, no customer charge for AKS Automatic system nodes,
 and sufficient PostgreSQL backup allowance.
@@ -497,6 +535,14 @@ needed, securely generate/store the administrator secret, then provision
 PostgreSQL and verify deployed resources. There are no manual phase switches
 or password prompts.
 
+The API server subnet explicitly retains its
+`Microsoft.ContainerService/managedClusters` delegation, required by
+[AKS API Server VNet Integration](https://learn.microsoft.com/azure/aks/api-server-vnet-integration).
+Without it, redeployment can fail with `SubnetMissingRequiredDelegation` when
+Azure tries to remove a delegation used by AKS. After updating the template,
+rerun `./azethel provision` against the same environment; do not delete the
+cluster, subnet or partially created resources to recover from this error.
+
 The Bicep module graph completes networking (including the PostgreSQL DNS/VNet
 link) and shared services before identities/RBAC, and identities/RBAC before AKS.
 Workload federation waits for the AKS OIDC issuer. PostgreSQL depends on the
@@ -524,6 +570,22 @@ azd env set AZURE_RESOURCE_GROUP <existing-resource-group>
 ./azethel validate --deployed
 ```
 
+AKS Automatic requires `Microsoft.PolicyInsights` for Azure Policy deployment
+safeguards. `diagnose` reports registration state; `validate` remains read-only
+and requires all providers checked by preflight to be registered.
+
+After you confirm `provision`, it registers any required providers not already
+registered, waits for completion, and verifies each registration before saving
+azd settings or deploying resources. This includes providers for the current
+infrastructure and AKS Automatic safeguards, including `Microsoft.PolicyInsights`.
+Already-registered providers are left unchanged. This subscription-level change
+is separate from resource creation and is not rolled back if a later deployment
+fails. The deployment identity must be permitted to register providers (the
+Azure `Microsoft.Resources/subscriptions/providers/register/action` operation).
+If a provider is already registering, provisioning waits; ambiguous or
+unregistering states stop safely for administrator review. Resource-group
+deletion is not needed to recover from a provider-registration failure.
+
 If `azd auth login` stalls in a Dev Container or Codespace, see the
 [device-code login instructions](#codespaces-and-dev-containers-recommended).
 
@@ -532,10 +594,65 @@ for an explicitly approved noninteractive run. It is **infrastructure-only**,
 not an application deployment, and does not automatically invoke `diagnose`.
 Review the preflight and its limitations before provisioning.
 Provision independently verifies matching Azure CLI/azd principals, compiles
-Bicep and runs Azure resource-group provider validation **before** saving settings
-or creating resources. After provisioning, it verifies the completed module
+Bicep, and checks the regional AKS version, application node SKU and known
+quota shortfalls. If Azure cannot report quota, provisioning warns and leaves
+enforcement to Azure; `diagnose` still reports the check as unknown.
+For an existing group, provision runs Azure resource-group provider validation
+before asking for confirmation. After confirmation, it registers required Azure resource
+providers, then saves settings and creates resources. After provisioning, it verifies the completed module
 deployments and queries their resource IDs for existence/provisioning state.
 Failed or incomplete validation stops the lifecycle with a nonzero exit.
+
+The default application and AI regions are Switzerland North. Existing azd
+environment values take precedence over these defaults. The default application
+node (`Standard_D2as_v6`, 2 vCPUs / 8 GiB) is currently restricted in
+Switzerland North for the tested subscription, so provisioning stops until a
+usable SKU is selected or access is granted.
+
+For a fresh manual smoke test, use a **fresh azd environment** if the old
+group was removed. Set its subscription and tenant as above, then either
+select a dedicated existing group and run `diagnose` and `validate` first
+or let `provision` create `rg-ethel` after confirmation:
+
+```bash
+./azethel provision --create-resource-group
+./azethel validate --deployed
+```
+
+Do not advance to deployed validation unless provisioning succeeds. With
+automatic group creation, provider validation runs after the group exists;
+`diagnose` cannot preview a group that does not yet exist.
+
+List D-series SKUs without location or zone restrictions for the active Azure
+CLI subscription, then check vCPU quotas:
+
+```bash
+az vm list-skus --location switzerlandnorth --resource-type virtualMachines \
+  --size Standard_D --all --output json |
+  jq -r '.[] | select(.restrictions == []) |
+    (.capabilities | map({key:.name,value:.value}) | from_entries) as $c |
+    [.name,$c.vCPUs,$c.MemoryGB,.family] | @tsv'
+az vm list-usage --location switzerlandnorth --output table
+```
+
+The SKU columns are name, vCPUs, GiB and quota family. This conservative list
+excludes zone-restricted sizes; use `--all --output table` without the jq
+filter to inspect their restrictions. Check both the regional and matching
+VM-family quota, leaving headroom for system and surge nodes. Availability and
+quota do not guarantee allocation or that the size fits the workloads. To use a
+different supported node, update the SKU, vCPU count and matching retail meter
+together in `config/settings.json`, then rerun `diagnose`. [Request SKU access
+from Azure Support](https://learn.microsoft.com/azure/azure-resource-manager/troubleshooting/error-sku-not-available)
+if the desired size is restricted.
+
+`--create-resource-group` explicitly targets `rg-<prefix>` in the selected
+subscription (`rg-ethel` by default; override with `--project-prefix`). It
+reuses that group if present. If missing, it asks for confirmation before
+creating it in the application region, then runs the same provider validation
+before provisioning. The group is not removed if a subsequent step fails.
+The target is saved to azd after validation; use a fresh azd environment if the
+current one retains Key Vault state from a different or deleted group.
+Without the flag, provisioning uses the selected group and does not create one.
 
 If `azd provision` fails, its captured stdout and stderr are printed before the
 lifecycle error; review that native diagnostic rather than the exit code alone.
@@ -545,6 +662,20 @@ does not identify PostgreSQL as the failing resource. No later lifecycle steps
 run after a failure, but Azure resources already created are not rolled back.
 Review partial deployment state before retrying `./azethel provision`; redact
 sensitive details from native diagnostics before sharing them.
+
+If AKS creation or an extension stalls, inspect the failed operations before
+deleting the group; its ARM deployment history is removed with it:
+
+```bash
+group=$(azd env get-value AZURE_RESOURCE_GROUP)
+subscription=$(azd env get-value AZURE_SUBSCRIPTION_ID)
+az deployment operation group list --resource-group "$group" \
+  --subscription "$subscription" --name aks \
+  --query '[].{resource:properties.targetResource.resourceName,state:properties.provisioningState,code:properties.statusCode}' \
+  --output table
+az monitor activity-log list --resource-group "$group" \
+  --subscription "$subscription" --offset 2h --status Failed --output table
+```
 
 `validate` compiles Bicep and validates effective settings without saving azd
 settings or creating resources. It uses an inert PostgreSQL password placeholder,
@@ -556,9 +687,9 @@ missing resources or failed provisioning states fail validation. Validation uses
 the saved `PROVISION_POSTGRES=false` selection unless explicitly overridden with
 `--skip-postgres=false`; provision itself still defaults PostgreSQL on.
 
-Defaults match `diagnose`: `westeurope`, AKS `1.36`, PostgreSQL `16`,
-`Standard_D2s_v3` / `GeneralPurpose`. Options override environment settings,
-which override defaults. Unlike read-only commands, `provision` persists
+Defaults come from the same `config/settings.json` as `diagnose`.
+Options override environment settings, which override repository defaults.
+Unlike read-only commands, `provision` persists
 effective infrastructure settings to the selected azd environment.
 PostgreSQL is enabled by default; omit it explicitly or override sizing:
 

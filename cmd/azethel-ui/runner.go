@@ -21,6 +21,7 @@ import (
 )
 
 type logMsg string
+type timelineMsg struct{ action, id, label string }
 type bridgeError struct{ err error }
 type doneMsg struct {
 	report *report
@@ -113,6 +114,13 @@ func (w *eventWriter) Write(data []byte) (int, error) {
 			break
 		}
 		w.pending = rest
+		if strings.HasPrefix(line, "AZETHEL_TIMELINE\t") {
+			parts := strings.SplitN(line, "\t", 4)
+			if len(parts) == 4 {
+				w.send(timelineMsg{clean(parts[1]), clean(parts[2]), clean(parts[3])})
+				continue
+			}
+		}
 		line = strings.TrimPrefix(line, "AZETHEL_PROGRESS\t")
 		if line != "" {
 			w.send(logMsg(clean(line)))
