@@ -3,7 +3,7 @@ load test_helper
 
 setup() {
   setup_cli
-  export AZD_STATE="$TEST_ROOT/environment.json" VAULT_SECRET="$TEST_ROOT/vault-secret"
+  export AZD_STATE="$TEST_ROOT/environment.json" VAULT_SECRET="$TEST_ROOT/vault-secret" ROLE_ASSIGNED="$TEST_ROOT/role-assigned"
   cat >"$AZD_STATE" <<'JSON'
 {"AZURE_ENV_NAME":"test","AZURE_RESOURCE_GROUP":"rg-fixture","AZURE_SUBSCRIPTION_ID":"11111111-1111-1111-1111-111111111111","AZURE_TENANT_ID":"22222222-2222-2222-2222-222222222222"}
 JSON
@@ -55,7 +55,7 @@ set -euo pipefail
 printf 'az %s\n' "$*" >>"$TOOL_LOG"
 case "$*" in
   'account show '*)
-    printf '{"id":"11111111-1111-1111-1111-111111111111","tenantId":"22222222-2222-2222-2222-222222222222","state":"Enabled"}\n' ;;
+    printf '{"id":"11111111-1111-1111-1111-111111111111","tenantId":"22222222-2222-2222-2222-222222222222","state":"Enabled","user":{"name":"fixture","type":"user"}}\n' ;;
   'account get-access-token '*)
     payload=$(printf '{"oid":"33333333-3333-3333-3333-333333333333","tid":"22222222-2222-2222-2222-222222222222"}' | base64 -w0 | tr '+/' '-_' | tr -d '=')
     printf '{"accessToken":"x.%s.x"}\n' "$payload" ;;
@@ -70,6 +70,11 @@ case "$*" in
   'bicep build '*) printf '{}\n' ;;
   'bicep version') printf 'Bicep fixture\n' ;;
   'aks get-versions '*) jq -c .aks "$NODE_RESPONSES" ;;
+  'postgres flexible-server list-skus '*)
+    if [[ "${FAIL_POSTGRES_SKU:-}" == true ]]; then printf '[]\n'
+    else jq -c '.postgres + [{name:"Standard_D4s_v3",tier:"GeneralPurpose"}]' "$NODE_RESPONSES"; fi ;;
+  'rest '*) printf '{"value":[{"actions":["*"],"notActions":[]}]}\n' ;;
+  'group show '*) jq -n --arg state "${GROUP_STATE:-Succeeded}" '{properties:{provisioningState:$state}}' ;;
   'vm list-skus '*)
     if [[ -n "${RESTRICT_REGION:-}" && "$*" == *"--location $RESTRICT_REGION "* ]]; then
       jq -c '.skus | map(.restrictions=[{type:"Location"}])' "$NODE_RESPONSES"
@@ -104,11 +109,22 @@ case "$*" in
     [[ "${FAIL_DELETE:-}" != true ]] || exit 7
     touch "$TEST_ROOT/deleted" ;;
   'keyvault list-deleted '*)
-    [[ -f "$TEST_ROOT/deleted" ]] || exit 8
     printf '%s\n' "${DELETED_VAULTS:-[]}" ;;
   'keyvault purge '*) [[ "${FAIL_PURGE:-}" != true ]] ;;
+  'keyvault show '*)
+    jq -n --arg rbac "${VAULT_RBAC:-true}" '{id:"/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.KeyVault/vaults/kv-fixture",rbac:($rbac=="true")}' ;;
+  'role assignment create '*)
+    [[ "${FAIL_ROLE_ASSIGNMENT:-}" != true ]] || { printf 'AuthorizationFailed: roleAssignments/write denied\n' >&2; exit 7; }
+    touch "$ROLE_ASSIGNED"
+    printf '{}\n' ;;
+  'keyvault set-policy '*)
+    [[ "${FAIL_ACCESS_POLICY:-}" != true ]] || { printf 'AuthorizationFailed: access policy write denied\n' >&2; exit 7; }
+    touch "$ROLE_ASSIGNED" ;;
   'keyvault secret list '*)
-    [[ "${FAIL_METADATA:-}" != true ]] || exit 7
+    if [[ "${FAIL_METADATA:-}" == true && ! -f "$ROLE_ASSIGNED" ]]; then
+      printf '%s\n' "${METADATA_ERROR:-ForbiddenByRbac: secrets/list permission is missing}" >&2
+      exit 7
+    fi
     if [[ -f "$VAULT_SECRET" ]]; then printf '[{"name":"postgres-admin-password","attributes":{"enabled":true}}]\n'
     else printf '[]\n'; fi ;;
   'keyvault secret set '*)
@@ -242,7 +258,9 @@ STUB
   run "$CLI" provision --yes --no-progress
   [ "$status" -eq 0 ]
   [[ "$output" == *'not a working application deployment'* ]]
-  [[ "$output" == *'|  + Check Azure target and settings'*'|  + Validate infrastructure'*'|  + Save deployment settings'*'|  + Provision dependencies'*'|  + Prepare PostgreSQL secret'*'|  + Provision infrastructure'*'|  + Verify deployed resources'* ]]
+  [[ "$output" == *'|  + Check Azure target and settings'*'|  + Validate infrastructure'*'|  + Save deployment settings'*'|  + Deploy network, shared services, identities and AKS'*'|  + Prepare PostgreSQL secret'*'|  + Provision infrastructure'*'|  + Verify deployed resources'* ]]
+  [[ "$output" == *'Azure portal: https://portal.azure.com/#browse/resourcegroups'* ]]
+  [[ "$output" == *'Deploying network, shared services, identities and AKS (without PostgreSQL)'* ]]
   jq -e '.AZURE_LOCATION == "switzerlandnorth" and .AKS_KUBERNETES_VERSION == "1.36" and
     .PROVISION_POSTGRES == "true" and
     .POSTGRES_ADMIN_PASSWORD == "akvs://11111111-1111-1111-1111-111111111111/kv-fixture/postgres-admin-password"' "$AZD_STATE"
@@ -261,7 +279,7 @@ STUB
   : >"$TOOL_LOG"
   run "$CLI" provision --yes --no-progress --postgres-sku-name Standard_D4s_v3
   [ "$status" -eq 0 ]
-  [[ "$output" == *'|  - Provision dependencies (skipped)'*'|  + Prepare PostgreSQL secret'* ]]
+  [[ "$output" == *'|  - Deploy network, shared services, identities and AKS (skipped)'*'|  + Prepare PostgreSQL secret'* ]]
   cmp "$VAULT_SECRET" "$TEST_ROOT/original-secret"
   ! grep -q 'keyvault secret set\|phase=false' "$TOOL_LOG"
   [ "$(grep -c '^provision phase=true$' "$TOOL_LOG")" -eq 1 ]
@@ -287,8 +305,8 @@ STUB
   run "$CLI" provision --yes --no-progress
   [ "$status" -eq 1 ]
   [[ "$output" == *"$PROVISION_STDOUT"* && "$output" == *"$PROVISION_STDERR"* ]]
-  [[ "$output" == *'|  ! Provision dependencies (interrupted or failed)'* ]]
-  [[ "$output" != *'|  + Provision dependencies'* && "$output" != *'|  + Verify deployed resources'* ]]
+  [[ "$output" == *'|  ! Deploy network, shared services, identities and AKS (interrupted or failed)'* ]]
+  [[ "$output" != *'|  + Deploy network, shared services, identities and AKS'* && "$output" != *'|  + Verify deployed resources'* ]]
   [[ "$output" == *'azd exited with code 7'* && "$output" == *'No further lifecycle steps were attempted'* ]]
   [ "$(grep '^provision phase=' "$TOOL_LOG")" = 'provision phase=false' ]
   ! grep -q 'keyvault secret\|deployment group show' "$TOOL_LOG"
@@ -310,7 +328,7 @@ STUB
 @test "provision timeline skips PostgreSQL stages when omitted" {
   run "$CLI" provision --yes --no-progress --skip-postgres
   [ "$status" -eq 0 ]
-  [[ "$output" == *'|  - Provision dependencies (skipped)'*'|  - Prepare PostgreSQL secret (skipped)'*'|  + Provision infrastructure'*'|  + Verify deployed resources'* ]]
+  [[ "$output" == *'|  - Deploy network, shared services, identities and AKS (skipped)'*'|  - Prepare PostgreSQL secret (skipped)'*'|  + Provision infrastructure'*'|  + Verify deployed resources'* ]]
 }
 
 @test "interactive provisioning uses styled steps and keeps a plain no-color fallback" {
@@ -318,6 +336,8 @@ STUB
     'stty cols 100 rows 30; "$CLI" provision --yes --skip-postgres --no-progress' /dev/null
   [ "$status" -eq 0 ]
   [[ "$output" == *'INFRASTRUCTURE  /  PROVISION'* && "$output" == *'✓  Provision infrastructure'* && "$output" == *'–  Prepare PostgreSQL secret (skipped)'* ]]
+  [[ "$output" == *$'\033]8;;https://portal.azure.com/#browse/resourcegroups\033\\Azure portal\033]8;;\033\\'* ]]
+  [[ "$output" != *'Progress follows the actual deployment phases'* ]]
   [[ "$output" == *$'\033['* ]]
   run env TERM=xterm-256color script -qec \
     'stty cols 100 rows 30; "$CLI" provision --yes --skip-postgres --no-progress --no-color' /dev/null
@@ -392,8 +412,9 @@ STUB
     'az provider register --namespace Microsoft.DBforPostgreSQL --subscription 11111111-1111-1111-1111-111111111111 --wait' \
     'az provider register --namespace Microsoft.PolicyInsights --subscription 11111111-1111-1111-1111-111111111111 --wait')" ]
   [ "$(grep -c '^az provider show ' "$TOOL_LOG")" -eq 3 ]
-  awk '/az provider register/ { register=NR } /azd env set AZURE_LOCATION/ { save=NR }
-    /azd provision/ { deploy=NR } END { exit !(register < save && save < deploy) }' "$TOOL_LOG"
+  awk '/az provider register/ { register=NR } /az deployment group validate/ { validate=NR }
+    /azd env set AZURE_LOCATION/ { save=NR }
+    /azd provision/ { deploy=NR } END { exit !(register && register < validate && validate < save && save < deploy) }' "$TOOL_LOG"
   [[ "$output" == *'|  + Register required Azure resource providers'* ]]
   awk '/\|  > Register required Azure resource providers/ { start=NR }
     /\|  \+ Register required Azure resource providers/ { done=NR }
@@ -591,6 +612,96 @@ STUB
   [ "$status" -eq 2 ]
   [[ "$output" != *SENSITIVE* ]]
   ! grep -q '^azd env set\|^azd provision' "$TOOL_LOG"
+}
+
+@test "existing vault metadata access is checked before provisioning mutations" {
+  jq '.KEY_VAULT_NAME="kv-fixture"' "$AZD_STATE" >"$AZD_STATE.next"
+  mv "$AZD_STATE.next" "$AZD_STATE"
+  export FAIL_METADATA=true
+
+  run "$CLI" provision --yes
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Key Vault kv-fixture denied secret-metadata access'* && "$output" == *'--fix-key-vault-access'* ]]
+  grep -q '^az keyvault secret list ' "$TOOL_LOG"
+  ! grep -Eq '^az group create|^az deployment group (create|start)|^az provider register|^azd env set|^azd provision' "$TOOL_LOG"
+  [ ! -e "$VAULT_SECRET" ]
+}
+
+@test "opt-in Key Vault RBAC repair grants access only to the provisioning identity and vault" {
+  jq '.KEY_VAULT_NAME="kv-fixture"' "$AZD_STATE" >"$AZD_STATE.next"
+  mv "$AZD_STATE.next" "$AZD_STATE"
+  export FAIL_METADATA=true
+
+  run "$CLI" provision --yes --fix-key-vault-access
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Key Vault access repaired for provisioning identity 33333333-3333-3333-3333-333333333333'* ]]
+  grep -q '^az role assignment create --assignee-object-id 33333333-3333-3333-3333-333333333333 --assignee-principal-type User --role Key Vault Secrets Officer --scope /subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.KeyVault/vaults/kv-fixture ' "$TOOL_LOG"
+  [ "$(grep -c '^az keyvault secret list ' "$TOOL_LOG")" -eq 2 ]
+  [ -s "$VAULT_SECRET" ]
+}
+
+@test "opt-in Key Vault access-policy repair grants only secret get list and set" {
+  jq '.KEY_VAULT_NAME="kv-fixture"' "$AZD_STATE" >"$AZD_STATE.next"
+  mv "$AZD_STATE.next" "$AZD_STATE"
+  export FAIL_METADATA=true VAULT_RBAC=false
+
+  run "$CLI" provision --yes --fix-key-vault-access
+
+  [ "$status" -eq 0 ]
+  grep -q '^az keyvault set-policy --subscription 11111111-1111-1111-1111-111111111111 --name kv-fixture --object-id 33333333-3333-3333-3333-333333333333 --secret-permissions get list set ' "$TOOL_LOG"
+  ! grep -q '^az role assignment create ' "$TOOL_LOG"
+  [ -s "$VAULT_SECRET" ]
+}
+
+@test "Key Vault firewall denial gives network guidance without attempting an RBAC repair" {
+  jq '.KEY_VAULT_NAME="kv-fixture"' "$AZD_STATE" >"$AZD_STATE.next"
+  mv "$AZD_STATE.next" "$AZD_STATE"
+  export FAIL_METADATA=true METADATA_ERROR='ForbiddenByFirewall: client address is not authorized'
+
+  run "$CLI" provision --yes --fix-key-vault-access
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"rejected this machine's network path"* && "$output" == *'RBAC changes will not fix a network denial'* ]]
+  ! grep -q '^az role assignment create\|^az keyvault set-policy ' "$TOOL_LOG"
+  [ ! -e "$VAULT_SECRET" ]
+}
+
+@test "Key Vault repair flag requires explicit non-interactive confirmation" {
+  jq '.KEY_VAULT_NAME="kv-fixture"' "$AZD_STATE" >"$AZD_STATE.next"
+  mv "$AZD_STATE.next" "$AZD_STATE"
+  export FAIL_METADATA=true
+
+  run "$CLI" provision --fix-key-vault-access
+
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'rerun with --fix-key-vault-access --yes to confirm'* ]]
+  ! grep -q '^az role assignment create\|^az keyvault set-policy ' "$TOOL_LOG"
+  [ ! -e "$VAULT_SECRET" ]
+}
+
+@test "subscription preflight collects independent regional blockers before creating a group" {
+  export GROUP_MISSING=true FAIL_POSTGRES_SKU=true RESTRICT_REGION=swedencentral
+  run "$CLI" provision --create-resource-group --location swedencentral --yes
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'app node SKU'* && "$output" == *'PostgreSQL regional SKU'* ]]
+  ! grep -Eq '^az group create|^azd (env set|provision)' "$TOOL_LOG"
+}
+
+@test "group preflight collects deleting group and matching retained vault blockers" {
+  export GROUP_STATE=Deleting
+  export DELETED_VAULTS='[{"properties":{"vaultId":"/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.KeyVault/vaults/kv-old","tags":{"project":"azethel","environment":"test"}}}]'
+  run "$CLI" provision --yes --skip-postgres
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'FAIL resource group: Deleting'* && "$output" == *'FAIL soft-deleted Key Vault'* ]]
+  ! grep -Eq '^az deployment group validate|^azd (env set|provision)' "$TOOL_LOG"
+}
+
+@test "unrelated retained vaults do not block provisioning" {
+  export DELETED_VAULTS='[{"properties":{"vaultId":"/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-other/providers/Microsoft.KeyVault/vaults/kv-old","tags":{"project":"azethel","environment":"other"}}}]'
+  run "$CLI" provision --yes --skip-postgres
+  [ "$status" -eq 0 ]
 }
 
 @test "[heavy] failed core provisioning and metadata permissions never proceed to PostgreSQL or generate secrets" {

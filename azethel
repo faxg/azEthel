@@ -50,6 +50,7 @@ esac
 require jq
 require timeout
 if [[ "$rich" == true && "${AZETHEL_MENU_CHILD:-false}" != true ]]; then logo; fi
+ui_portal_link
 runtime_init
 # shellcheck source=scripts/settings.sh
 source "$root/scripts/settings.sh"

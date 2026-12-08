@@ -43,9 +43,30 @@ step_colors() {
 
 logo() {
   [[ "$logo_shown" == false ]] || return 0
-  gum style --foreground 81 --bold 'azEthel'
-  gum style --foreground 245 'Azure infrastructure / command line'
+  if (( columns >= 50 )); then
+    gum style --foreground 81 --bold \
+      '           _____ _   _          _' \
+      '  __ _ ____| ____| |_| |__   ___| |' \
+      ' / _` |_  /|  _| | __| '\''_ \ / _ \ |' \
+      '| (_| |/ / | |___| |_| | | |  __/ |' \
+      ' \__,_/___||_____|\__|_| |_|\___|_|'
+  else
+    gum style --foreground 81 --bold 'azEthel'
+  fi
   logo_shown=true
+}
+
+ui_portal_link() {
+  local url='https://portal.azure.com/#browse/resourcegroups'
+  if [[ -n "${AZETHEL_TUI_SOCKET:-}" ]]; then
+    return
+  elif [[ "$rich" == true ]]; then
+    printf '\033]8;;%s\033\\Azure portal\033]8;;\033\\\n' "$url"
+  elif [[ "$output" == text ]]; then
+    printf 'Azure portal: %s\n' "$url"
+  elif [[ -t 2 ]]; then
+    printf '\033]8;;%s\033\\Azure portal\033]8;;\033\\\n' "$url" >&2
+  fi
 }
 
 ui_prompt() {

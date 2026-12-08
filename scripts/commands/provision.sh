@@ -30,7 +30,6 @@ provision_timeline_init() {
   if [[ -z "${AZETHEL_TUI_SOCKET:-}" ]]; then
     if [[ "$rich" == true && -z "${NO_COLOR:-}" ]]; then
       gum style --bold --foreground 81 '  INFRASTRUCTURE  /  PROVISION'
-      gum style --foreground 245 '  Progress follows the actual deployment phases.'
       gum style --foreground 245 '│'
     else printf '%s\n' 'Infrastructure provisioning'; fi
   fi
@@ -38,10 +37,11 @@ provision_timeline_init() {
     provision_timeline_event plan "$record" "$label"
   done <<'STEPS'
 target|Check Azure target and settings
+keyvault|Check Key Vault access
 validate|Validate infrastructure
 providers|Register required Azure resource providers
 settings|Save deployment settings
-dependencies|Provision dependencies
+dependencies|Deploy network, shared services, identities and AKS
 secret|Prepare PostgreSQL secret
 deploy|Provision infrastructure
 verify|Verify deployed resources
@@ -104,6 +104,126 @@ provision_set() {
   provision_run 30 "Saving $1 in the selected azd environment" azd env set "$1" "$2"
 }
 
+provision_vault_failure_kind() {
+  if grep -Eiq 'ForbiddenByFirewall|ForbiddenByConnection|network.*(denied|blocked)|client address.*not authorized|public network access|private endpoint' "$work/command.err"; then
+    printf '%s' network
+  elif grep -Eiq 'ForbiddenByRbac|AuthorizationFailed|not authorized to perform action|does not have.*permission|AccessDenied|HTTP.?403' "$work/command.err"; then
+    printf '%s' authorization
+  elif grep -Eiq 'VaultNotFound|ResourceNotFound|could not be found|was not found' "$work/command.err"; then
+    printf '%s' missing
+  elif grep -Eiq 'Unauthorized|HTTP.?401|authentication failed|token expired' "$work/command.err"; then
+    printf '%s' authentication
+  else
+    printf '%s' unknown
+  fi
+}
+
+provision_load_vault_details() {
+  local vault=$1
+  run_capture "$work/provision-vault.json" 60 az keyvault show --subscription "$subscription" \
+    --name "$vault" --query '{id:id,rbac:properties.enableRbacAuthorization}' --output json --only-show-errors || return 1
+  jq -e 'type == "object" and (.id | type == "string" and length > 0) and (.rbac | type == "boolean")' \
+    "$work/provision-vault.json" >/dev/null
+}
+
+provision_confirm_vault_access_repair() {
+  local vault=$1 mode=$2
+  [[ "$fix_key_vault_access" == true ]] || return 1
+  if [[ "$yes" == true ]]; then return 0; fi
+  [[ "$rich" == true && -t 0 ]] ||
+    die 2 "Key Vault access repair changes vault permissions. Review the target, then rerun with --fix-key-vault-access --yes to confirm."
+  gum confirm "Grant the provisioning identity secret access on Key Vault $vault ($mode)?" || exit 130
+}
+
+provision_try_fix_vault_access() {
+  local vault=$1 failure_kind=$2 principal_id mode role_scope
+  [[ "$fix_key_vault_access" == true && "$failure_kind" == authorization ]] || return 1
+  provision_load_vault_details "$vault" ||
+    die 1 "Key Vault denied secret access, and its authorization mode could not be inspected. Verify the vault name, subscription, and control-plane read access; no password was generated or replaced."
+  principal_id=$(jq -r '.oid // empty' "$work/diagnose-az-principal.json")
+  [[ "$principal_id" =~ ^[0-9a-fA-F-]{36}$ ]] ||
+    die 1 "Cannot identify the verified provisioning principal for Key Vault repair. No permissions or password were changed."
+  [[ -n "$provisioning_principal_type" ]] ||
+    die 1 "Cannot determine whether the provisioning identity is a user or service principal; refusing to change Key Vault permissions. No permissions or password were changed."
+  role_scope=$(jq -r '.id' "$work/provision-vault.json")
+  if jq -e '.rbac == true' "$work/provision-vault.json" >/dev/null; then
+    mode='Azure RBAC; grants Key Vault Secrets Officer at this vault only'
+    provision_confirm_vault_access_repair "$vault" "$mode"
+    if ! run_capture "$work/provision-role-assignment.json" 90 az role assignment create \
+      --assignee-object-id "$principal_id" --assignee-principal-type "$provisioning_principal_type" \
+      --role 'Key Vault Secrets Officer' --scope "$role_scope" \
+      --subscription "$subscription" --output json --only-show-errors; then
+      die 1 "Could not assign Key Vault Secrets Officer to provisioning identity $principal_id. An administrator must grant role-assignment write permission at $role_scope and apply the vault-scoped role; no password was generated or replaced."
+    fi
+  else
+    mode='Key Vault access policy; grants secret get, list, and set at this vault only'
+    provision_confirm_vault_access_repair "$vault" "$mode"
+    if ! run_capture "$work/provision-access-policy.json" 90 az keyvault set-policy --subscription "$subscription" \
+      --name "$vault" --object-id "$principal_id" --secret-permissions get list set --output none --only-show-errors; then
+      die 1 "Could not update the Key Vault access policy for provisioning identity $principal_id. An administrator must be allowed to update this vault's access policies; no password was generated or replaced."
+    fi
+  fi
+  if ! run_capture "$work/provision-secrets.json" 60 az keyvault secret list \
+    --subscription "$subscription" --vault-name "$vault" --output json --only-show-errors; then
+    if [[ "$(provision_vault_failure_kind)" == network ]]; then
+      die 1 "The vault permission repair was applied, but Key Vault network access still blocks this machine. Check the vault firewall/private endpoint and rerun from an allowed network; no password was generated or replaced."
+    fi
+    die 1 "The vault permission repair was applied, but secret listing is still denied. Access changes can take several minutes to propagate; rerun ./azethel provision --create-resource-group --location ${settings[AZURE_LOCATION]} after propagation. No password was generated or replaced."
+  fi
+  printf 'Key Vault access repaired for provisioning identity %s (%s).\n' "$principal_id" "$mode"
+}
+
+provision_vault_access_failure() {
+  local vault=$1 failure_kind=$2 principal_id guidance
+  principal_id=$(jq -r '.oid // "the verified provisioning identity"' "$work/diagnose-az-principal.json")
+  case "$failure_kind" in
+    network)
+      die 1 "Key Vault $vault rejected this machine's network path. Check the vault firewall, public-network setting, private endpoint, and DNS; retry from an allowed network. RBAC changes will not fix a network denial. No password was generated or replaced."
+      ;;
+    authorization)
+      if provision_load_vault_details "$vault"; then
+        if jq -e '.rbac == true' "$work/provision-vault.json" >/dev/null; then
+          guidance="For this Azure RBAC vault, an administrator can run: az role assignment create --assignee-object-id $principal_id --assignee-principal-type $provisioning_principal_type --role 'Key Vault Secrets Officer' --scope \"\$(az keyvault show --name $vault --subscription $subscription --query id -o tsv)\"."
+        else
+          guidance="For this access-policy vault, an administrator can run: az keyvault set-policy --name $vault --subscription $subscription --object-id $principal_id --secret-permissions get list set."
+        fi
+      else
+        guidance="Have an administrator verify this identity has secret list/get/set access on the vault and can read the vault's authorization settings."
+      fi
+      die 1 "Key Vault $vault denied secret-metadata access for provisioning identity $principal_id. $guidance To let azethel apply the vault-scoped repair, rerun with --fix-key-vault-access (and --yes in non-interactive use). No password was generated or replaced."
+      ;;
+    missing)
+      die 1 "Key Vault $vault was not found in the selected subscription. Verify KEY_VAULT_NAME and AZURE_SUBSCRIPTION_ID; no password was generated or replaced."
+      ;;
+    authentication)
+      die 1 "Azure authentication was rejected while checking Key Vault $vault. Sign in again with az and azd using the same provisioning identity, then retry; no password was generated or replaced."
+      ;;
+    *)
+      die 1 "Could not list secret metadata from Key Vault $vault. Check the vault name and subscription, then run 'az keyvault secret list --subscription $subscription --vault-name $vault --output table' for the Azure error. If it reports ForbiddenByRbac, grant secret access; if it reports ForbiddenByFirewall, fix vault networking. No password was generated or replaced."
+      ;;
+  esac
+}
+
+provision_read_vault_secret_metadata() {
+  local vault=$1 failure_kind
+  [[ "$vault" =~ ^[a-zA-Z][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]$ ]] ||
+    die 1 "The selected environment has no valid KEY_VAULT_NAME; no password was generated or replaced."
+  if ! run_capture "$work/provision-secrets.json" 60 az keyvault secret list \
+    --subscription "$subscription" --vault-name "$vault" --output json --only-show-errors; then
+    failure_kind=$(provision_vault_failure_kind)
+    if ! provision_try_fix_vault_access "$vault" "$failure_kind"; then
+      provision_vault_access_failure "$vault" "$failure_kind"
+    fi
+  fi
+  jq -e 'type == "array" and all(.[]; (.name | type == "string") and (.attributes.enabled | type == "boolean"))' \
+    "$work/provision-secrets.json" >/dev/null || die 1 "Invalid Key Vault secret metadata; no password was generated or replaced."
+  if jq -e 'any(.[]; .name == "postgres-admin-password")' "$work/provision-secrets.json" >/dev/null; then
+    jq -e '[.[] | select(.name == "postgres-admin-password")] | length == 1 and .[0].attributes.enabled == true' \
+      "$work/provision-secrets.json" >/dev/null ||
+      die 1 "The existing PostgreSQL secret is disabled or ambiguous; inspect Key Vault before retrying. It was not replaced."
+  fi
+}
+
 provision_context() {
   local tool
   for tool in az azd; do require "$tool"; done
@@ -143,6 +263,65 @@ provision_check_nodes() {
     esac
   done <"$work/checks.records"
   [[ -z "$failure" ]] || die 2 "Node prerequisites blocked provisioning in ${settings[AZURE_LOCATION]}.$failure Run ./azethel diagnose --location ${settings[AZURE_LOCATION]} for details, or select a suitable region with --location."
+}
+
+provision_preflight_issues() {
+  local name status detail blocked=false
+  while IFS= read -r -d '' name && IFS= read -r -d '' status && IFS= read -r -d '' detail; do
+    case "$status:$name" in
+      PASS:*) continue ;;
+      UNKNOWN:*'vCPU quota') status=WARN; detail+=' Azure will enforce quota during provisioning.' ;;
+      *) blocked=true ;;
+    esac
+    printf '  - %s %s: %s\n' "$status" "$name" "$detail"
+  done <"$work/checks.records"
+  [[ "$blocked" == false ]]
+}
+
+provision_permissions() {
+  local scope=$1
+  if run_capture "$work/preflight-permissions.json" 60 az rest --method get \
+    --url "https://management.azure.com$scope/providers/Microsoft.Authorization/permissions?api-version=2022-04-01" \
+    --output json --only-show-errors &&
+    jq -e '.value | type == "array"' "$work/preflight-permissions.json" >/dev/null 2>&1; then
+    printf '%s\n' 'Effective permission metadata is readable; provider validation will check the planned operations. Role names alone do not prove access.'
+  else
+    printf '%s\n' 'Warning: effective permissions could not be enumerated; continuing to provider validation. No access is being assumed or granted.'
+  fi
+}
+
+provision_group_preflight() {
+  local group=$1 blocked=false state
+  printf '%s\n' 'Stage 2: resource-group preflight (no infrastructure deployment).'
+  provision_permissions "/subscriptions/$subscription/resourceGroups/$group"
+  if run_capture "$work/preflight-group.json" 60 az group show --name "$group" \
+    --subscription "$subscription" --output json --only-show-errors; then
+    state=$(jq -r '.properties.provisioningState // "Unknown"' "$work/preflight-group.json")
+    case "$state" in
+      Succeeded) ;;
+      Deleting|Failed|Canceled)
+        printf '  - FAIL resource group: %s; finish or repair the existing operation before provisioning.\n' "$state"
+        blocked=true ;;
+      *) printf 'Warning: resource group state is %s; provider validation must confirm readiness.\n' "$state" ;;
+    esac
+  else
+    printf '%s\n' 'Warning: resource group metadata could not be read; provider validation must confirm the target exists and is accessible.'
+  fi
+  if run_capture "$work/preflight-deleted-vaults.json" 60 az keyvault list-deleted \
+    --subscription "$subscription" --resource-type vault --output json --only-show-errors &&
+    jq -e 'type == "array"' "$work/preflight-deleted-vaults.json" >/dev/null 2>&1; then
+    if jq -e --arg scope "/subscriptions/$subscription/resourceGroups/$group/providers/Microsoft.KeyVault/vaults/" \
+      --arg environment "${env_values[AZURE_ENV_NAME]}" '
+      any(.[]; ((.properties.vaultId // "" | ascii_downcase) | startswith($scope | ascii_downcase)) and
+        .properties.tags.project == "azethel" and .properties.tags.environment == $environment)' \
+      "$work/preflight-deleted-vaults.json" >/dev/null; then
+      printf '%s\n' '  - FAIL soft-deleted Key Vault: this environment and group have retained vault names. Use a fresh azd environment/group or recover the intended vault; purge protection cannot be bypassed.'
+      blocked=true
+    fi
+  else
+    printf '%s\n' 'Warning: soft-deleted vaults could not be inspected; provider validation may still report a retained-name conflict.'
+  fi
+  [[ "$blocked" == false ]] || die 2 'Resource-group preflight found unrepaired blockers. No infrastructure deployment was attempted.'
 }
 
 provision_validate() {
@@ -209,10 +388,16 @@ provision_deployed() {
 
 command_provision() {
   local key line region_ok=false reference vault subscription group saved_group group_missing=false postgres=true
+  local secret_metadata_checked=false provisioning_principal_type=''
   local timeline_id='' timeline_label=''
   provision_timeline_init
   provision_timeline_start target 'Check Azure target and settings'
   provision_context
+  case "$(jq -r '.user.type // empty' "$work/provision.out")" in
+    user) provisioning_principal_type=User ;;
+    servicePrincipal) provisioning_principal_type=ServicePrincipal ;;
+    *) provisioning_principal_type='' ;;
+  esac
   if [[ "$command_name" == validate && "$skip_postgres_set" == false && "${env_values[PROVISION_POSTGRES]-}" == false ]]; then
     skip_postgres=true
   fi
@@ -267,6 +452,7 @@ command_provision() {
   jq -e '. == true' "$work/provision-valid.json" >/dev/null ||
     die 2 "Invalid infrastructure settings; run ./azethel diagnose and correct version/SKU/tier selections."
   subscription=${env_values[AZURE_SUBSCRIPTION_ID]}
+  printf '%s\n' 'Stage 1: subscription, identity and regional prerequisites (no resource group required).'
   if [[ "$create_resource_group" == true ]]; then
     [[ "${settings[PROJECT_PREFIX]}" =~ ^[a-z][a-z0-9-]{0,86}$ ]] ||
       die 2 "The project prefix must start with a lowercase letter and contain only lowercase letters, digits and hyphens (at most 87 characters)."
@@ -283,9 +469,29 @@ command_provision() {
     env_values[AZURE_RESOURCE_GROUP]=$group
   fi
   if [[ "$command_name" == provision ]]; then
-    provision_check_nodes "$subscription"
+    provision_permissions "/subscriptions/$subscription"
+    diagnose_node_prerequisites "$subscription" "${settings[AZURE_LOCATION]}"
+    if [[ "$skip_postgres" != true ]]; then
+      if run_capture "$work/preflight-postgres.json" 90 az postgres flexible-server list-skus \
+        --location "${settings[AZURE_LOCATION]}" --subscription "$subscription" --output json --only-show-errors; then
+        diagnose_checks 'PostgreSQL regional SKU' 'postgres_sku_check($sku; $tier)' \
+          --arg sku "${settings[POSTGRES_SKU_NAME]}" --arg tier "${settings[POSTGRES_SKU_TIER]}" "$work/preflight-postgres.json"
+      else
+        report_add 'PostgreSQL regional SKU' UNKNOWN 'The regional SKU query failed; retry or select --skip-postgres.'
+      fi
+    fi
+    provision_preflight_issues || die 2 "Node prerequisites blocked provisioning in ${settings[AZURE_LOCATION]}. Subscription preflight found unrepaired prerequisites. Run ./azethel diagnose --location ${settings[AZURE_LOCATION]} for details. No resource group was created."
   fi
   provision_timeline_done
+  provision_timeline_start keyvault 'Check Key Vault access'
+  if [[ "$command_name" == provision && "$skip_postgres" != true && -z "$reference" && -n "${env_values[KEY_VAULT_NAME]:-}" ]]; then
+    vault=${env_values[KEY_VAULT_NAME]}
+    provision_read_vault_secret_metadata "$vault"
+    secret_metadata_checked=true
+    provision_timeline_done
+  else
+    provision_timeline_skip keyvault 'Check Key Vault access'
+  fi
   provision_timeline_start validate 'Validate infrastructure'
   provision_run 20 "Checking the installed Bicep CLI" az bicep version
   [[ -s "$work/provision.out" ]] || die 1 "Install the Bicep CLI before provisioning."
@@ -294,12 +500,26 @@ command_provision() {
   [[ -s "$work/provision.out" ]] || die 1 "Bicep compilation returned no template."
   cp "$work/provision.out" "$work/provision-template.json"
   [[ "$skip_postgres" != true ]] || postgres=false
+  if [[ "$command_name" == provision ]] && ! jq -e 'all(.[]; .registrationState == "Registered")' \
+    "$work/provider-registration.json" >/dev/null; then
+    printf '%s\n' 'Subscription preflight: repairable prerequisites:'
+    jq -r '.[] | select(.registrationState != "Registered") | "  - Provider \(.namespace): \(.registrationState); register and recheck."' \
+      "$work/provider-registration.json"
+    provision_confirm "$group_missing"
+    provision_timeline_start providers 'Register required Azure resource providers'
+    provision_register_providers
+    provision_timeline_done
+    provision_timeline_start validate 'Validate infrastructure'
+  fi
   if [[ "$group_missing" == true ]]; then
     # Provider validation needs a resource group. Keep creation behind the same consent as deployment.
     provision_confirm true
     provision_run 120 "Creating resource group $group" az group create --name "$group" \
       --location "${settings[AZURE_LOCATION]}" --subscription "$subscription" --output none --only-show-errors
     printf 'Resource group %s created. It is not rolled back if later steps fail.\n' "$group"
+  fi
+  if [[ "$command_name" == provision ]]; then
+    provision_group_preflight "${env_values[AZURE_RESOURCE_GROUP]}"
   fi
   provision_validate "$postgres"
   provision_timeline_done
@@ -310,9 +530,6 @@ command_provision() {
   fi
 
   [[ "$group_missing" == true ]] || provision_confirm false
-  provision_timeline_start providers 'Register required Azure resource providers'
-  provision_register_providers
-  provision_timeline_done
   provision_timeline_start settings 'Save deployment settings'
   local -a keys=(AZURE_LOCATION AKS_KUBERNETES_VERSION)
   [[ $skip_postgres == true ]] || keys+=(POSTGRES_VERSION POSTGRES_SKU_NAME POSTGRES_SKU_TIER)
@@ -328,7 +545,7 @@ command_provision() {
   done
   provision_timeline_done
   if [[ "$skip_postgres" == true ]]; then
-    provision_timeline_skip dependencies 'Provision dependencies'
+    provision_timeline_skip dependencies 'Deploy network, shared services, identities and AKS'
     provision_timeline_skip secret 'Prepare PostgreSQL secret'
     provision_timeline_start deploy 'Provision infrastructure'
     provision_set PROVISION_POSTGRES false
@@ -340,27 +557,22 @@ command_provision() {
     if [[ -z "$reference" ]]; then
       vault=${env_values[KEY_VAULT_NAME]-}
       if [[ -z "$vault" ]]; then
-        provision_timeline_start dependencies 'Provision dependencies'
+        provision_timeline_start dependencies 'Deploy network, shared services, identities and AKS'
         provision_set PROVISION_POSTGRES false
         provision_set POSTGRES_ADMIN_PASSWORD ""
         export PROVISION_POSTGRES=false POSTGRES_ADMIN_PASSWORD=''
-        provision_run 3600 "Provisioning PostgreSQL dependencies" azd provision --no-prompt
+        provision_run 3600 "Deploying network, shared services, identities and AKS (without PostgreSQL)" azd provision --no-prompt
         provision_run 30 "Reading the provisioned Key Vault name" azd env get-value KEY_VAULT_NAME
         vault=$(cat "$work/provision.out")
         provision_timeline_done
       else
-        provision_timeline_skip dependencies 'Provision dependencies'
+        provision_timeline_skip dependencies 'Deploy network, shared services, identities and AKS'
       fi
       provision_timeline_start secret 'Prepare PostgreSQL secret'
-      [[ "$vault" =~ ^[a-zA-Z][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]$ ]] ||
-        die 1 "The selected environment has no valid KEY_VAULT_NAME after dependency provisioning."
-      # List metadata only: a denied request must never be treated as an absent secret.
-      if ! run_capture "$work/provision-secrets.json" 60 az keyvault secret list \
-        --subscription "$subscription" --vault-name "$vault" --output json --only-show-errors; then
-        die 1 "Cannot list Key Vault secret metadata. Ask an administrator to grant the provisioning identity Key Vault Secrets Officer on this vault (identify it with azd env get-value KEY_VAULT_NAME), then rerun; no password was generated or replaced."
+      if [[ "$secret_metadata_checked" != true ]]; then
+        # New environments cannot check effective vault access until dependencies create the vault.
+        provision_read_vault_secret_metadata "$vault"
       fi
-      jq -e 'type == "array" and all(.[]; (.name | type == "string") and (.attributes.enabled | type == "boolean"))' \
-        "$work/provision-secrets.json" >/dev/null || die 1 "Invalid Key Vault secret metadata; no password was generated or replaced."
       if jq -e 'any(.[]; .name == "postgres-admin-password")' "$work/provision-secrets.json" >/dev/null; then
         jq -e '[.[] | select(.name == "postgres-admin-password")] | length == 1 and .[0].attributes.enabled == true' \
           "$work/provision-secrets.json" >/dev/null ||
@@ -378,7 +590,7 @@ command_provision() {
       fi
       reference="akvs://$subscription/$vault/postgres-admin-password"
     else
-      provision_timeline_skip dependencies 'Provision dependencies'
+      provision_timeline_skip dependencies 'Deploy network, shared services, identities and AKS'
       provision_timeline_start secret 'Prepare PostgreSQL secret'
     fi
     provision_set POSTGRES_ADMIN_PASSWORD "$reference"

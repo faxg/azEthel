@@ -2,8 +2,8 @@
 
 azEthel is a standalone AKS demonstrator for EthelApp and EthelFlow. The
 [deployment plan](.azure/deployment-plan.md) and
-[ETHEL alignment log](.azure/ethel-alignment.md) describe the target. No Azure
-deployment has been run.
+[ETHEL alignment log](.azure/ethel-alignment.md) describe the target. No
+complete successful Azure infrastructure lifecycle has been verified.
 
 See the [current checkpoint](.azure/deployment-plan.md#current-implementation-and-codespaces-handoff)
 for what to resume next.
@@ -98,7 +98,9 @@ animated active indicator and current operation. Interactive CLI output uses
 styled step transitions and a spinner; piped output stays plain and readable.
 `--no-progress` disables animation and `--no-color` uses plain styling. The
 timeline reflects actual phases, not per-resource Azure deployment progress;
-cancellation may leave Azure changes.
+cancellation may leave Azure changes. Long-running commands show an Azure
+portal resource-group link; it opens the general resource-group list, not a
+specific deployment or a live log stream.
 
 **First manual test:** run `./azethel ui`, open **Guided setup**, then try
 sign-in, target/environment selection, locations and readiness. Native sign-in
@@ -410,8 +412,7 @@ are also accessible directly; estimates use saved/default settings. Sign-in
 and target selection change local tool state; target selection can also create
 a resource group after confirmation. Neither starts infrastructure provisioning.
 Other Azure operations remain available through raw passthrough commands.
-The ASCII logo appears once, with the subtitle
-`Ethel on Azure / command line tools`; there are no additional taglines.
+The ASCII logo appears once.
 Redirected output stays plain, with no animation, color, or runtime logo.
 `NO_COLOR` or `--no-color` disables color; `--no-progress` disables animation;
 `TERM=dumb` selects plain output. Report commands remain noninteractive.
@@ -609,19 +610,29 @@ node (`Standard_D2as_v6`, 2 vCPUs / 8 GiB) is currently restricted in
 Switzerland North for the tested subscription, so provisioning stops until a
 usable SKU is selected or access is granted.
 
-For a fresh manual smoke test, use a **fresh azd environment** if the old
-group was removed. Set its subscription and tenant as above, then either
-select a dedicated existing group and run `diagnose` and `validate` first
-or let `provision` create `rg-ethel` after confirmation:
+For the tested subscription, a 2026-12-07 read-only check found no unrestricted
+small D/E-series app node in Switzerland North. Sweden Central listed the
+configured node and had quota for it; this does not guarantee allocation or
+adequate system-node/surge capacity. Switzerland North remained a candidate
+for the separate AI region. See the [regional evidence and application
+decisions](.azure/deployment-plan.md#2026-12-07-regional-and-application-research).
+
+For a fresh infrastructure smoke test, use a **fresh azd environment** if the
+old group was removed. Set its subscription and tenant as above. Select a
+dedicated existing group and run `diagnose` and `validate` first with the same
+`--location swedencentral` option, or let `provision` create `rg-ethel` after
+confirmation:
 
 ```bash
-./azethel provision --create-resource-group
+./azethel provision --create-resource-group --location swedencentral
 ./azethel validate --deployed
 ```
 
 Do not advance to deployed validation unless provisioning succeeds. With
 automatic group creation, provider validation runs after the group exists;
-`diagnose` cannot preview a group that does not yet exist.
+`diagnose` cannot preview a group that does not yet exist. The region override
+is saved by `provision`; it does not change the repository's Switzerland-first
+defaults or implement the separately selected AI region.
 
 List D-series SKUs without location or zone restrictions for the active Azure
 CLI subscription, then check vCPU quotas:
@@ -656,7 +667,7 @@ Without the flag, provisioning uses the selected group and does not create one.
 
 If `azd provision` fails, its captured stdout and stderr are printed before the
 lifecycle error; review that native diagnostic rather than the exit code alone.
-`Provisioning PostgreSQL dependencies` creates shared infrastructure with
+`Deploy network, shared services, identities and AKS` creates core infrastructure with
 PostgreSQL disabled, before generating/storing the password. A failure there
 does not identify PostgreSQL as the failing resource. No later lifecycle steps
 run after a failure, but Azure resources already created are not rolled back.
@@ -708,9 +719,17 @@ deployment phase.
 
 The provisioning identity needs resource/role-assignment permissions plus
 Key Vault secret list/get/set access (for example **Key Vault Secrets Officer**
-at the vault scope). If vault access is denied after core provisioning, the
-command stops without creating/replacing a secret and explains the required
-role; grant access and rerun. It does not silently assign privileges.
+at the vault scope). When an existing vault is configured, provision checks
+secret-list access before changing Azure resources. For a confirmed RBAC or
+access-policy denial, `--fix-key-vault-access` can opt in to a vault-scoped
+repair for the verified provisioning identity; combine it with `--yes` for a
+noninteractive run. The RBAC repair assigns **Key Vault Secrets Officer** at
+that vault only; the access-policy repair grants only secret get/list/set.
+Automatic repair requires permission to change the vault's authorization.
+Firewall/private-endpoint failures are never auto-fixed; the error explains
+that the request must be retried from an allowed network. Without the opt-in,
+the command reports the authorization mode and a manual repair command. No
+password is generated or replaced until secret metadata can be read.
 Azure CLI, azd, an installed Bicep CLI, and OpenSSL are required.
 
 The password is generated in a private temporary file, sent to Key Vault

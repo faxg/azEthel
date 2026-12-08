@@ -1,6 +1,6 @@
 # ETHEL alignment and open questions
 
-Updated 2026-12-03. Based on Stefan's reported demonstrator setup, the public
+Updated 2026-12-07. Based on Stefan's reported demonstrator setup, the public
 source contracts, and public Git tags. No follow-up or private deployment
 artifacts received. Keep this log current as answers arrive.
 
@@ -35,3 +35,28 @@ concurrency or availability baseline.
 | Bootstrap and identity | Verified against the pinned App source: internal mode uses the fixed `ethelapp_admin` login; there is no default password. The operator supplies its password via Key Vault and the bootstrap script's secret-file interface; reruns preserve the password unless reset is explicit. OIDC mode requires attended promotion of an existing account and creates no password. Still confirm PostgreSQL roles and checkpoint-DDL exception, Key Vault/CSI secret scopes and rotation, EthelFlow API-key bootstrap, and end-to-end rerun behavior. PostgreSQL must allow password auth for these pinned sources; review this against ETHEL's operating policy. |
 | References | Ask for sanitized Kustomize manifests and operating notes, plus permission to reuse them. Do not copy private overlays or credentials. |
 | No-domain install | Verify region, subscription registration, pinned AKS/API compatibility, and the Bicep or minimal post-provision path for managed DNS/TLS. If unavailable, block before provisioning unless the operator supplies the supported customer-domain inputs. |
+
+## Best-effort decisions for the next test
+
+- For the tested subscription, use Sweden Central for the infrastructure-only
+  smoke test and retain Switzerland North as the first AI-region candidate;
+  the [regional research](deployment-plan.md#2026-12-07-regional-and-application-research)
+  records availability, quotas and limitations. Keep the shared defaults
+  Switzerland-first rather than assuming this subscription's restrictions apply
+  to every operator.
+- Start the future demonstrator catalog from the pinned public example's
+  `ethz` tenant and `ada3_large` embedding space, and the pinned public
+  derivation registry's extraction/chunking/embedding profiles. Regional
+  GPT-4.1 mini is a cost-conscious candidate, not a verified replacement for
+  ETHEL's reasoning deployment; validate the exact APIs, file inputs and
+  model-specific parameters before using it.
+- The Flow migration uses a 3072-dimensional half-precision HNSW expression
+  index. Allowlist `vector` and verify the extension and migration on the
+  selected PostgreSQL server. The published contract describes separate
+  migration and runtime roles, with a temporary checkpoint-DDL exception for
+  one first-start main replica. Role grants and secure handoff are still to be
+  implemented and tested.
+- Use the source's documented timeout budgets as test inputs, not evidence that
+  a public Gateway path supports them. Do not assign arbitrary per-process
+  requests or claim the two-vCPU candidate can host the application without
+  measurement.

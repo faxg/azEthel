@@ -7,7 +7,8 @@
 > foundation, staged PostgreSQL secret parameter, Kustomize namespace/static
 > app-node pool, and read-only infrastructure preflight exist. Foundry,
 > application workloads, application/database-role bootstrap, and full deployment
-> gates remain incomplete. No Azure deployment or resource changes were made.
+> gates remain incomplete. No complete successful Azure infrastructure lifecycle
+> has been verified.
 >
 > **Target:** Development/demonstrator, not production HA  
 > **Lifecycle:** Bash + Gum CLI, `azd` and clean Bicep, with Kustomize for workloads
@@ -80,9 +81,83 @@ is now registered. The reason the monitoring extension failed to become
 ready is not established. Do not treat a longer local wait as a fix.
 Switzerland North currently reports `NotAvailableForSubscription` for the
 configured app-node SKU and the checked small D-series alternatives, despite
-positive regional quota. Obtain SKU access or use another eligible
-subscription before the manual run; use a fresh azd environment to avoid
-references into the deleted group.
+positive regional quota. Obtain SKU access, use another eligible subscription,
+or select an eligible alternative region before the manual run; use a fresh
+azd environment to avoid references into the deleted group.
+
+### 2026-12-07 regional and application research
+
+Read-only checks used the then-current subscription; they did not change Azure
+resources, context, or azd settings. Availability and quotas can change and
+neither guarantees allocation.
+
+- **Application node:** all 216 listed D/E candidates with at most eight
+  vCPUs and at least 8 GiB carried `NotAvailableForSubscription` location
+  restrictions in Switzerland North. Among unrestricted x64 candidates within
+  that size range, only GPU or very large-memory machines appeared; these are
+  not cost-effective demonstrator choices. Sweden Central listed the existing
+  `Standard_D2as_v6` (2 vCPUs, 8 GiB) without restrictions. Its family and
+  regional quota were each 0 used of 10 vCPUs. This only checks the app-node
+  family and regional quota, not AKS-managed system or surge capacity. The
+  public Linux pay-as-you-go meter was USD 0.097/hour (about USD 70.81 for
+  730 hours), excluding disks, networking and other services. Actual workload
+  fit remains unmeasured.
+- **PostgreSQL:** both regions' Flexible Server capability listings included
+  PostgreSQL 16, `Standard_B1ms` (1 vCPU, 2 GiB), `Standard_B2ms`
+  (2 vCPUs, 8 GiB), and the configured `Standard_D2s_v3` GeneralPurpose
+  SKU (2 vCPUs, 8 GiB). B1ms is the smallest listed option, not a proven fit
+  for 13 processes, migrations and vector indexing. Keep D2s_v3 for the first
+  smoke test; B2ms/Burstable is an optional cost-sensitive experiment after
+  reviewing CPU-credit and performance tradeoffs. The built-in estimator does
+  not price burstable PostgreSQL. Listings do not establish deployment
+  capacity, PostgreSQL service quota, extension compatibility or performance.
+  At the time of the check, Sweden Central's Dsv3 compute meter was USD
+  0.08976/vCPU-hour (about USD 131.05 for two vCPUs and 730 hours), plus
+  storage and other charges.
+- **AI:** Switzerland North's subscription model catalog listed regional
+  `Standard` deployments of `text-embedding-3-large` version `1` and
+  `gpt-4.1-mini` version `2025-04-14`; the matching usage entries showed
+  0/350 and 0/200 quota units respectively. GPT-4.1 is another listed regional
+  candidate (0/50 quota units). These are candidates, not an implemented
+  selection or proof of deployability, exact API/file compatibility, or
+  sufficient throughput. Sweden Central also listed these models and EU
+  Data Zone options. Prefer Switzerland North independently of the app region
+  when the selected model, deployment type and quota satisfy the actual
+  contract. Avoid global processing for the default residency profile.
+- **Residency:** [Microsoft's deployment-type guidance](https://learn.microsoft.com/azure/foundry/foundry-models/concepts/deployment-types)
+  describes `Standard` processing within the selected Azure **geography**,
+  potentially across its regions; it does not guarantee a single region.
+  An EU Data Zone is a distinct processing scope. Verify the selected
+  deployment's current service terms and any stricter Swiss-only requirement.
+- **Source-backed application choices:** the pinned Flow
+  [example catalog](https://gitlab.com/ethz-ai-for-education/ethel/ethelflow/-/blob/ba14c73b38d3a4a7ced312b2894631cf7e8fd555/infra/model-catalog.example.yaml)
+  supplies an `ethz` tenant and an `ada3_large` space using
+  `text-embedding-3-large`, `cl100k_base`, 8192 input tokens and 3072
+  dimensions. The pinned
+  [derivation registry](https://gitlab.com/ethz-ai-for-education/ethel/ethelflow/-/blob/ba14c73b38d3a4a7ced312b2894631cf7e8fd555/k8s/derivation_registry.yaml)
+  documents text extraction, chunking and embedding profiles. Use them as
+  starting points, not deployable configuration: endpoint, deployment names,
+  provider capabilities and model-specific output/effort settings still need
+  validation. The pinned
+  [migration](https://gitlab.com/ethz-ai-for-education/ethel/ethelflow/-/blob/ba14c73b38d3a4a7ced312b2894631cf7e8fd555/alembic/versions/d0ba8ffdd976_create_embedding_tables_from_model_catalog.py)
+  uses a `halfvec(3072)` HNSW expression index. Azure PostgreSQL requires
+  `vector` on the extension allowlist before installation; verify the installed
+  extension version supports this migration.
+- **Remaining application gates:** model Responses/files and structured-output
+  behavior, provider secrets, separate migration/runtime roles and the
+  checkpoint-DDL exception, secure API-key handoff, hostname/TLS and observed
+  timeout behavior still need live verification. Per-process resource requests
+  and limits are not measured; a 2-vCPU node is an infrastructure smoke-test
+  candidate, not an application capacity claim. Foundry, workload manifests,
+  bootstrap and deployment orchestration remain unimplemented.
+
+For the next approved infrastructure-only smoke test, create a fresh azd
+environment and use `./azethel provision --create-resource-group --location
+swedencentral`; review its confirmation and cost first. Alternatively select
+an existing dedicated group and run `diagnose` and `validate` with the same
+location before provisioning. The Sweden override is subscription-specific;
+the shared defaults remain Switzerland-first. Do not apply the application
+overlay or infer that infrastructure success validates the application.
 
 ### Diagnose preflight redesign (approved; local validation complete)
 
@@ -857,9 +932,10 @@ Default managed deployments:
 Preflight queries current model versions, APIs, deployment SKUs, regional
 support, processing scope, and quota across eligible Foundry regions. The
 default accepts an EU Data Zone deployment such as `DataZoneStandard`, or a
-regional `Standard` deployment whose processing stays in the selected eligible
-region. It rejects `GlobalStandard` for the EU Data Boundary profile even when
-that SKU offers more capacity. Existing-endpoint mode applies the same
+regional `Standard` deployment whose Azure geography meets the residency
+requirement. Standard processing can span regions within that geography. It
+rejects `GlobalStandard` for the EU Data Boundary profile even when that SKU
+offers more capacity. Existing-endpoint mode applies the same
 validation rather than assuming an endpoint's Azure region determines its
 processing scope.
 

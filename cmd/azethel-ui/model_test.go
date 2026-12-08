@@ -81,6 +81,21 @@ func TestProvisionTimelineSmallTerminalKeepsActiveStepVisible(t *testing.T) {
 	}
 }
 
+func TestRunningTaskShowsPortalLink(t *testing.T) {
+	m := newModel("", "", "", true)
+	m.active, m.screen, m.busy = "provision", "task", true
+	m.width, m.height, m.started = 80, 24, time.Now()
+	m.noColor = false
+	if !strings.Contains(m.View().Content, "\x1b]8;;https://portal.azure.com/#browse/resourcegroups\x1b\\Azure portal") {
+		t.Fatal("running task did not show a clickable portal link")
+	}
+	m.noColor = true
+	view := m.View().Content
+	if !strings.Contains(view, "https://portal.azure.com") || strings.Contains(view, "\x1b") {
+		t.Fatal("no-color task did not show a plain portal URL")
+	}
+}
+
 func TestStyledTimelineAnimationAndReducedMotion(t *testing.T) {
 	m := newModel("", "", "", false)
 	m.noColor, m.active, m.screen, m.busy = false, "provision", "task", true

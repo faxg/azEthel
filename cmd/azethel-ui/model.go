@@ -459,6 +459,13 @@ func (m *model) color(code, s string) string {
 func (m *model) View() tea.View {
 	width, height := max(1, m.width), max(1, m.height)
 	header := m.header(width, height)
+	if m.busy && m.form == nil && height >= 14 && width >= 24 {
+		if m.noColor {
+			header = append(header, "https://portal.azure.com")
+		} else {
+			header = append(header, "\x1b]8;;https://portal.azure.com/#browse/resourcegroups\x1b\\Azure portal\x1b]8;;\x1b\\")
+		}
+	}
 	bodyHeight := max(1, height-len(header)-4)
 	var body strings.Builder
 	title := "Home"

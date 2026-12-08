@@ -50,6 +50,7 @@ HELP
           printf '    --create-resource-group         Target rg-<prefix> and create it if missing\n'
           printf '    --project-prefix PREFIX         Resource group prefix with --create-resource-group (default: ethel)\n'
           printf '    --yes                           Confirm creation of billable Azure infrastructure\n'
+          printf '    --fix-key-vault-access          Repair this identity\x27s vault-scoped secret permissions after an authorization denial\n'
           printf '\nWithout --create-resource-group, provision requires an existing selected resource group.\n'
           printf '\nProvision saves settings, validates Bicep against Azure, creates dependencies and stores/reuses a Key Vault secret before PostgreSQL. Applications are not deployed.\n'
         else
@@ -81,7 +82,7 @@ HELP
 cli_parse() {
   command_name='' output=text help=false no_progress=false
   check_refs=false check_azure=false managed_domain=false
-  skip_postgres=false skip_postgres_set=false yes=false deployed=false purge=false
+  skip_postgres=false skip_postgres_set=false yes=false deployed=false purge=false fix_key_vault_access=false
   create_resource_group=false
   app_ref_set=false flow_ref_set=false app_ref='' flow_ref=''
   declare -gA overrides=()
@@ -93,7 +94,7 @@ cli_parse() {
       -h|--help) help=true; shift ;;
       --version|-v) command_name=version; shift ;;
       -o?*) output=${1#-o}; output=${output#=}; shift ;;
-      --no-color|--no-progress|--check-refs|--check-azure|--managed-domain|--skip-postgres|--yes|--deployed|--purge|--create-resource-group)
+      --no-color|--no-progress|--check-refs|--check-azure|--managed-domain|--skip-postgres|--yes|--deployed|--purge|--create-resource-group|--fix-key-vault-access)
         value=true
         [[ "$1" != *=* ]] || value=${1#*=}
         [[ "$value" == true || "$value" == false ]] || die 2 "$flag expects true or false."
@@ -108,6 +109,7 @@ cli_parse() {
           --deployed) deployed=$value; domain_flags+=("$flag") ;;
           --purge) purge=$value; domain_flags+=("$flag") ;;
           --create-resource-group) create_resource_group=$value; domain_flags+=("$flag") ;;
+          --fix-key-vault-access) fix_key_vault_access=$value; domain_flags+=("$flag") ;;
         esac
         shift ;;
       -o|--output|--location|--ai-location|--kubernetes-version|--postgres-version|--postgres-sku-name|--postgres-sku-tier|--ai-mode|--app-ref|--flow-ref|--project-prefix)
@@ -153,11 +155,11 @@ cli_parse() {
   if [[ "$command_name" != completion && ${#positionals[@]} -gt 0 ]]; then die 2 "Unexpected argument. Run ./azethel --help."; fi
   for flag in "${domain_flags[@]}"; do
     case "$command_name:$flag" in
-      provision:--location|provision:--kubernetes-version|provision:--postgres-version|provision:--postgres-sku-name|provision:--postgres-sku-tier|provision:--skip-postgres|provision:--yes|provision:--create-resource-group) ;;
+      provision:--location|provision:--kubernetes-version|provision:--postgres-version|provision:--postgres-sku-name|provision:--postgres-sku-tier|provision:--skip-postgres|provision:--yes|provision:--create-resource-group|provision:--fix-key-vault-access) ;;
       provision:--project-prefix) [[ "$create_resource_group" == true ]] || die 2 "--project-prefix requires --create-resource-group." ;;
       validate:--location|validate:--kubernetes-version|validate:--postgres-version|validate:--postgres-sku-name|validate:--postgres-sku-tier|validate:--skip-postgres|validate:--deployed|deprovision:--yes|deprovision:--purge) ;;
       diagnose:--skip-postgres) ;;
-      *:--skip-postgres|*:--yes|*:--deployed|*:--purge|*:--create-resource-group|*:--project-prefix) die 2 "$flag is not supported by this command." ;;
+      *:--skip-postgres|*:--yes|*:--deployed|*:--purge|*:--create-resource-group|*:--project-prefix|*:--fix-key-vault-access) die 2 "$flag is not supported by this command." ;;
       diagnose:*|refs:--app-ref|refs:--flow-ref|estimate:--location|estimate:--postgres-sku-name|estimate:--postgres-sku-tier) ;;
       *) die 2 "$flag is not supported by this command." ;;
     esac

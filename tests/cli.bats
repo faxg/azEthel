@@ -41,6 +41,13 @@ STUB
   [ "$(cat "$TEST_ROOT/err")" = 'native stderr' ]
 }
 
+@test "JSON reports retain their shape while interactive stderr links to the portal" {
+  run env TERM=xterm-256color script -qec \
+    '"$CLI" diagnose --output json >"$TEST_ROOT/report.json"; jq -e ".command == \"diagnose\"" "$TEST_ROOT/report.json" >/dev/null' /dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'\033]8;;https://portal.azure.com/#browse/resourcegroups\033\\Azure portal'* ]]
+}
+
 @test "raw signal termination and missing tools are explicit" {
   printf '#!/usr/bin/env bash\nkill -TERM $$\n' >"$TOOLS/az"
   run "$CLI" az
