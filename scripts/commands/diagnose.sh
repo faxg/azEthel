@@ -185,11 +185,6 @@ diagnose_live() {
     'provider_checks | select(.name == "Microsoft.PolicyInsights")' \
     provider list --subscription "$subscription"
 
-  if [[ -z ${env_values[AZURE_RESOURCE_GROUP]:-} ]]; then
-    report_add "resource group" FAIL "Set AZURE_RESOURCE_GROUP in the selected azd environment to an existing resource group."
-  else
-    diagnose_preview "$subscription" "${env_values[AZURE_RESOURCE_GROUP]}"
-  fi
   if [[ $managed_domain == true ]]; then
     diagnose_azure_query "managed domain feature" managed_domain_check feature show \
       --namespace Microsoft.ContainerService --name DefaultDomainPreview --subscription "$subscription"
@@ -208,6 +203,11 @@ diagnose_live() {
       --arg sku "${settings[POSTGRES_SKU_NAME]}" --arg tier "${settings[POSTGRES_SKU_TIER]}" "$work/diagnose-postgres.json"
   elif [[ $skip_postgres != true ]]; then
     report_add "PostgreSQL regional SKU" UNKNOWN "The PostgreSQL SKU query failed or timed out."
+  fi
+  if [[ -z ${env_values[AZURE_RESOURCE_GROUP]:-} ]]; then
+    report_add "resource group" FAIL "Subscription checks completed. Select an existing resource group for the dry-run preview, or use provision --create-resource-group to create one after confirmation."
+  else
+    diagnose_preview "$subscription" "${env_values[AZURE_RESOURCE_GROUP]}"
   fi
 }
 

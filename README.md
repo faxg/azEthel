@@ -598,9 +598,26 @@ Provision independently verifies matching Azure CLI/azd principals, compiles
 Bicep, and checks the regional AKS version, application node SKU and known
 quota shortfalls. If Azure cannot report quota, provisioning warns and leaves
 enforcement to Azure; `diagnose` still reports the check as unknown.
-For an existing group, provision runs Azure resource-group provider validation
-before asking for confirmation. After confirmation, it registers required Azure resource
-providers, then saves settings and creates resources. After provisioning, it verifies the completed module
+Preflight runs in two stages:
+
+1. Before requiring a resource group, verify matching Azure CLI/azd identities,
+   subscription settings, regional AKS/node/PostgreSQL availability and quota.
+   Collect independent regional issues and inspect effective permission metadata
+   where accessible. Role names or permission enumeration alone do not prove
+   that deployment is authorized.
+2. After an existing group is selected or opt-in creation is confirmed, check
+   its lifecycle state and matching soft-deleted Key Vaults, then run Azure
+   provider-level template validation as the provisioning dry run. Deleting
+   groups and retained vault names for this environment/group block deployment.
+
+Missing provider registrations are listed and repaired after confirmation,
+before the provider-level dry run, then rechecked. Unavailable permission
+metadata produces a warning rather than rejecting a potentially valid caller;
+provider validation still has to pass. Identity and role-assignment resources
+remain owned by the idempotent Bicep deployment, not separate shell creation.
+`diagnose` remains read-only and runs subscription/regional checks before its
+group-dependent what-if preview; a missing group still prevents a green preview.
+After validation, provision saves settings and creates resources. After provisioning, it verifies the completed module
 deployments and queries their resource IDs for existence/provisioning state.
 Failed or incomplete validation stops the lifecycle with a nonzero exit.
 
