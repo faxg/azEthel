@@ -16,12 +16,28 @@ settings_defaults_load() {
   done <"$work/platform-settings.records"
 }
 
+settings_environments_load() {
+  if ! RUN_TITLE='Reading azd environments' run_capture "$work/environments.json" 30 \
+    azd --cwd "$root" env list --output json --no-prompt; then
+    SETTINGS_ERROR="Cannot read azd environments: $RUN_ERROR"
+    return 1
+  fi
+  if ! jq -es 'length == 1 and (.[0] | type == "array" and
+    all(.[]; (.IsDefault | type == "boolean") and
+      (.Name | type == "string" and length > 0 and (test("[[:cntrl:]]") | not))) and
+    ([.[] | select(.IsDefault)] | length <= 1) and
+    (group_by(.Name) | all(.[]; length == 1)))' "$work/environments.json" >/dev/null 2>&1; then
+    SETTINGS_ERROR='Invalid or ambiguous azd environments; use azd env list to inspect them.'
+    return 1
+  fi
+}
+
 settings_load() {
   declare -gA settings=() setting_sources=() env_values=()
   settings_defaults_load
   local -A azd_values=()
   local -a allowed=("${setting_names[@]}" AZURE_ENV_NAME AZURE_SUBSCRIPTION_ID AZURE_TENANT_ID AZURE_RESOURCE_GROUP KEY_VAULT_NAME PROVISION_POSTGRES POSTGRES_ADMIN_PASSWORD)
-  local key line raw decoded has_azd=false known
+  local key line raw decoded has_azd=false known environment=${1:-}
   SETTINGS_ERROR=''
   command -v azd >/dev/null 2>&1 && has_azd=true
   while IFS= read -r -d '' key && IFS= read -r -d '' raw; do
@@ -29,8 +45,12 @@ settings_load() {
     env_values[$key]=$raw
   done < <(jq -jn --args 'env as $env | $ARGS.positional[] as $key |
     select($env | has($key)) | $key, "\u0000", $env[$key], "\u0000"' "${allowed[@]}")
-  if [[ "$has_azd" == true ]]; then
-    if run_capture "$work/environment" 20 env AZD_NON_INTERACTIVE=true azd env get-values; then
+  if [[ "$has_azd" == true && $# == 0 ]] && settings_environments_load; then
+    environment=$(jq -r '.[] | select(.IsDefault) | .Name' "$work/environments.json")
+  fi
+  # With no selected environment, unqualified get-values can create one.
+  if [[ -n "$environment" && -z "$SETTINGS_ERROR" ]]; then
+    if run_capture "$work/environment" 20 azd --cwd "$root" env get-values --environment "$environment" --no-prompt; then
       while IFS= read -r line || [[ -n "$line" ]]; do
         [[ "$line" == *=* ]] || continue
         key=${line%%=*}
@@ -49,6 +69,9 @@ settings_load() {
         else decoded=$raw; fi
         azd_values[$key]=$decoded
       done <"$work/environment"
+      if [[ -z "$SETTINGS_ERROR" && "${azd_values[AZURE_ENV_NAME]-}" != "$environment" ]]; then
+        SETTINGS_ERROR='The azd environment name does not match the selected environment; inspect it with azd env get-values.'
+      fi
       if [[ -z "$SETTINGS_ERROR" ]]; then
         for key in "${!azd_values[@]}"; do env_values[$key]=${azd_values[$key]}; done
       fi

@@ -10,6 +10,7 @@ usage() {
     diagnose     Check prerequisites for infrastructure provisioning (read-only)
     refs         Fetch and verify App and Flow source refs
     estimate     Look up an approximate, partial monthly Azure retail estimate
+    create-or-use Create or reuse a named resource group and save it as the azd target
     provision    Provision infrastructure; manage PostgreSQL dependencies internally
     validate     Validate Bicep/current settings against Azure without deploying
     deprovision  Delete the selected resource group and ALL its resources/data
@@ -23,6 +24,7 @@ usage() {
     -o, --output FORMAT   text (default) or json
     --no-color           Disable color; also honors NO_COLOR
     --no-progress        Disable Gum animation
+    --verbose            Show detailed progress, reports, and managed change summaries
 
 Diagnose never looks up prices; use estimate explicitly.
 Raw az/azd commands can change or delete resources; no deployment gates apply.
@@ -54,7 +56,7 @@ HELP
           printf '\nWithout --create-resource-group, provision requires an existing selected resource group.\n'
           printf '\nProvision saves settings, validates Bicep against Azure, creates dependencies and stores/reuses a Key Vault secret before PostgreSQL. Applications are not deployed.\n'
         else
-          printf '    --deployed                      Also check deployed resource existence/provisioning state\n\nValidation requires an existing selected resource group and changes no resources or settings. Secret access and application health are not checked.\n'
+          printf '    --deployed                      Also check deployed resource existence/provisioning state\n\nValidation requires an existing group and changes no Azure resources. In a terminal, missing targets can be selected and saved with confirmation. Secret access and application health are not checked.\n'
         fi
       elif [[ "$command_name" == diagnose ]]; then
         cat <<'HELP'
@@ -68,6 +70,17 @@ HELP
     --managed-domain                Inspect preview registration with --check-azure
 HELP
       fi ;;
+    create-or-use)
+      cat <<'HELP'
+
+    ./azethel create-or-use <resource-group> [--location REGION] [--yes]
+
+    --location REGION   EU location for a new group; existing groups are not changed
+    --yes               Confirm without prompting; requires a saved azd subscription
+
+Only the named resource group may be created. No infrastructure is deployed.
+HELP
+      ;;
   esac
   if [[ "$command_name" == deprovision ]]; then
     printf '\n    --yes    Confirm deleting ALL resources/data in the selected azd resource group.\n    --purge  Also permanently delete matching soft-deleted azEthel Key Vaults if Azure allows it.\n\nLocal settings are preserved. Azure purge protection cannot be overridden.\n'
@@ -80,7 +93,7 @@ HELP
 }
 
 cli_parse() {
-  command_name='' output=text help=false no_progress=false
+  command_name='' output=text help=false no_progress=false verbose=false
   check_refs=false check_azure=false managed_domain=false
   skip_postgres=false skip_postgres_set=false yes=false deployed=false purge=false fix_key_vault_access=false
   create_resource_group=false
@@ -94,13 +107,14 @@ cli_parse() {
       -h|--help) help=true; shift ;;
       --version|-v) command_name=version; shift ;;
       -o?*) output=${1#-o}; output=${output#=}; shift ;;
-      --no-color|--no-progress|--check-refs|--check-azure|--managed-domain|--skip-postgres|--yes|--deployed|--purge|--create-resource-group|--fix-key-vault-access)
+      --no-color|--no-progress|--verbose|--check-refs|--check-azure|--managed-domain|--skip-postgres|--yes|--deployed|--purge|--create-resource-group|--fix-key-vault-access)
         value=true
         [[ "$1" != *=* ]] || value=${1#*=}
         [[ "$value" == true || "$value" == false ]] || die 2 "$flag expects true or false."
         case "$flag" in
           --no-color) [[ "$value" == false ]] || export NO_COLOR=1 ;;
           --no-progress) no_progress=$value ;;
+          --verbose) verbose=$value ;;
           --check-refs) [[ $value == true ]] || die 2 "--check-refs cannot be disabled."; check_refs=$value; domain_flags+=("$flag") ;;
           --check-azure) [[ $value == true ]] || die 2 "--check-azure cannot be disabled."; check_azure=$value; domain_flags+=("$flag") ;;
           --managed-domain) managed_domain=$value; domain_flags+=("$flag") ;;
@@ -137,14 +151,14 @@ cli_parse() {
   done
   [[ "$output" == text || "$output" == json ]] || die 2 "--output must be text or json."
   case "$command_name" in
-    ''|diagnose|refs|estimate|provision|validate|deprovision|menu|ui|version|completion|help) ;;
+    ''|diagnose|refs|estimate|create-or-use|provision|validate|deprovision|menu|ui|version|completion|help) ;;
     *) die 2 "Unknown command. Run ./azethel --help." ;;
   esac
   if [[ "$command_name" == help ]]; then
     (( ${#positionals[@]} <= 1 )) || die 2 "Use: ./azethel help [command]"
     command_name=${positionals[0]:-}
     case "$command_name" in
-      ''|diagnose|refs|estimate|provision|validate|deprovision|menu|ui|version|completion|az|azd) ;;
+      ''|diagnose|refs|estimate|create-or-use|provision|validate|deprovision|menu|ui|version|completion|az|azd) ;;
       *) die 2 "Unknown help command." ;;
     esac
     positionals=()
@@ -152,11 +166,18 @@ cli_parse() {
   fi
   [[ "$command_name" != ui ]] || command_name=menu
   [[ -n "$command_name" ]] || help=true
-  if [[ "$command_name" != completion && ${#positionals[@]} -gt 0 ]]; then die 2 "Unexpected argument. Run ./azethel --help."; fi
+  if [[ "$command_name" == create-or-use ]]; then
+    (( ${#positionals[@]} == 1 )) || [[ "$help" == true ]] ||
+      die 2 "Use: ./azethel create-or-use <resource-group> [--location REGION] [--yes]"
+    resource_group_name=${positionals[0]:-}
+  elif [[ "$command_name" != completion && ${#positionals[@]} -gt 0 ]]; then
+    die 2 "Unexpected argument. Run ./azethel --help."
+  fi
   for flag in "${domain_flags[@]}"; do
     case "$command_name:$flag" in
       provision:--location|provision:--kubernetes-version|provision:--postgres-version|provision:--postgres-sku-name|provision:--postgres-sku-tier|provision:--skip-postgres|provision:--yes|provision:--create-resource-group|provision:--fix-key-vault-access) ;;
       provision:--project-prefix) [[ "$create_resource_group" == true ]] || die 2 "--project-prefix requires --create-resource-group." ;;
+      create-or-use:--location|create-or-use:--yes) ;;
       validate:--location|validate:--kubernetes-version|validate:--postgres-version|validate:--postgres-sku-name|validate:--postgres-sku-tier|validate:--skip-postgres|validate:--deployed|deprovision:--yes|deprovision:--purge) ;;
       diagnose:--skip-postgres) ;;
       *:--skip-postgres|*:--yes|*:--deployed|*:--purge|*:--create-resource-group|*:--project-prefix|*:--fix-key-vault-access) die 2 "$flag is not supported by this command." ;;
@@ -165,7 +186,7 @@ cli_parse() {
     esac
   done
   case "$command_name" in
-    provision|validate|deprovision) [[ "$output" == text ]] || die 2 "$command_name supports text output only." ;;
+    create-or-use|provision|validate|deprovision) [[ "$output" == text ]] || die 2 "$command_name supports text output only." ;;
   esac
   completion_shell=${positionals[0]:-}
   if [[ "$command_name" == completion && ${#positionals[@]} != 1 && "$help" != true ]]; then

@@ -25,6 +25,7 @@ source "$root/scripts/runtime.sh"
 source "$root/scripts/cli.sh"
 # shellcheck source=scripts/ui.sh
 source "$root/scripts/ui.sh"
+cli_version=dev
 cli_parse "$@"
 ui_init
 if [[ "$help" == true ]]; then
@@ -40,8 +41,8 @@ case "$command_name" in
   version)
     case "$(uname -s)" in Linux) platform=linux ;; Darwin) platform=darwin ;; MINGW*|MSYS*|CYGWIN*) platform=windows ;; *) platform=unknown ;; esac
     case "$(uname -m)" in x86_64|amd64) architecture=amd64 ;; aarch64|arm64) architecture=arm64 ;; *) architecture=unknown ;; esac
-    if [[ "$output" == json ]]; then printf '{"version":"dev","os":"%s","arch":"%s","ux":"gum"}\n' "$platform" "$architecture"
-    else printf 'azEthel dev\n%s/%s\nUX: Gum (shell-first)\n' "$platform" "$architecture"; fi
+    if [[ "$output" == json ]]; then printf '{"version":"%s","os":"%s","arch":"%s","ux":"gum"}\n' "$cli_version" "$platform" "$architecture"
+    else printf 'azEthel %s\n%s/%s\nUX: Gum (shell-first)\n' "$cli_version" "$platform" "$architecture"; fi
     exit 0 ;;
   menu)
     ui_menu ;;
@@ -49,11 +50,26 @@ esac
 
 require jq
 require timeout
-if [[ "$rich" == true && "${AZETHEL_MENU_CHILD:-false}" != true ]]; then logo; fi
-ui_portal_link
+if [[ "$rich" == true && "${AZETHEL_MENU_CHILD:-false}" != true && -z "${AZETHEL_TUI_SOCKET:-}" ]]; then logo; fi
+if [[ "$verbose" == true ]]; then ui_portal_link; fi
 runtime_init
 # shellcheck source=scripts/settings.sh
 source "$root/scripts/settings.sh"
+case "$command_name" in
+  create-or-use|provision|validate|deprovision)
+    # shellcheck source=scripts/commands/azure-setup.sh
+    source "$root/scripts/commands/azure-setup.sh" ;;
+esac
+if [[ "$command_name" == create-or-use ]]; then
+  require azd
+  ui_azure_group_name_valid "$resource_group_name" || die 2 "Invalid resource group name."
+  [[ "$yes" == true || ( "$rich" == true && -t 0 && -t 2 ) ]] ||
+    die 2 "Run create-or-use in a terminal to confirm the target, or use --yes with a saved azd subscription."
+  settings_load
+  [[ -z "$SETTINGS_ERROR" ]] || die 1 "$SETTINGS_ERROR"
+  ui_azure_targets named "$resource_group_name"
+  exit 0
+fi
 if [[ "$command_name" == provision || "$command_name" == validate || "$command_name" == deprovision ]]; then
   # shellcheck source=scripts/commands/provision.sh
   source "$root/scripts/commands/provision.sh"

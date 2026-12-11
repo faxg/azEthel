@@ -6,7 +6,7 @@
     "namespace": "ethel"
   },
   "data": {
-    "DEFAULT_AZURE_LOCATION": "switzerlandnorth",
+    "DEFAULT_AZURE_LOCATION": "swedencentral",
     "DEFAULT_AZURE_AI_LOCATION": "switzerlandnorth",
     "DEFAULT_AKS_KUBERNETES_VERSION": "1.36",
     "DEFAULT_POSTGRES_VERSION": "16",

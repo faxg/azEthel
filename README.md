@@ -94,13 +94,13 @@ clearing/reprinting the entire terminal. `--no-progress` disables animation;
 Provisioning shows a vertical timeline of validation, settings, dependencies,
 secret preparation, deployment and verification. The full-screen UI displays
 completed, current, skipped and failed/interrupted steps together, with an
-animated active indicator and current operation. Interactive CLI output uses
-styled step transitions and a spinner; piped output stays plain and readable.
+animated active indicator and current operation. Interactive CLI output shows
+the current phase and a spinner; `--verbose` adds detailed steps and status
+transitions. Redirected output defaults to results, warnings and errors.
 `--no-progress` disables animation and `--no-color` uses plain styling. The
 timeline reflects actual phases, not per-resource Azure deployment progress;
-cancellation may leave Azure changes. Long-running commands show an Azure
-portal resource-group link; it opens the general resource-group list, not a
-specific deployment or a live log stream.
+cancellation may leave Azure changes. The interactive banner links to the
+generic Azure Dashboard, not a specific deployment or live log stream.
 
 **First manual test:** run `./azethel ui`, open **Guided setup**, then try
 sign-in, target/environment selection, locations and readiness. Native sign-in
@@ -123,17 +123,18 @@ targets** (the next step in Guided setup):
 1. Select an enabled subscription from Azure CLI's discovered subscriptions.
    The tenant is taken from that subscription; it need not be copied manually.
 2. Select an existing resource group, or create one. The suggested name is
-   `rg-azethel` and the suggested region is `switzerlandnorth` (or `AZURE_LOCATION`
+   `rg-azethel` and the suggested region is `swedencentral` (or `AZURE_LOCATION`
    if set); both can be changed. The region must be in the EU policy.
 3. Select an azd environment or create one (default name `dev`, location
-   `switzerlandnorth`, or `AZURE_LOCATION` if set).
+   `swedencentral`, or `AZURE_LOCATION` if set).
 4. Confirm the displayed targets. If you chose a new resource group, the CLI
    creates it only after confirmation. It then sets the active Azure CLI
    subscription and persists `AZURE_SUBSCRIPTION_ID`, `AZURE_TENANT_ID`, and
    `AZURE_RESOURCE_GROUP` in the selected azd environment for later runs.
 5. Use **Select locations** to choose application and AI regions from the EU
    policy list. Saved choices are suggested on your next visit; initial choices
-   default to `switzerlandnorth`. Confirm to save `AZURE_LOCATION` and
+   default to `swedencentral` for the application and `switzerlandnorth` for AI.
+   Confirm to save `AZURE_LOCATION` and
    `AZURE_AI_LOCATION` to the selected azd environment. No Azure resource is
    changed. The AI region is reserved for future configuration; AI deployment
    and regional model availability are not implemented or verified.
@@ -151,7 +152,8 @@ launcher is invoked from another directory.
 The resource group's location is selected when it is created and cannot be
 changed by saving application or AI regions. UI estimates use the saved/default
 application region. Environment variables and
-explicit command options still override saved values.
+explicit command options still override saved sizing and location values.
+Saved azd targets take precedence over shell target variables.
 
 The equivalent native commands remain available:
 
@@ -308,9 +310,11 @@ From the checkout root:
 
 ```bash
 ./azethel --help
-./azethel diagnose
+./azethel version
 ./azethel menu
 ```
+
+For the complete shell workflow, see the [CLI walkthrough](#cli-walkthrough).
 
 `diagnose` checks local tools and settings first, then verifies configured
 source refs, Azure authentication, the selected subscription and existing
@@ -372,7 +376,7 @@ Results are summarized as **PASS** (checked), **FAIL** (needs attention), or
 **UNKNOWN** (not verified). Terminal `diagnose` output folds passing checks
 into one count and lists FAIL and UNKNOWN checks with their details in a compact
 table. FAIL is red, UNKNOWN amber, and PASS green unless color is disabled.
-The footer lists concrete remediation steps and commands (replace any
+With `--verbose`, the footer lists remediation steps and commands (replace any
 `<...>` placeholders) followed by clickable help links in supporting terminals;
 redirected output prints the URLs. JSON retains every check and includes
 `remediation` with `owner`, `action`, and `url` for non-passing checks; some
@@ -401,8 +405,8 @@ source layout, not image build success or runtime compatibility.
 
 ### One CLI for azEthel and Azure tools
 
-Interactive CLI commands display an ASCII logo and use Gum's styled Markdown,
-readiness summary tables, and animated spinners around real work. There are no
+Interactive CLI commands use Gum's styled Markdown, readiness summary tables,
+and animated spinners around real work. There are no
 artificial splash-screen delays or handwritten animation loops.
 Running `./azethel` without arguments always shows help. Use `./azethel menu`
 or its alias `./azethel ui` to open the Bubble Tea UI explicitly. Guided setup
@@ -412,7 +416,11 @@ are also accessible directly; estimates use saved/default settings. Sign-in
 and target selection change local tool state; target selection can also create
 a resource group after confirmation. Neither starts infrastructure provisioning.
 Other Azure operations remain available through raw passthrough commands.
-The ASCII logo appears once.
+Interactive text commands show the azEthel ASCII logo, with the CLI version
+and a clickable Azure Dashboard link on one line beneath it. Narrow terminals
+use a compact banner. Use `--verbose` for effective settings, report details,
+and managed change summaries. Version output, shell completions, JSON
+reports, native `az`/`azd` output and the full-screen menu keep their own formats.
 Redirected output stays plain, with no animation, color, or runtime logo.
 `NO_COLOR` or `--no-color` disables color; `--no-progress` disables animation;
 `TERM=dumb` selects plain output. Report commands remain noninteractive.
@@ -555,25 +563,83 @@ AKS Automatic uses the `2026-06-02-preview` managed-cluster API for its custom
 system and workload subnets. API-version availability and regional capacity
 must still be checked in the target subscription.
 
-Create/select an azd environment, sign in, and select matching subscription and
-tenant targets. Review live checks before creating billable resources:
+### CLI walkthrough
+
+Run these blocks **one at a time** from the checkout root in an interactive
+terminal. Stop and resolve any failure before proceeding. This is an
+infrastructure-only smoke test in Sweden Central, without PostgreSQL.
+
+**1. Sign in to both tools with the same account and tenant.** Use your
+organization's approved sign-in method. In a Dev Container or Codespace,
+device-code login avoids waiting for a browser callback:
 
 ```bash
-azd env new <environment-name>
-az login
-azd auth login
-azd env set AZURE_SUBSCRIPTION_ID <subscription-id>
-azd env set AZURE_TENANT_ID <tenant-id>
-azd env set AZURE_RESOURCE_GROUP <existing-resource-group>
-./azethel diagnose
-./azethel validate
-./azethel provision
-./azethel validate --deployed
+./azethel az login --use-device-code &&
+  ./azethel azd auth login --use-device-code
 ```
 
+**2. Save the Azure target once.** Replace `rg-my-team-smoke` with a dedicated
+smoke-test group name. Select or create a dedicated azd environment if prompted.
+If an azd environment is already selected, this command uses it; review that
+environment and its subscription before confirming. To switch first, use
+`./azethel azd env select <name>` for an existing environment, or use
+`./azethel menu` → **Select Azure targets** to configure a different target.
+
+```bash
+./azethel create-or-use rg-my-team-smoke --location swedencentral &&
+  ./azethel azd env list
+```
+
+`create-or-use` reuses the named group if it exists. Otherwise, it asks before
+creating only that group in an allowed EU region. `--location` applies only
+to a new group; it does not change the application region in an existing azd
+environment. The command saves the subscription, tenant and group in the
+selected azd environment; it does not deploy infrastructure. To run it
+without prompts, pass `--yes` with a saved azd subscription and review
+the target and effective location beforehand.
+
+**3. Run read-only checks and review the estimate.** Keep the same location and
+PostgreSQL selection for preflight, validation and provisioning. Required
+providers must be registered for validation; review `diagnose --verbose` for
+blockers rather than skipping a failed check. The estimate is a partial retail
+baseline, includes a PostgreSQL line item, and is not the price of this smoke test.
+
+```bash
+./azethel diagnose --location swedencentral --skip-postgres --verbose &&
+  ./azethel validate --location swedencentral --skip-postgres &&
+  ./azethel estimate --location swedencentral
+```
+
+**4. Optionally provision billable infrastructure.** Run this only after
+reviewing the target, checks and cost. Leave the confirmation prompt enabled.
+Deployed validation runs only if provisioning succeeds.
+
+```bash
+./azethel provision --location swedencentral --skip-postgres &&
+  ./azethel validate --deployed
+```
+
+**5. Optionally clean up.** Verify that the currently selected group is your
+dedicated smoke-test group. This deletes the **entire resource group and all
+its resources and data**; type its name only after reviewing the target.
+
+```bash
+./azethel deprovision
+```
+
+### Target and validation behavior
+
+If targets are missing, terminal `validate` and `provision` (without
+`--create-resource-group`) offer to fill them in and continue. They only
+offer existing groups and save targets only after confirmation. Shell
+`AZURE_ENV_NAME`, `AZURE_SUBSCRIPTION_ID`, `AZURE_TENANT_ID` and
+`AZURE_RESOURCE_GROUP` are suggestions when selecting missing targets, not
+overrides. Non-interactive runs require a preconfigured target. Switch between
+saved targets with `azd env select <name>` from this checkout.
+
 AKS Automatic requires `Microsoft.PolicyInsights` for Azure Policy deployment
-safeguards. `diagnose` reports registration state; `validate` remains read-only
-and requires all providers checked by preflight to be registered.
+safeguards. `diagnose` reports registration state; `validate` makes no Azure
+changes and requires all providers checked by preflight to be registered.
 
 After you confirm `provision`, it registers any required providers not already
 registered, waits for completion, and verifies each registration before saving
@@ -621,11 +687,9 @@ After validation, provision saves settings and creates resources. After provisio
 deployments and queries their resource IDs for existence/provisioning state.
 Failed or incomplete validation stops the lifecycle with a nonzero exit.
 
-The default application and AI regions are Switzerland North. Existing azd
-environment values take precedence over these defaults. The default application
-node (`Standard_D2as_v6`, 2 vCPUs / 8 GiB) is currently restricted in
-Switzerland North for the tested subscription, so provisioning stops until a
-usable SKU is selected or access is granted.
+The default application region (`--location`) is Sweden Central. The separate
+AI region defaults to Switzerland North. Saved azd values, shell settings and
+explicit options take precedence over these defaults.
 
 For the tested subscription, a 2026-12-07 read-only check found no unrestricted
 small D/E-series app node in Switzerland North. Sweden Central listed the
@@ -637,7 +701,7 @@ decisions](.azure/deployment-plan.md#2026-12-07-regional-and-application-researc
 For a fresh infrastructure smoke test, use a **fresh azd environment** if the
 old group was removed. Set its subscription and tenant as above. Select a
 dedicated existing group and run `diagnose` and `validate` first with the same
-`--location swedencentral` option, or let `provision` create `rg-ethel` after
+location, or let `provision` create `rg-ethel` after
 confirmation:
 
 ```bash
@@ -648,8 +712,8 @@ confirmation:
 Do not advance to deployed validation unless provisioning succeeds. With
 automatic group creation, provider validation runs after the group exists;
 `diagnose` cannot preview a group that does not yet exist. The region override
-is saved by `provision`; it does not change the repository's Switzerland-first
-defaults or implement the separately selected AI region.
+is saved by `provision`; it does not change the repository defaults or implement
+the separately selected AI region.
 
 List D-series SKUs without location or zone restrictions for the active Azure
 CLI subscription, then check vCPU quotas:
@@ -705,8 +769,9 @@ az monitor activity-log list --resource-group "$group" \
   --subscription "$subscription" --offset 2h --status Failed --output table
 ```
 
-`validate` compiles Bicep and validates effective settings without saving azd
-settings or creating resources. It uses an inert PostgreSQL password placeholder,
+`validate` compiles Bicep and validates effective settings without creating
+resources or saving deployment settings. Only confirmed interactive target
+setup can update the azd target. Validation uses an inert PostgreSQL password placeholder,
 never reads the real password, and does not prove secret access, live capacity,
 application health or full configuration-drift compliance. `--deployed` additionally
 checks the deployed network/DNS, shared services, identities, AKS and optional
@@ -763,8 +828,10 @@ their runtime secrets are not yet provisioned.
 ### Change summaries
 
 Managed commands print a **What changed** summary on stderr after attempting
-changes, including when a later step fails. A private, ignored JSONL record is
-kept in `.azure/changes/` for each run; the summary prints its path. These records
+changes when `--verbose` is set. By default, `create-or-use` shows a short
+result; interactive confirmation still displays the target. A private, ignored
+JSONL record is kept in `.azure/changes/` regardless of verbosity. Its path is
+printed with the summary or when a later step fails. These records
 survive resource-group deletion and include provider registration, vault access
 repairs, secret storage (never the value), provisioning, deletion, and local azd
 settings/target changes. They are local operation records, not an Azure audit log.

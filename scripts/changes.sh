@@ -87,8 +87,16 @@ changes_predictions() {
 }
 
 changes_finish() {
-  [[ -z "${changes_pending:-}" ]] || changes_end interrupted
+  local status=$1
+  if [[ -n "${changes_pending:-}" ]]; then
+    changes_end interrupted
+    [[ "${verbose:-false}" == true ]] || printf 'Warning: an interrupted operation may have left partial changes.\n' >&2
+  fi
   [[ -n "${changes_file:-}" ]] || return 0
+  if [[ "${verbose:-false}" != true ]]; then
+    [[ "$status" == 0 ]] || printf 'Change record: %s\n' "$changes_file" >&2
+    return 0
+  fi
   printf '\nWhat changed (managed operations):\n' >&2
   jq -rs 'map(select(.state != "attempted")) | unique_by([.scope,.action,.state,.resource])[] |
     "  \(.state): \(.action) [\(.scope)]\(if .resource == "" then "" else " " + .resource end)"' "$changes_file" >&2

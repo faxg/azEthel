@@ -78,11 +78,11 @@ case "$*" in
   'env list '*)
     [[ "${AZURE_MENU_FAIL:-}" != environments ]] || exit 7
     jq '.environments' "$MENU_STATE" ;;
-  'env get-values')
+  'env get-values --environment '*)
     [[ "${AZURE_MENU_FAIL:-}" != env-read ]] || exit 7
     jq -r '.targets + {AZURE_ENV_NAME:(.selected // "fixture")} | to_entries[] | "\(.key)=\(.value | tojson)"' "$MENU_STATE" ;;
   'env new '*)
-    jq --arg name "$3" '.environments += [{Name:$name,IsDefault:false}]' "$MENU_STATE" >"$MENU_STATE.next"
+    jq --arg name "$3" '.environments |= (map(.IsDefault=false) + [{Name:$name,IsDefault:true}])' "$MENU_STATE" >"$MENU_STATE.next"
     mv "$MENU_STATE.next" "$MENU_STATE" ;;
   'env set '*)
     [[ "${AZURE_MENU_FAIL:-}" != save ]] || exit 7
@@ -92,7 +92,7 @@ case "$*" in
       mv "$MENU_STATE.next" "$MENU_STATE"
     done ;;
   'env select '*)
-    jq --arg name "$3" '.selected=$name' "$MENU_STATE" >"$MENU_STATE.next"
+    jq --arg name "$3" '.selected=$name | .environments |= map(.IsDefault=(.Name==$name))' "$MENU_STATE" >"$MENU_STATE.next"
     mv "$MENU_STATE.next" "$MENU_STATE" ;;
   *) exit 9 ;;
 esac
@@ -108,12 +108,19 @@ STUB
   [[ "$output" == *'STATUS   CHECK'*'DETAIL'* ]]
   [[ "$output" == *'FAIL     application region'* ]]
   [[ "$output" == *'UNKNOWN  online checks'* ]]
+  [[ "$output" == *'Use --verbose for remediation steps.'* &&
+     "$output" != *'Effective settings'* && "$output" != *'Help links'* && "$output" != *'Azure portal'* &&
+     "$output" != *'Azure Dashboard'* ]]
   [[ "$output" != *'PASS     git'* ]]
   printf '%s\n' "$output" | sed '/^Help links/,$d' | awk 'length > 80 { exit 1 }'
 
+  local version
+  version=$("$CLI" version --output json | jq -er .version)
   run env TERM=xterm-256color script -qec 'stty cols 80 rows 30; "$CLI" diagnose --no-progress --no-color' /dev/null
   [ "$status" -eq 1 ]
+  [[ "$output" == *"$version | AZURE WORKSPACE | "$'\033]8;;https://portal.azure.com/#dashboard\033\\Azure Dashboard\033]8;;\033\\'* ]]
   plain=$(plain_terminal)
+  [[ "$plain" == *'_____ _   _'*'  +-------------------------------------+'* && "$plain" != *'Azure portal'* ]]
   [[ "$plain" == *'PASS: '*' checks passed.'* ]]
   [[ "$plain" == *'│ Status'*'│ Check'*'│ Detail'* ]]
   [[ "$plain" == *'│ FAIL'*'application region'* ]]
@@ -124,7 +131,7 @@ STUB
 
 @test "[heavy] diagnose colors statuses and ends with clickable documentation links" {
   export AZD_VALUES='AZURE_LOCATION="eastus"'
-  run env -u NO_COLOR TERM=xterm-256color script -qec 'stty cols 100 rows 30; "$CLI" diagnose --no-progress' /dev/null
+  run env -u NO_COLOR TERM=xterm-256color script -qec 'stty cols 100 rows 30; "$CLI" diagnose --no-progress --verbose' /dev/null
   [ "$status" -eq 1 ]
   printf '%s' "$output" | jq -Rse '
     test("\u001b\\[[0-9;]*mFAIL") and test("\u001b\\[[0-9;]*mUNKNOWN") and
@@ -215,7 +222,7 @@ STUB
     .targets.AZURE_SUBSCRIPTION_ID=="11111111-1111-1111-1111-111111111111" and
     .selected=="fixture"' "$MENU_STATE"
   [[ "$output" == *'Discovering Azure subscriptions'* && "$output" == *'Azure targets saved.'* ]]
-  [ "$(grep -c '^azd env get-values$' "$TOOL_LOG")" -ge 2 ]
+  [ "$(grep -c 'env get-values --environment fixture --no-prompt$' "$TOOL_LOG")" -ge 2 ]
   ! grep -Eq '^az group create|provision|auth login' "$TOOL_LOG"
 }
 
@@ -255,7 +262,8 @@ STUB
   cat >"$TOOLS/azd" <<'STUB'
 #!/usr/bin/env bash
 if [[ -z "${AZETHEL_TUI_SOCKET:-}" ]]; then
-  printf 'AZURE_ENV_NAME="fixture"\n'
+  if [[ "$*" == *'env list '* ]]; then printf '[{"Name":"fixture","IsDefault":true}]\n'
+  else printf 'AZURE_ENV_NAME="fixture"\n'; fi
 else
   printf '%s\n' "$$" >"$CANCEL_PIDFILE"
   exec sleep "$TOOL_DELAY"
@@ -395,7 +403,7 @@ STUB
   printf '%s\n' '11111111-1111-1111-1111-111111111111' 'new' 'northeurope' 'new' >"$MENU_CHOICES"
   run bash "$TEST_ROOT/scripts/tui-task.sh" targets
   [ "$status" -eq 7 ]
-  [[ "$output" == *'It will not be deleted if later setup fails.'* && "$output" == *'Setup may be partial'* ]]
+  [[ "$output" == *'Setup may be partial'* && "$output" == *'Change record:'* && "$output" != *'What changed'* ]]
   [ -f "$AZURE_CONFIG_DIR/test-group-created" ]
   grep -q '^az group create --name rg-myapp --location northeurope ' "$TOOL_LOG"
   grep -q 'env new dev .*--location northeurope --no-prompt' "$TOOL_LOG"
@@ -407,9 +415,10 @@ STUB
   printf '%s\n' 'northeurope' 'francecentral' >"$MENU_CHOICES"
   run bash -c 'cd /tmp; bash "$TEST_ROOT/scripts/tui-task.sh" locations'
   [ "$status" -eq 0 ]
-  [[ "$output" == *'Locations saved.'* && "$output" == *'AI deployment is not implemented.'* ]]
+  [[ "$output" == *'Locations saved.'* && "$output" != *'AI deployment is not implemented.'* ]]
   jq -e '.targets.AZURE_LOCATION=="northeurope" and .targets.AZURE_AI_LOCATION=="francecentral"' "$MENU_STATE"
-  [ "$(grep -c '^region suggestion=switzerlandnorth$' "$TOOL_LOG")" -eq 2 ]
+  [ "$(grep -c '^region suggestion=swedencentral$' "$TOOL_LOG")" -eq 1 ]
+  [ "$(grep -c '^region suggestion=switzerlandnorth$' "$TOOL_LOG")" -eq 1 ]
   ! grep -Eq '^az group create|^az account set|provision' "$TOOL_LOG"
   run "$CLI" diagnose --output json
   [ "$status" -eq 1 ]

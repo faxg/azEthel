@@ -43,25 +43,31 @@ step_colors() {
 
 logo() {
   [[ "$logo_shown" == false ]] || return 0
+  local tagline="$cli_version | AZURE WORKSPACE" label='Azure Dashboard'
   if (( columns >= 50 )); then
     gum style --foreground 81 --bold \
-      '           _____ _   _          _' \
-      '  __ _ ____| ____| |_| |__   ___| |' \
-      ' / _` |_  /|  _| | __| '\''_ \ / _ \ |' \
-      '| (_| |/ / | |___| |_| | | |  __/ |' \
-      ' \__,_/___||_____|\__|_| |_|\___|_|'
+      '+-------------------------------------+' \
+      '|            _____ _   _          _   |\' \
+      '|   __ _ ____| ____| |_| |__   ___| | | \' \
+      '|  / _` |_  /|  _| | __| '\''_ \ / _ \ | |  |' \
+      '| | (_| |/ / | |___| |_| | | |  __/ | |  |' \
+      '|  \__,_/___||_____|\__|_| |_|\___|_| |  |' \
+      '+-------------------------------------+  |' \
+      ' \                                     \ |' \
+      '  +-------------------------------------+'
   else
     gum style --foreground 81 --bold 'azEthel'
   fi
+  if (( columns < ${#tagline} + 3 + ${#label} )); then tagline=$cli_version; fi
+  if (( columns < ${#tagline} + 3 + ${#label} )); then label=Azure; fi
+  printf '%s | \033]8;;https://portal.azure.com/#dashboard\033\\%s\033]8;;\033\\\n' "$tagline" "$label"
   logo_shown=true
 }
 
 ui_portal_link() {
   local url='https://portal.azure.com/#browse/resourcegroups'
-  if [[ -n "${AZETHEL_TUI_SOCKET:-}" ]]; then
+  if [[ -n "${AZETHEL_TUI_SOCKET:-}" || "$rich" == true ]]; then
     return
-  elif [[ "$rich" == true ]]; then
-    printf '\033]8;;%s\033\\Azure portal\033]8;;\033\\\n' "$url"
   elif [[ "$output" == text ]]; then
     printf 'Azure portal: %s\n' "$url"
   elif [[ -t 2 ]]; then
@@ -88,14 +94,16 @@ ui_menu() {
 
 render() {
   local section content
+  local -a sections=(checks cost)
+  if [[ "$verbose" == true ]]; then sections=(settings checks cost steps links); fi
   local fail_label=FAIL unknown_label=UNKNOWN pass_label=PASS
   if [[ "$rich" == true && -z "${NO_COLOR:-}" ]]; then
     fail_label=$(CLICOLOR_FORCE=1 gum style --bold --foreground 196 FAIL)
     unknown_label=$(CLICOLOR_FORCE=1 gum style --bold --foreground 214 UNKNOWN)
     pass_label=$(CLICOLOR_FORCE=1 gum style --bold --foreground 82 PASS)
   fi
-  for section in settings checks cost steps links; do
-    content=$(jq -r --arg section "$section" --argjson rich "$rich" --argjson columns "$columns" \
+  for section in "${sections[@]}"; do
+    content=$(jq -r --arg section "$section" --argjson rich "$rich" --argjson columns "$columns" --argjson verbose "$verbose" \
       -f "$root/scripts/report.jq" "$work/report.json")
     [[ -n "$content" ]] || continue
     if [[ "$section" == links && "$rich" == true ]]; then
@@ -111,7 +119,7 @@ render() {
     else printf '%s\n' "$content"; fi
     if [[ "$section" == checks && "$command_name" == diagnose && "$rich" == true && "$columns" -ge 65 ]] &&
       jq -e 'any(.checks[]; .status != "PASS")' "$work/report.json" >/dev/null; then
-      jq -r --arg section diagnose-table --argjson rich true --argjson columns "$columns" \
+      jq -r --arg section diagnose-table --argjson rich true --argjson columns "$columns" --argjson verbose "$verbose" \
         -f "$root/scripts/report.jq" "$work/report.json" |
         gum table --print --border rounded --header.foreground 81 | status_colors
     fi

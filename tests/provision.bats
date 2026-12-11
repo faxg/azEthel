@@ -19,8 +19,22 @@ JSON
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'azd %s\n' "$*" >>"$TOOL_LOG"
+if [[ "$1" == --cwd ]]; then [[ "$2" == "$TEST_ROOT" ]] || exit 8; shift 2; fi
 case "$*" in
-  'env get-values') jq -r 'to_entries[] | "\(.key)=\(.value | tojson)"' "$AZD_STATE" ;;
+  'env list '*)
+    jq -c '[.AZURE_ENV_NAME | select(. != null) | {Name:.,IsDefault:true}]' "$AZD_STATE" ;;
+  'env get-values --environment '*)
+    jq -er --arg name "$4" 'select(.AZURE_ENV_NAME == $name) | to_entries[] | "\(.key)=\(.value | tojson)"' "$AZD_STATE" ;;
+  'env new '*)
+    jq --arg name "$3" --arg region "$7" '.AZURE_ENV_NAME=$name | .AZURE_LOCATION=$region' "$AZD_STATE" >"$AZD_STATE.next"
+    mv "$AZD_STATE.next" "$AZD_STATE" ;;
+  'env select '*)
+    jq -e --arg name "$3" '.AZURE_ENV_NAME == $name' "$AZD_STATE" >/dev/null ;;
+  'env set '*--environment*)
+    [[ "$7" == "$(jq -r .AZURE_ENV_NAME "$AZD_STATE")" ]]
+    jq --arg sub "${3#*=}" --arg tenant "${4#*=}" --arg group "${5#*=}" \
+      '. + {AZURE_SUBSCRIPTION_ID:$sub,AZURE_TENANT_ID:$tenant,AZURE_RESOURCE_GROUP:$group}' "$AZD_STATE" >"$AZD_STATE.next"
+    mv "$AZD_STATE.next" "$AZD_STATE" ;;
   'auth token '*)
     payload=$(printf '{"oid":"%s","tid":"22222222-2222-2222-2222-222222222222"}' \
       "${AZD_PRINCIPAL:-33333333-3333-3333-3333-333333333333}" | base64 -w0 | tr '+/' '-_' | tr -d '=')
@@ -54,6 +68,9 @@ STUB
 set -euo pipefail
 printf 'az %s\n' "$*" >>"$TOOL_LOG"
 case "$*" in
+  'account list '*)
+    printf '%s\n' '[{"id":"55555555-5555-5555-5555-555555555555","tenantId":"66666666-6666-6666-6666-666666666666","name":"Other","state":"Enabled"},{"id":"11111111-1111-1111-1111-111111111111","tenantId":"22222222-2222-2222-2222-222222222222","name":"Fixture","state":"Enabled"}]' ;;
+  'account set --subscription 11111111-1111-1111-1111-111111111111') ;;
   'account show '*)
     printf '{"id":"11111111-1111-1111-1111-111111111111","tenantId":"22222222-2222-2222-2222-222222222222","state":"Enabled","user":{"name":"fixture","type":"user"}}\n' ;;
   'account get-access-token '*)
@@ -75,6 +92,9 @@ case "$*" in
     else jq -c '.postgres + [{name:"Standard_D4s_v3",tier:"GeneralPurpose"}]' "$NODE_RESPONSES"; fi ;;
   'rest '*) printf '{"value":[{"actions":["*"],"notActions":[]}]}\n' ;;
   'group show '*) jq -n --arg state "${GROUP_STATE:-Succeeded}" '{properties:{provisioningState:$state}}' ;;
+  'group list '*)
+    if [[ -n "${GROUPS_RESPONSE+x}" ]]; then printf '%s\n' "$GROUPS_RESPONSE"
+    else printf '%s\n' '[{"name":"rg-other"},{"name":"rg-fixture"}]'; fi ;;
   'vm list-skus '*)
     if [[ -n "${RESTRICT_REGION:-}" && "$*" == *"--location $RESTRICT_REGION "* ]]; then
       jq -c '.skus | map(.restrictions=[{type:"Location"}])' "$NODE_RESPONSES"
@@ -101,7 +121,8 @@ case "$*" in
   'resource show '*)
     jq -n --arg id "$4" --arg state "${RESOURCE_STATE:-Succeeded}" '{id:$id,properties:{provisioningState:$state}}' ;;
   'group exists '*)
-    if [[ "${GROUP_MISSING:-}" == true && ! -f "$TEST_ROOT/created" ]] ||
+    if [[ -n "${GROUP_EXISTS_RESPONSE+x}" ]]; then printf '%s\n' "$GROUP_EXISTS_RESPONSE"
+    elif [[ "${GROUP_MISSING:-}" == true && ! -f "$TEST_ROOT/created" ]] ||
        [[ -f "$TEST_ROOT/deleted" && "${DELETE_INCOMPLETE:-}" != true ]]; then printf 'false\n'
     else printf 'true\n'; fi ;;
   'group create '*) touch "$TEST_ROOT/created" ;;
@@ -139,6 +160,128 @@ case "$*" in
   *) exit 9 ;;
 esac
 STUB
+}
+
+setup_target_prompts() {
+  export REAL_GUM PROMPT_LOG="$TEST_ROOT/prompts"
+  REAL_GUM=$(command -v gum)
+  cat >"$TOOLS/gum" <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+  choose)
+    printf '%s\n' "$3" >>"$PROMPT_LOG"
+    while [[ "$1" != -- ]]; do shift; done
+    shift
+    printf 'first option: %s\n' "$1" >>"$PROMPT_LOG"
+    printf '%s\n' "${1##*$'\t'}" ;;
+  input)
+    printf '%s: %s\n' "$3" "$5" >>"$PROMPT_LOG"
+    printf '%s\n' "$5" ;;
+  confirm)
+    printf '%s\n' "$2" >>"$PROMPT_LOG"
+    [[ "${CONFIRM_TARGETS:-true}" == true ]] ;;
+  *) exec "$REAL_GUM" "$@" ;;
+esac
+STUB
+  chmod +x "$TOOLS/gum"
+}
+
+@test "validate saves an existing group only after confirmation and then reuses it without prompts" {
+  setup_target_prompts
+  export AZURE_ENV_NAME=stale AZURE_SUBSCRIPTION_ID=55555555-5555-5555-5555-555555555555 AZURE_RESOURCE_GROUP=rg-fixture
+  jq 'del(.AZURE_RESOURCE_GROUP)' "$AZD_STATE" >"$AZD_STATE.next"
+  mv "$AZD_STATE.next" "$AZD_STATE"
+  run "$CLI" validate
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'No resource group is saved'* ]]
+  [ ! -e "$PROMPT_LOG" ]
+
+  export CONFIRM_TARGETS=false
+  run env TERM=xterm-256color script -qec 'stty cols 100 rows 30; "$CLI" validate --no-progress' /dev/null
+  [ "$status" -eq 130 ]
+  [[ "$output" == *'No targets were changed'* ]]
+  run grep -E 'env (new|set|select)|^az (account set|group create|deployment)' "$TOOL_LOG"
+  [ "$status" -eq 1 ]
+
+  export CONFIRM_TARGETS=true
+  run env TERM=xterm-256color script -qec 'stty cols 100 rows 30; "$CLI" validate --no-progress' /dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Azure targets saved.'*'Infrastructure validation passed'* ]]
+  grep -Fxq $'first option: rg-fixture\tgroup:rg-fixture' "$PROMPT_LOG"
+  ! grep -q 'Select the deployment subscription and tenant\|Select the azd environment' "$PROMPT_LOG"
+  jq -e '.AZURE_ENV_NAME == "test" and .AZURE_RESOURCE_GROUP == "rg-fixture" and
+    .AZURE_SUBSCRIPTION_ID == "11111111-1111-1111-1111-111111111111"' "$AZD_STATE"
+  run grep -E '^az group create|^azd provision' "$TOOL_LOG"
+  [ "$status" -eq 1 ]
+
+  : >"$PROMPT_LOG"
+  : >"$TOOL_LOG"
+  export AZURE_RESOURCE_GROUP=rg-other
+  run "$CLI" validate
+  [ "$status" -eq 0 ]
+  [ ! -s "$PROMPT_LOG" ]
+  grep -q '^az deployment group validate .*--resource-group rg-fixture ' "$TOOL_LOG"
+  run grep -E 'env (new|set|select)|^az account (list|set)' "$TOOL_LOG"
+  [ "$status" -eq 1 ]
+}
+
+@test "first-run validation suggests shell targets and never offers to create a resource group" {
+  setup_target_prompts
+  printf '{}\n' >"$AZD_STATE"
+  export AZURE_ENV_NAME=bootstrap AZURE_SUBSCRIPTION_ID=11111111-1111-1111-1111-111111111111 AZURE_RESOURCE_GROUP=rg-fixture
+  export GROUPS_RESPONSE='[]'
+  run env TERM=xterm-256color script -qec 'stty cols 100 rows 30; "$CLI" validate --no-progress' /dev/null
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'No existing resource groups were found'* ]]
+  run grep -E 'env (get-values|new|set|select)|^az (account set|group create)' "$TOOL_LOG"
+  [ "$status" -eq 1 ]
+
+  unset GROUPS_RESPONSE
+  run env TERM=xterm-256color script -qec 'stty cols 100 rows 30; "$CLI" validate --location westeurope --no-progress' /dev/null
+  [ "$status" -eq 0 ]
+  grep -q 'New environment name.*: bootstrap$' "$PROMPT_LOG"
+  grep -q 'first option: Fixture' "$PROMPT_LOG"
+  jq -e '.AZURE_ENV_NAME == "bootstrap" and .AZURE_RESOURCE_GROUP == "rg-fixture" and
+    .AZURE_LOCATION == "swedencentral"' "$AZD_STATE"
+  jq -e '.parameters.location.value == "westeurope"' "$TEST_ROOT/validated-parameters.json"
+  run grep -E '^az group create|^azd provision' "$TOOL_LOG"
+  [ "$status" -eq 1 ]
+}
+
+@test "create-or-use creates a missing group with consent and reuses it on repeat without deployment" {
+  export GROUP_MISSING=true
+  run "$CLI" create-or-use rg-target --location westeurope
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'or use --yes'* ]]
+  [ ! -e "$TOOL_LOG" ]
+
+  run "$CLI" create-or-use rg-target --yes
+  [ "$status" -eq 0 ]
+  [ "$output" = 'Azure targets saved: rg-target (created in swedencentral; azd: test).' ]
+  jq -es 'any(.[]; .scope == "azure" and .state == "succeeded")' "$TEST_ROOT"/.azure/changes/*.jsonl
+  jq -e '.AZURE_RESOURCE_GROUP == "rg-target"' "$AZD_STATE"
+  run "$CLI" create-or-use rg-target --yes --verbose
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Resource group: rg-target'*'Azure targets saved: rg-target (reused; azd: test).'*'What changed'*'Change record:'* ]]
+  [ "$(grep -c '^az group create ' "$TOOL_LOG")" -eq 1 ]
+  grep -q '^az group create --name rg-target --location swedencentral ' "$TOOL_LOG"
+  run grep -E '^az deployment|^azd provision' "$TOOL_LOG"
+  [ "$status" -eq 1 ]
+}
+
+@test "create-or-use fails closed on an ambiguous group result or a forbidden creation region" {
+  export GROUP_EXISTS_RESPONSE='true false'
+  run "$CLI" create-or-use rg-target --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'did not confirm whether rg-target exists'* ]]
+  unset GROUP_EXISTS_RESPONSE
+  export GROUP_MISSING=true
+  run "$CLI" create-or-use rg-target --location eastus --yes
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'permitted EU resource group region'* ]]
+  run grep -E '^az group create|^az account set|env (new|set|select)' "$TOOL_LOG"
+  [ "$status" -eq 1 ]
+  jq -e '.AZURE_RESOURCE_GROUP == "rg-fixture"' "$AZD_STATE"
 }
 
 @test "opt-in group creation requires consent and validates the new default group before provisioning" {
@@ -255,13 +398,13 @@ STUB
 
 @test "provision applies defaults and orders dependencies secret storage and PostgreSQL internally" {
   export AZURE_RESOURCE_GROUP=rg-stale AZURE_SUBSCRIPTION_ID=stale AZURE_TENANT_ID=stale
-  run "$CLI" provision --yes --no-progress
+  run "$CLI" provision --yes --no-progress --verbose
   [ "$status" -eq 0 ]
-  [[ "$output" == *'not a working application deployment'* ]]
+  [[ "$output" == *'Applications were not deployed.'* ]]
   [[ "$output" == *'|  + Check Azure target and settings'*'|  + Validate infrastructure'*'|  + Save deployment settings'*'|  + Deploy network, shared services, identities and AKS'*'|  + Prepare PostgreSQL secret'*'|  + Provision infrastructure'*'|  + Verify deployed resources'* ]]
   [[ "$output" == *'Azure portal: https://portal.azure.com/#browse/resourcegroups'* ]]
   [[ "$output" == *'Deploying network, shared services, identities and AKS (without PostgreSQL)'* ]]
-  jq -e '.AZURE_LOCATION == "switzerlandnorth" and .AKS_KUBERNETES_VERSION == "1.36" and
+  jq -e '.AZURE_LOCATION == "swedencentral" and .AKS_KUBERNETES_VERSION == "1.36" and
     .PROVISION_POSTGRES == "true" and
     .POSTGRES_ADMIN_PASSWORD == "akvs://11111111-1111-1111-1111-111111111111/kv-fixture/postgres-admin-password"' "$AZD_STATE"
   [ "$(grep '^provision phase=' "$TOOL_LOG")" = "$(printf 'provision phase=false\nprovision phase=true')" ]
@@ -277,7 +420,7 @@ STUB
 
   cp "$VAULT_SECRET" "$TEST_ROOT/original-secret"
   : >"$TOOL_LOG"
-  run "$CLI" provision --yes --no-progress --postgres-sku-name Standard_D4s_v3
+  run "$CLI" provision --yes --no-progress --verbose --postgres-sku-name Standard_D4s_v3
   [ "$status" -eq 0 ]
   [[ "$output" == *'|  - Deploy network, shared services, identities and AKS (skipped)'*'|  + Prepare PostgreSQL secret'* ]]
   cmp "$VAULT_SECRET" "$TEST_ROOT/original-secret"
@@ -290,7 +433,7 @@ STUB
   cp "$AZD_STATE" "$TEST_ROOT/before.json"
   run "$CLI" validate --location northeurope --postgres-sku-name Standard_D4s_v3
   [ "$status" -eq 0 ]
-  [[ "$output" == *'No resources or azd settings were changed'* ]]
+  [ "$output" = 'Infrastructure validation passed.' ]
   cmp "$AZD_STATE" "$TEST_ROOT/before.json"
   jq -e '.parameters | .location.value == "northeurope" and
     .postgresSkuName.value == "Standard_D4s_v3" and .provisionPostgres.value == "true" and
@@ -326,23 +469,24 @@ STUB
 }
 
 @test "provision timeline skips PostgreSQL stages when omitted" {
-  run "$CLI" provision --yes --no-progress --skip-postgres
+  run "$CLI" provision --yes --no-progress --skip-postgres --verbose
   [ "$status" -eq 0 ]
   [[ "$output" == *'|  - Deploy network, shared services, identities and AKS (skipped)'*'|  - Prepare PostgreSQL secret (skipped)'*'|  + Provision infrastructure'*'|  + Verify deployed resources'* ]]
 }
 
 @test "interactive provisioning uses styled steps and keeps a plain no-color fallback" {
   run env -u NO_COLOR TERM=xterm-256color script -qec \
-    'stty cols 100 rows 30; "$CLI" provision --yes --skip-postgres --no-progress' /dev/null
+    'stty cols 100 rows 30; "$CLI" provision --yes --skip-postgres --no-progress --verbose' /dev/null
   [ "$status" -eq 0 ]
   [[ "$output" == *'INFRASTRUCTURE  /  PROVISION'* && "$output" == *'✓  Provision infrastructure'* && "$output" == *'–  Prepare PostgreSQL secret (skipped)'* ]]
-  [[ "$output" == *$'\033]8;;https://portal.azure.com/#browse/resourcegroups\033\\Azure portal\033]8;;\033\\'* ]]
+  [[ "$output" == *$'\033]8;;https://portal.azure.com/#dashboard\033\\Azure Dashboard\033]8;;\033\\'* && "$output" != *'Azure portal'* ]]
   [[ "$output" != *'Progress follows the actual deployment phases'* ]]
   [[ "$output" == *$'\033['* ]]
   run env TERM=xterm-256color script -qec \
     'stty cols 100 rows 30; "$CLI" provision --yes --skip-postgres --no-progress --no-color' /dev/null
   [ "$status" -eq 0 ]
-  [[ "$output" == *'|  + Provision infrastructure'* ]]
+  [[ "$output" == *'|  > Provision infrastructure'* &&
+     "$output" != *'|    Provisioning infrastructure without PostgreSQL'* && "$output" != *'Azure portal'* ]]
   ! printf '%s' "$output" | grep -qE $'\033\\[[0-9;]*(38|48|91|92|93)[;m:]'
 }
 
@@ -354,7 +498,7 @@ STUB
   [[ "$output" == *'Provisioning infrastructure without PostgreSQL'* ]]
   printf '%s' "$output" | grep -qE '[⣽⣻⢿⡿⣟⣯⣷⣾]'
   run env -u NO_COLOR TERM=xterm-256color script -qec \
-    'stty cols 100 rows 30; "$CLI" provision --yes --skip-postgres --no-progress' /dev/null
+    'stty cols 100 rows 30; "$CLI" provision --yes --skip-postgres --no-progress --verbose' /dev/null
   [ "$status" -eq 0 ]
   [[ "$output" == *'│     Provisioning infrastructure without PostgreSQL'* ]]
   ! printf '%s' "$output" | grep -qE '[⣽⣻⢿⡿⣟⣯⣷⣾]'
@@ -405,7 +549,7 @@ STUB
       elif . == "Microsoft.CognitiveServices" then "Registering"
       else "Registered" end)})')
   cp "$AZD_STATE" "$TEST_ROOT/before.json"
-  run "$CLI" provision --yes --skip-postgres
+  run "$CLI" provision --yes --skip-postgres --verbose
   [ "$status" -eq 0 ]
   [ "$(grep '^az provider register ' "$TOOL_LOG")" = "$(printf '%s\n' \
     'az provider register --namespace Microsoft.CognitiveServices --subscription 11111111-1111-1111-1111-111111111111 --wait' \
@@ -477,7 +621,7 @@ STUB
   mv "$AZD_STATE.next" "$AZD_STATE"
   run "$CLI" validate --deployed
   [ "$status" -eq 0 ]
-  [[ "$output" == *'Deployed infrastructure resources exist'* ]]
+  [ "$output" = "$(printf '%s\n' 'Deployed infrastructure checks passed.' 'Infrastructure validation passed.')" ]
   [ "$(grep -c '^az resource show' "$TOOL_LOG")" -eq 12 ]
   ! grep -q '^az deployment group show --name postgres\|^azd env set\|^azd provision' "$TOOL_LOG"
   export RESOURCE_STATE=Failed

@@ -19,6 +19,12 @@ setup() {
   run "$CLI" refs --app-ref "${COMMIT^^}" --output json
   [ "$status" -eq 0 ]
   printf '%s' "$output" | jq -e --arg commit "$COMMIT" '.ready and all(.checks[]; .status == "PASS" and .detail == $commit)'
+  run "$CLI" refs
+  [ "$status" -eq 0 ]
+  [[ "$output" == *PASS*ethelapp*PASS*ethelflow* && "$output" != *"$COMMIT"* ]]
+  run "$CLI" refs --verbose
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"$COMMIT"* ]]
   [ ! -e "$TOOL_LOG" ]
 }
 

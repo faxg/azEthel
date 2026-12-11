@@ -14,10 +14,10 @@
 > **Lifecycle:** Bash + Gum CLI, `azd` and clean Bicep, with Kustomize for workloads
 > **ETHEL alignment:** See the [open questions and deviations log](ethel-alignment.md).
 
-Revised: 2026-12-04. Application and AI regions default to Switzerland North.
-The default application node is `Standard_D2as_v6` (2 vCPUs / 8 GiB), which
-is restricted in that region for the tested subscription. Select an available
-SKU with sufficient quota or obtain access before provisioning. CLI operations use
+Application region defaults to Sweden Central; AI region defaults to Switzerland North.
+The default application node is `Standard_D2as_v6` (2 vCPUs / 8 GiB). It was
+restricted in Switzerland North for the tested subscription. Verify SKU
+availability and quota in the selected region before provisioning. CLI operations use
 Bash/Gum and native tools directly; the separate Bubble Tea UI reuses their
 shell commands and setup helpers. This plan includes the current development
 checkpoint and Codespaces handoff.
@@ -51,7 +51,9 @@ not authorization to deploy or remove live Azure resources.
    credentials are reused, not silently rotated.
 3. **Verify deployed resources:** provision checks completed module deployments
    and live resource existence/provisioning state before reporting completion.
-   `azethel validate --deployed` repeats these checks without mutation. It follows
+   `azethel validate --deployed` repeats these checks without changing Azure
+   resources. If interactive target setup is needed, it saves local settings
+   only after confirmation and never creates a group. Validation follows
    the saved PostgreSQL omission setting unless explicitly overridden. These
    checks are not application health or full configuration-drift validation.
 4. **Deprovision deliberately:** `azethel deprovision` shows the exact group and
@@ -151,13 +153,13 @@ neither guarantees allocation.
   candidate, not an application capacity claim. Foundry, workload manifests,
   bootstrap and deployment orchestration remain unimplemented.
 
-For the next approved infrastructure-only smoke test, create a fresh azd
-environment and use `./azethel provision --create-resource-group --location
-swedencentral`; review its confirmation and cost first. Alternatively select
-an existing dedicated group and run `diagnose` and `validate` with the same
-location before provisioning. The Sweden override is subscription-specific;
-the shared defaults remain Switzerland-first. Do not apply the application
-overlay or infer that infrastructure success validates the application.
+For the next approved infrastructure-only smoke test, use a fresh azd
+environment and follow the [CLI walkthrough](../README.md#cli-walkthrough):
+save a dedicated group target, run preflight and validation in Sweden Central,
+and review the estimate before provisioning. Sweden Central is the shared
+application default, not a guarantee of subscription capacity. Do not apply
+the application overlay or infer that infrastructure success validates the
+application.
 
 ### Diagnose preflight redesign (approved; local validation complete)
 
@@ -957,7 +959,7 @@ chat-completions call is not an adequate proxy.
 | Parameter | Recommended initial value | Notes |
 |---|---|---|
 | `AZURE_ENV_NAME` | chosen by operator | Drives globally unique names |
-| `AZURE_LOCATION` | `switzerlandnorth` | Must be in the maintained EU Data Boundary allowlist; existing azd settings can override the default |
+| `AZURE_LOCATION` | `swedencentral` | Must be in the maintained EU Data Boundary allowlist; existing azd settings can override the default |
 | `AZURE_AI_LOCATION` | `switzerlandnorth` | Existing azd settings can override the default; model availability and quota must be verified |
 | `ETHELAPP_SOURCE_URL` | canonical GitLab URL | Public source |
 | `ETHELAPP_SOURCE_REF` | Pinned App tag in §1 | Branch, tag, or SHA |

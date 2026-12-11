@@ -34,6 +34,13 @@ assert_all_unknown() {
     (.cost.items[] | select(.name | startswith("App node")) | .monthly_usd == "306.60")' <<<"$output"
   [ "$(wc -l <"$PRICING_LOG")" -eq 7 ]
   grep -Fq "armSkuName%20eq%20'Standard_D2as_v6'" "$PRICING_LOG"
+  run "$CLI" estimate
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'ACR Basic registry: $7.60/month'*'PARTIAL SUBTOTAL of priced items: $498.60/month'*'TOTAL UNKNOWN'* &&
+     "$output" != *'Price lookup time:'* && "$output" != *'Effective settings'* ]]
+  run "$CLI" estimate --verbose
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Effective settings'*'Price lookup time:'*'PARTIAL SUBTOTAL'*'TOTAL UNKNOWN'* ]]
 }
 
 @test "pricing rules validate rates and meter metadata without repeated CLI runs" {

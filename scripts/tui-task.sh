@@ -7,6 +7,8 @@ source "$root/scripts/runtime.sh"
 source "$root/scripts/cli.sh"
 # shellcheck source=scripts/ui.sh
 source "$root/scripts/ui.sh"
+# shellcheck source=scripts/settings.sh
+source "$root/scripts/settings.sh"
 # shellcheck source=scripts/commands/azure-setup.sh
 source "$root/scripts/commands/azure-setup.sh"
 task=${1:-}
@@ -14,7 +16,7 @@ shift
 cli_parse menu
 rich=false
 case "$task" in
-  targets) ui_azure_targets ;;
+  targets) ui_azure_targets menu ;;
   locations) ui_azure_locations ;;
   login) ui_azure_login "$@" ;;
   settings)
@@ -22,8 +24,6 @@ case "$task" in
     require timeout
     cd "$root"
     runtime_init
-    # shellcheck source=scripts/settings.sh
-    source "$root/scripts/settings.sh"
     settings_load
     [[ -z "$SETTINGS_ERROR" ]] || die 1 "$SETTINGS_ERROR"
     jq -n --arg environment "${env_values[AZURE_ENV_NAME]-}" \

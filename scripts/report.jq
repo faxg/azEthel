@@ -38,7 +38,7 @@ walk(if type == "string" then clean else . end)
       (if .command == "refs" then "Source verification" else "Readiness checks" end | heading),
       (if .command == "diagnose" then
         "PASS: \([.checks[] | select(.status == "PASS")] | length) checks passed.",
-        (if $rich and $columns >= 65 then empty
+        (if all(.checks[]; .status == "PASS") or ($rich and $columns >= 65) then empty
         elif $columns >= 65 then
           (["STATUS", "CHECK", "DETAIL"] | plain_row),
           (.checks[] | select(.status != "PASS") | diagnosis_row($columns - 41) | plain_row)
@@ -47,33 +47,40 @@ walk(if type == "string" then clean else . end)
           (.checks[] | select(.status != "PASS") |
             "\(.status + "        " | .[0:8]) \(.name): \(.detail)") end)
       else
-        (.checks[] | if $rich then
+        (.checks[] | if .status == "PASS" and ($verbose | not) then
+          "PASS    \(.name | literal)"
+        elif $rich then
           "### \(.status)  \(.name | literal)\n\n\(.detail | literal)\n"
         else "\(.status + "       " | .[0:7]) \(.name): \(.detail)" end)
       end),
       (if .command == "diagnose" or .command == "refs" then
         if .ready then
-          if .command == "diagnose" then "\nPreflight passed. This does not guarantee deployment or live capacity."
+          if .command == "diagnose" then "\nPreflight passed; deployment and live capacity are not guaranteed."
           else "\nAll requested checks passed." end
-        elif .command == "diagnose" then "\nPreflight blocked. FAIL and UNKNOWN checks need attention."
-        else "\nNot ready to deploy. FAIL and UNKNOWN checks need attention." end
+        elif $verbose then "\nChecks failed or could not be verified."
+        elif .command == "diagnose" then "\nPreflight blocked. Use --verbose for remediation steps."
+        else "\nSource verification blocked. Use --verbose for next steps." end
       else empty end), ""
     else empty end
   elif $section == "cost" then
     if .cost then
+      ([.settings[] | select(.name == "AZURE_LOCATION") | .value][0] // "") as $region |
       .cost |
-      ("Monthly Azure retail estimate (approximate USD, pay-as-you-go; excludes taxes and discounts)" | heading),
-      "Price lookup time: \(.retrieved_at)", "",
-      (.assumptions[] | "- " + literal), "",
+      ((if $verbose then "Monthly Azure retail estimate (approximate USD, pay-as-you-go; excludes taxes and discounts)"
+        else "Monthly Azure retail estimate (approx. USD" +
+          (if $region == "" then "" else ", \($region | literal)" end) + ")"
+        end) | heading),
+      (if $verbose then "Price lookup time: \(.retrieved_at)", "",
+        (.assumptions[] | "- " + literal), "" else empty end),
       (.items[] | if .status == "PASS" then
-        "\(.name | literal): $\(.monthly_usd)/month (\(.detail | literal))"
+        "\(.name | literal): $\(.monthly_usd)/month" + (if $verbose then " (\(.detail | literal))" else "" end)
       else "UNKNOWN \(.name | literal): \(.detail | literal)" end), "",
       (if .partial_subtotal_usd then
         "PARTIAL SUBTOTAL of priced items: $\(.partial_subtotal_usd)/month.\n"
       else empty end),
-      (.exclusions[] | "- UNKNOWN " + literal), "",
-      "TOTAL UNKNOWN: this is a partial baseline, not a total for the final deployed footprint.", ""
-    elif .command == "diagnose" then
+      (if $verbose then (.exclusions[] | "- UNKNOWN " + literal), "" else empty end),
+      "TOTAL UNKNOWN: estimate excludes some deployment costs.", ""
+    elif .command == "diagnose" and $verbose then
       "Pricing is separate: run ./azethel estimate for an approximate partial estimate.", ""
     else empty end
   elif $section == "steps" then

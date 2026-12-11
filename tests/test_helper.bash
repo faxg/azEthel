@@ -20,8 +20,14 @@ setup_cli() {
 printf 'azd %s\n' "$*" >>"$TOOL_LOG"
 if [[ -n "${CANCEL_PIDFILE:-}" ]]; then printf '%s\n' "$$" >"$CANCEL_PIDFILE"; exec sleep "$TOOL_DELAY"; fi
 if [[ -n "${TOOL_DELAY:-}" ]]; then sleep "$TOOL_DELAY"; fi
+if [[ "$1" == --cwd ]]; then [[ "$2" == "$TEST_ROOT" ]] || exit 8; shift 2; fi
 case "$*" in
-  'env get-values') printf '%s\n' "${AZD_VALUES:-}" ;;
+  'env list '*)
+    name=$(sed -n 's/^AZURE_ENV_NAME="\(.*\)"$/\1/p' <<<"${AZD_VALUES:-}")
+    jq -nc --arg name "${name:-fixture}" '[{Name:$name,IsDefault:true}]' ;;
+  'env get-values --environment '*)
+    [[ "${AZD_VALUES:-}" == *AZURE_ENV_NAME=* ]] || printf 'AZURE_ENV_NAME="%s"\n' "$4"
+    printf '%s\n' "${AZD_VALUES:-}" ;;
   version) printf 'azd version fixture\n' ;;
   'auth login --check-status --no-prompt --output json')
     if [[ ${AZD_AUTH_FAIL:-false} == true ]]; then printf '{"status":"unauthenticated"}\n'

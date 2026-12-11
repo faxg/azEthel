@@ -16,9 +16,9 @@ setup() { setup_cli; }
   for shell in bash zsh fish powershell; do
     run "$CLI" completion "$shell"
     [ "$status" -eq 0 ]
-    [[ "$output" == *diagnose* && "$output" == *ui* ]]
+    [[ "$output" == *diagnose* && "$output" == *ui* && "$output" == *create-or-use* && "$output" == *--verbose* ]]
   done
-  for args in 'diagnoes' 'diagnose --output=yaml' 'refs --location=x' 'diagnose --location' 'diagnose --check-refs=maybe' 'diagnose --yes' 'estimate --skip-postgres' 'provision --output=json' 'provision --check-azure' 'validate --yes' 'validate --output=json' 'deprovision --location=x' 'diagnose --deployed' 'menu' 'ui'; do
+  for args in 'diagnoes' 'diagnose --output=yaml' 'refs --location=x' 'diagnose --location' 'diagnose --check-refs=maybe' 'diagnose --yes' 'estimate --skip-postgres' 'create-or-use' 'create-or-use rg-one rg-two' 'provision --output=json' 'provision --check-azure' 'validate --yes' 'validate --output=json' 'deprovision --location=x' 'diagnose --deployed' 'menu' 'ui'; do
     read -r -a words <<<"$args"
     run "$CLI" "${words[@]}"
     [ "$status" -eq 2 ]
@@ -45,6 +45,10 @@ STUB
   run env TERM=xterm-256color script -qec \
     '"$CLI" diagnose --output json >"$TEST_ROOT/report.json"; jq -e ".command == \"diagnose\"" "$TEST_ROOT/report.json" >/dev/null' /dev/null
   [ "$status" -eq 0 ]
+  [[ "$output" != *'Azure portal'* ]]
+  run env TERM=xterm-256color script -qec \
+    '"$CLI" diagnose --verbose --output json >"$TEST_ROOT/report.json"; jq -e ".command == \"diagnose\"" "$TEST_ROOT/report.json" >/dev/null' /dev/null
+  [ "$status" -eq 0 ]
   [[ "$output" == *$'\033]8;;https://portal.azure.com/#browse/resourcegroups\033\\Azure portal'* ]]
 }
 
@@ -69,7 +73,7 @@ STUB
   printf '%s' "$output" | jq -e '.settings[] | select(.name == "AZURE_LOCATION") | .value == "" and .source == "option"'
   [[ "$output" != *selected-target* && "$output" != *private* ]]
   [ ! -e "$TEST_ROOT/evaluated" ]
-  [ "$(grep -c 'azd env get-values' "$TOOL_LOG")" -eq 1 ]
+  [ "$(grep -c 'env get-values --environment fixture --no-prompt$' "$TOOL_LOG")" -eq 1 ]
 }
 
 @test "an invalid azd snapshot does not apply its partial settings or target" {
@@ -83,7 +87,7 @@ STUB
     declare -A overrides=()
     settings_load
     [[ -n "$SETTINGS_ERROR" && ! ${env_values[AZURE_SUBSCRIPTION_ID]+present} ]]
-    [[ "${settings[AZURE_LOCATION]}" == switzerlandnorth ]]
+    [[ "${settings[AZURE_LOCATION]}" == swedencentral ]]
   '
   [ "$status" -eq 0 ]
 }
@@ -100,11 +104,41 @@ STUB
   [[ "$output" == *'time limit'* && "$output" != *private* ]]
 }
 
+@test "managed text commands report total minutes and seconds without changing exit status" {
+  local exit_code
+  for exit_code in 0 7 130; do
+    run env EXPECTED_STATUS="$exit_code" bash -c '
+      set -euo pipefail
+      source "$TEST_ROOT/scripts/runtime.sh"
+      output=text
+      runtime_init
+      SECONDS=$((runtime_started_at + 3723))
+      exit "$EXPECTED_STATUS"
+    '
+    [ "$status" -eq "$exit_code" ]
+    [[ "$output" == 'Total time: 62:03' ]]
+  done
+}
+
+@test "managed JSON commands omit elapsed-time text on both streams" {
+  run bash -c '
+    set -euo pipefail
+    source "$TEST_ROOT/scripts/runtime.sh"
+    output=json
+    runtime_init
+    SECONDS=$((runtime_started_at + 125))
+    printf "{}\n"
+  '
+  [ "$status" -eq 0 ]
+  [ "$output" = '{}' ]
+}
+
 @test "change records distinguish local settings and Azure repairs without storing secret arguments" {
   run bash -c '
     set -euo pipefail
     root="$TEST_ROOT"
     source "$root/scripts/runtime.sh"
+    verbose=true
     declare -A env_values=([AZURE_SUBSCRIPTION_ID]=fixture-subscription [AZURE_RESOURCE_GROUP]=rg-fixture)
     runtime_init
     changes_begin azd env set POSTGRES_ADMIN_PASSWORD SENSITIVE-DO-NOT-RECORD
@@ -131,7 +165,7 @@ STUB
     exit 130
   '
   [ "$status" -eq 130 ]
-  [[ "$output" == *'uncertain:'* && "$output" == *'partial changes may remain'* ]]
+  [[ "$output" == *'may have left partial changes'* && "$output" == *'Change record:'* && "$output" != *'What changed'* ]]
   jq -es 'length == 2 and .[0].state == "attempted" and .[1].state == "uncertain"' "$TEST_ROOT"/.azure/changes/*.jsonl
 }
 
@@ -140,6 +174,7 @@ STUB
     set -euo pipefail
     root="$TEST_ROOT"
     source "$root/scripts/runtime.sh"
+    verbose=true
     declare -A env_values=()
     runtime_init
     printf '\''{"changes":[{"resourceId":"/subscriptions/fixture/resourceGroups/rg/providers/example/item","changeType":"Create","after":{"password":"SENSITIVE"}}]}'\'' >"$work/preview.json"
@@ -165,7 +200,7 @@ STUB
     declare -A overrides=([POSTGRES_VERSION]=19)
     settings_load
     [[ "${settings[AKS_KUBERNETES_VERSION]}" == 1.37 && "${setting_sources[AKS_KUBERNETES_VERSION]}" == default ]]
-    [[ "${setting_defaults[AZURE_LOCATION]}" == switzerlandnorth && "${settings[AZURE_AI_LOCATION]}" == switzerlandnorth ]]
+    [[ "${setting_defaults[AZURE_LOCATION]}" == swedencentral && "${settings[AZURE_AI_LOCATION]}" == switzerlandnorth ]]
     [[ "${setting_sources[AZURE_AI_LOCATION]}" == default ]]
     [[ "${settings[AZURE_LOCATION]}" == northeurope && "${setting_sources[AZURE_LOCATION]}" == environment ]]
     [[ "${settings[POSTGRES_VERSION]}" == 19 && "${setting_sources[POSTGRES_VERSION]}" == option ]]

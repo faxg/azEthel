@@ -15,6 +15,7 @@ require() {
 }
 
 runtime_init() {
+  runtime_started_at=$SECONDS
   umask 077
   work=$(mktemp -d "${TMPDIR:-/tmp}/azethel.XXXXXXXX") || die 1 "Could not create a private temporary directory."
   trap runtime_cleanup EXIT
@@ -43,11 +44,15 @@ runtime_cleanup() {
       kill -TERM "$SPINNER_PID" 2>/dev/null || true
       wait "$SPINNER_PID" 2>/dev/null || true
     fi
-    changes_finish
+    changes_finish "$status"
     if ! find "$work" -depth -delete; then
       printf 'Error: could not clean temporary files.\n' >&2
       (( status != 0 )) || status=1
     fi
+  fi
+  if [[ "${output:-text}" != json ]]; then
+    local elapsed=$((SECONDS - runtime_started_at))
+    printf 'Total time: %d:%02d\n' "$((elapsed / 60))" "$((elapsed % 60))" >&2
   fi
   exit "$status"
 }

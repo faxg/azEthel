@@ -41,9 +41,8 @@ concurrency or availability baseline.
 - For the tested subscription, use Sweden Central for the infrastructure-only
   smoke test and retain Switzerland North as the first AI-region candidate;
   the [regional research](deployment-plan.md#2026-12-07-regional-and-application-research)
-  records availability, quotas and limitations. Keep the shared defaults
-  Switzerland-first rather than assuming this subscription's restrictions apply
-  to every operator.
+  records availability, quotas and limitations. The shared application default
+  is Sweden Central; verify each operator's availability and quota separately.
 - Start the future demonstrator catalog from the pinned public example's
   `ethz` tenant and `ada3_large` embedding space, and the pinned public
   derivation registry's extraction/chunking/embedding profiles. Regional

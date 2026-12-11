@@ -7,6 +7,8 @@ provision_timeline_event() {
   [[ "${command_name:-}" == provision ]] || return 0
   if [[ -n "${AZETHEL_TUI_SOCKET:-}" ]]; then
     printf 'AZETHEL_TIMELINE\t%s\t%s\t%s\n' "$action" "$id" "$label"
+  elif [[ "$verbose" != true && "$action" != fail && ( "$rich" != true || "$action" != start ) ]]; then
+    return 0
   elif [[ "$rich" == true && -z "${NO_COLOR:-}" ]]; then
     case "$action" in
       start) gum style --bold --foreground 81 "│  ◉  $label" ;;
@@ -27,7 +29,7 @@ provision_timeline_event() {
 provision_timeline_init() {
   [[ "$command_name" == provision ]] || return 0
   local record label
-  if [[ -z "${AZETHEL_TUI_SOCKET:-}" ]]; then
+  if [[ -z "${AZETHEL_TUI_SOCKET:-}" && "$verbose" == true ]]; then
     if [[ "$rich" == true && -z "${NO_COLOR:-}" ]]; then
       gum style --bold --foreground 81 '  INFRASTRUCTURE  /  PROVISION'
       gum style --foreground 245 '│'
@@ -76,13 +78,13 @@ provision_run() {
   shift 2
   if [[ "$command_name" == provision && -n "${AZETHEL_TUI_SOCKET:-}" ]]; then
     provision_timeline_event detail "${timeline_id:-}" "$title"
-  elif [[ "$command_name" == provision && "$rich" == true && -z "${NO_COLOR:-}" ]]; then
+  elif [[ "$verbose" == true && "$command_name" == provision && "$rich" == true && -z "${NO_COLOR:-}" ]]; then
     if [[ "$no_progress" == true || ! -t 2 ]]; then
       gum style --foreground 245 "│     $title"
     fi
-  elif [[ "$command_name" == provision ]]; then
+  elif [[ "$verbose" == true && "$command_name" == provision ]]; then
     printf '|    %s\n' "$title"
-  else
+  elif [[ "$verbose" == true ]]; then
     printf '%s\n' "$title"
   fi
   if ! RUN_TITLE="$title" run_capture "$work/provision.out" "$seconds" "$@"; then
@@ -230,9 +232,17 @@ provision_context() {
   cd "$root"
   settings_load
   [[ -z "$SETTINGS_ERROR" ]] || die 1 "$SETTINGS_ERROR"
-  [[ -n "${env_values[AZURE_ENV_NAME]:-}" ]] || die 2 "Select an azd environment first: azd env new <name> or azd env select <name>."
+  if [[ "$command_name" != deprovision && "$create_resource_group" != true &&
+    -z "${AZETHEL_TUI_SOCKET:-}" && "$rich" == true && -t 0 && -t 2 ]] &&
+    [[ -z "${env_values[AZURE_ENV_NAME]:-}" || -z "${env_values[AZURE_SUBSCRIPTION_ID]:-}" ||
+    -z "${env_values[AZURE_TENANT_ID]:-}" || -z "${env_values[AZURE_RESOURCE_GROUP]:-}" ]]; then
+    printf 'Azure target setup is incomplete. Select an existing resource group and confirm the target to continue.\n'
+    ui_azure_targets missing
+  fi
+  [[ -n "${env_values[AZURE_ENV_NAME]:-}" ]] ||
+    die 2 "Select an azd environment first. Run ./azethel menu -> Select Azure targets, or azd env select <name>."
   if [[ "$create_resource_group" != true && -z "${env_values[AZURE_RESOURCE_GROUP]:-}" ]]; then
-    die 2 "Set AZURE_RESOURCE_GROUP in the selected azd environment first, or use provision --create-resource-group."
+    die 2 "No resource group is saved in the selected azd environment. Run ./azethel menu -> Select Azure targets, or azd env set AZURE_RESOURCE_GROUP <existing-group>."
   fi
   provision_run 30 "Verifying the selected Azure context" az account show --output json --only-show-errors
   jq -e -L "$root/scripts/filters" \
@@ -284,7 +294,9 @@ provision_permissions() {
     --url "https://management.azure.com$scope/providers/Microsoft.Authorization/permissions?api-version=2022-04-01" \
     --output json --only-show-errors &&
     jq -e '.value | type == "array"' "$work/preflight-permissions.json" >/dev/null 2>&1; then
-    printf '%s\n' 'Effective permission metadata is readable; provider validation will check the planned operations. Role names alone do not prove access.'
+    if [[ "$verbose" == true ]]; then
+      printf '%s\n' 'Effective permissions metadata is readable; provider validation still checks planned operations.'
+    fi
   else
     printf '%s\n' 'Warning: effective permissions could not be enumerated; continuing to provider validation. No access is being assumed or granted.'
   fi
@@ -292,7 +304,7 @@ provision_permissions() {
 
 provision_group_preflight() {
   local group=$1 blocked=false state
-  printf '%s\n' 'Stage 2: resource-group preflight (no infrastructure deployment).'
+  if [[ "$verbose" == true ]]; then printf '%s\n' 'Stage 2: resource-group preflight'; fi
   provision_permissions "/subscriptions/$subscription/resourceGroups/$group"
   if run_capture "$work/preflight-group.json" 60 az group show --name "$group" \
     --subscription "$subscription" --output json --only-show-errors; then
@@ -386,7 +398,8 @@ provision_deployed() {
       fi
     done
   done
-  printf '%s\n' 'Deployed infrastructure resources exist and report no failed provisioning state. This is not application health or full configuration-drift validation.'
+  printf '%s\n' 'Deployed infrastructure checks passed.'
+  if [[ "$verbose" == true ]]; then printf '%s\n' 'Application health and configuration drift were not checked.'; fi
 }
 
 command_provision() {
@@ -455,7 +468,7 @@ command_provision() {
   jq -e '. == true' "$work/provision-valid.json" >/dev/null ||
     die 2 "Invalid infrastructure settings; run ./azethel diagnose and correct version/SKU/tier selections."
   subscription=${env_values[AZURE_SUBSCRIPTION_ID]}
-  printf '%s\n' 'Stage 1: subscription, identity and regional prerequisites (no resource group required).'
+  if [[ "$verbose" == true ]]; then printf '%s\n' 'Stage 1: subscription, identity and regional prerequisites'; fi
   if [[ "$create_resource_group" == true ]]; then
     [[ "${settings[PROJECT_PREFIX]}" =~ ^[a-z][a-z0-9-]{0,86}$ ]] ||
       die 2 "The project prefix must start with a lowercase letter and contain only lowercase letters, digits and hyphens (at most 87 characters)."
@@ -528,7 +541,10 @@ command_provision() {
   provision_timeline_done
   if [[ "$command_name" == validate ]]; then
     if [[ "$deployed" == true ]]; then provision_deployed; fi
-    printf '%s\n' 'Infrastructure validation passed using current settings. No resources or azd settings were changed. PostgreSQL uses an inert placeholder; secret access, live capacity and deployed service health are not verified.'
+    printf '%s\n' 'Infrastructure validation passed.'
+    if [[ "$verbose" == true ]]; then
+      printf '%s\n' 'Validation changed no Azure resources or deployment settings. PostgreSQL uses an inert placeholder; secret access, live capacity and application health were not checked.'
+    fi
     return
   fi
 
@@ -608,7 +624,8 @@ command_provision() {
   provision_timeline_start verify 'Verify deployed resources'
   provision_deployed
   provision_timeline_done
-  printf '%s\n' 'Infrastructure provisioning completed. Applications, bootstrap jobs, image builds and HTTPS rollout are not implemented; this is not a working application deployment.'
+  printf '%s\n' 'Infrastructure provisioning completed. Applications were not deployed.'
+  if [[ "$verbose" == true ]]; then printf '%s\n' 'Bootstrap jobs, image builds and HTTPS rollout are not implemented.'; fi
 }
 
 deprovision_purge_vaults() {
@@ -648,9 +665,10 @@ deprovision_purge_vaults() {
 command_deprovision() {
   local key group subscription confirmation purge_warning='No purge.'
   provision_context
+  export AZURE_ENV_NAME="${env_values[AZURE_ENV_NAME]}"
   group=${env_values[AZURE_RESOURCE_GROUP]}
   subscription=${env_values[AZURE_SUBSCRIPTION_ID]}
-  printf 'Delete resource group %s in subscription %s, including ALL resources and data (also resources not created by azEthel).\n' "$group" "$subscription"
+  printf 'Deleting %s in subscription %s removes ALL resources and data in the group.\n' "$group" "$subscription"
   if [[ "$purge" == true ]]; then
     purge_warning='Also permanently purge matching unprotected soft-deleted azEthel Key Vaults.'
     printf '%s\n' "$purge_warning"
@@ -679,11 +697,13 @@ command_deprovision() {
     RUNTIME_IDENTITY_CLIENT_ID BOOTSTRAP_IDENTITY_CLIENT_ID POSTGRES_ADMIN_PASSWORD PROVISION_POSTGRES; do
     provision_set "$key" ""
   done
-  printf '%s\n' 'Resource group is absent. Environment, target selections and sizing settings were preserved; recreate/select an existing resource group before provisioning again. External resources and backups outside this group were not removed.'
+  if [[ "$verbose" == true ]]; then
+    printf '%s\n' 'Saved targets and sizing settings were preserved. Resources and backups outside the group were not removed.'
+  fi
   if [[ "$purge" == true ]]; then
     deprovision_purge_vaults "$group" "$subscription"
   else
     printf '%s\n' 'Soft-deleted resources were not purged and may prevent immediate name reuse.'
   fi
-  printf '%s\n' 'Infrastructure deprovisioned.'
+  printf 'Infrastructure deprovisioned. Resource group %s is absent.\n' "$group"
 }

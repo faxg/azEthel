@@ -83,7 +83,7 @@ assert_not_ready() {
   grep -q '^az vm list-skus --location switzerlandnorth --size Standard_D2as_v6 --resource-type virtualMachines ' "$TOOL_LOG"
   ! grep -Eq '^azd (provision|env set)|^az (login|account set|deployment group create|group create)|unexpected curl' "$TOOL_LOG"
   ! printf '%s\n' "$output" | grep -Eiq 'pricing|retail|monthly|USD'
-  [ "$(grep -c '^azd env get-values$' "$TOOL_LOG")" -eq 1 ]
+  [ "$(grep -c 'env get-values --environment fixture --no-prompt$' "$TOOL_LOG")" -eq 1 ]
 }
 
 @test "preflight reports unregistered PolicyInsights with administrator remediation" {
@@ -142,7 +142,7 @@ assert_not_ready() {
   assert_check "app node SKU" PASS
   assert_check "regional vCPU quota" FAIL
   assert_check "app VM family vCPU quota" FAIL
-  grep -q '^az vm list-skus --location switzerlandnorth --size Standard_D16as_v5 ' "$TOOL_LOG"
+  grep -q '^az vm list-skus --location swedencentral --size Standard_D16as_v5 ' "$TOOL_LOG"
 
   run jq -n -L "$TEST_ROOT/scripts/filters" '
     include "checks";
@@ -212,7 +212,7 @@ assert_not_ready() {
       (.remediation.action | contains("azd auth login --use-device-code")) and
       (.remediation.action | contains("./azethel menu"))) and
     any(.next_steps[]; contains("azd auth login --use-device-code"))' >/dev/null
-  run "$CLI" diagnose --no-progress
+  run "$CLI" diagnose --no-progress --verbose
   [ "$status" -eq 1 ]
   [[ "$output" == *'azd authentication'* && "$output" == *'--use-device-code'* ]]
   ! grep -q 'account show\|deployment group what-if' "$TOOL_LOG"
@@ -366,12 +366,12 @@ AZURE_RESOURCE_GROUP="rg-fixture"'
       (.remediation.commands | index("azd env set AZURE_SUBSCRIPTION_ID \"<subscription-id>\"") != null)) and
     any(.checks[]; .name == "azd tenant target" and
       (.remediation.commands | index("azd env set AZURE_TENANT_ID \"<tenant-id>\"") != null))' >/dev/null
-  run "$CLI" diagnose --no-progress
+  run "$CLI" diagnose --no-progress --verbose
   [ "$status" -eq 1 ]
   [[ "$output" == *'azd env set AZURE_SUBSCRIPTION_ID "<subscription-id>"'* &&
      "$output" == *'azd env set AZURE_TENANT_ID "<tenant-id>"'* &&
      "$output" != *'Operator -'* ]]
-  run env -u NO_COLOR TERM=xterm-256color script -qec 'stty cols 100 rows 30; "$CLI" diagnose --no-progress' /dev/null
+  run env -u NO_COLOR TERM=xterm-256color script -qec 'stty cols 100 rows 30; "$CLI" diagnose --no-progress --verbose' /dev/null
   [ "$status" -eq 1 ]
   printf '%s' "$output" | jq -Rse '
     test("\u001b\\[[0-9;]*m *\\$ azd env set AZURE_SUBSCRIPTION_ID")' >/dev/null

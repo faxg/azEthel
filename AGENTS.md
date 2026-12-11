@@ -1,5 +1,18 @@
 # Validation workflow
 
+## CLI and documentation consistency
+
+- Keep the [README walkthrough](README.md#cli-walkthrough) aligned with CLI
+  help and actual behavior. Separate read-only checks from billable provision
+  and destructive teardown; keep confirmation prompts in interactive examples.
+- Use the shared defaults in [config/settings.json](config/settings.json).
+  `--location` defaults to Sweden Central and is distinct from the AI region.
+  Saved targets belong to the selected azd environment; shell target variables
+  are suggestions for missing values, not overrides.
+- Keep default text output concise. The interactive banner shows the CLI
+  version and Azure Dashboard link; optional detail belongs behind `--verbose`.
+  Preserve warnings, errors, confirmation context and machine-readable output.
+
 ## Default stopping rule
 
 Passing checks that cover the changed behavior are sufficient to finish an

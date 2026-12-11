@@ -81,7 +81,7 @@ def make_plan:
   (pg_shape($args.sku; $args.tier) // {error:"Unsupported PostgreSQL SKU: only mapped D/E vCore families are estimated."}) as $pg |
   (if $region == "" then "Select an Azure application region; no prices were looked up."
    elif ($region | test("^[a-z0-9]+$") | not) then
-     "Use an Azure region name such as switzerlandnorth; no prices were looked up."
+     "Use an Azure region name such as swedencentral; no prices were looked up."
    else null end) as $region_error |
   {region_error:$region_error,
    requests:(if $region_error != null then [] else [
