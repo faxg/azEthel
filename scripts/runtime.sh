@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# shellcheck source=scripts/changes.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/changes.sh"
+
 die() {
   local code=$1
   shift
@@ -40,6 +43,7 @@ runtime_cleanup() {
       kill -TERM "$SPINNER_PID" 2>/dev/null || true
       wait "$SPINNER_PID" 2>/dev/null || true
     fi
+    changes_finish
     if ! find "$work" -depth -delete; then
       printf 'Error: could not clean temporary files.\n' >&2
       (( status != 0 )) || status=1
@@ -56,6 +60,7 @@ run_capture() {
     printf 'AZETHEL_PROGRESS\t%s\n' "${RUN_TITLE:-Checking $tool}" >&2
   fi
   local -a bounded=(timeout --signal=TERM --kill-after=1 "$seconds" env GIT_TERMINAL_PROMPT=0 AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no "$@")
+  changes_begin "$@"
   : >"$work/command.pid"
   if [[ "${rich:-false}" == true && "${no_progress:-false}" == false && -t 2 ]]; then
     # shellcheck disable=SC2016
@@ -71,6 +76,8 @@ run_capture() {
     if wait "$ACTIVE_PID"; then status=0; else status=$?; fi
     ACTIVE_PID=''
   fi
+  changes_end "$status"
+  if [[ "$status" == 0 ]]; then changes_predictions "$destination" "$@"; fi
   case "$status" in 130|143) exit "$status" ;; esac
   : >"$work/command.pid"
   case "$status" in

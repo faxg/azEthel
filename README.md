@@ -760,6 +760,23 @@ The azd environment stores only a reference, and Bicep receives a secure
 parameter. PostgreSQL application/migration roles, Kubernetes workloads, and
 their runtime secrets are not yet provisioned.
 
+### Change summaries
+
+Managed commands print a **What changed** summary on stderr after attempting
+changes, including when a later step fails. A private, ignored JSONL record is
+kept in `.azure/changes/` for each run; the summary prints its path. These records
+survive resource-group deletion and include provider registration, vault access
+repairs, secret storage (never the value), provisioning, deletion, and local azd
+settings/target changes. They are local operation records, not an Azure audit log.
+
+Entries distinguish attempted operations, successful tool calls, uncertain
+results, what-if predictions, and observed deployed resource IDs. Success does
+not imply something actually changed, predictions are not applied changes, and
+observed resources are not a before/after diff. Raw `az`/`azd` passthrough,
+external operations, and a complete inventory of Azure-created dependencies are
+not tracked. No secret values, native command output, or full argument lists are
+stored. Existing JSON report stdout remains unchanged.
+
 ### Deprovisioning infrastructure
 
 Review the selected subscription and **all** contents of the selected azd

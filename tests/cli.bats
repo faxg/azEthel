@@ -100,6 +100,57 @@ STUB
   [[ "$output" == *'time limit'* && "$output" != *private* ]]
 }
 
+@test "change records distinguish local settings and Azure repairs without storing secret arguments" {
+  run bash -c '
+    set -euo pipefail
+    root="$TEST_ROOT"
+    source "$root/scripts/runtime.sh"
+    declare -A env_values=([AZURE_SUBSCRIPTION_ID]=fixture-subscription [AZURE_RESOURCE_GROUP]=rg-fixture)
+    runtime_init
+    changes_begin azd env set POSTGRES_ADMIN_PASSWORD SENSITIVE-DO-NOT-RECORD
+    changes_end 0
+    changes_begin az provider register --namespace Microsoft.KeyVault
+    changes_end 0
+    jq -es '\''length == 4 and .[1].scope == "local" and .[3].scope == "azure" and
+      .[3].state == "succeeded" and (.[3].action | contains("Microsoft.KeyVault"))'\'' "$changes_file"
+    [[ "$(stat -c %a "$changes_file")" == 600 ]]
+    ! grep -q SENSITIVE "$changes_file"
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'What changed'* && "$output" == *POSTGRES_ADMIN_PASSWORD* && "$output" != *SENSITIVE* ]]
+}
+
+@test "interrupted managed changes retain an uncertain persistent result" {
+  run bash -c '
+    set -euo pipefail
+    root="$TEST_ROOT"
+    source "$root/scripts/runtime.sh"
+    declare -A env_values=()
+    runtime_init
+    changes_begin az group delete --name rg-fixture
+    exit 130
+  '
+  [ "$status" -eq 130 ]
+  [[ "$output" == *'uncertain:'* && "$output" == *'partial changes may remain'* ]]
+  jq -es 'length == 2 and .[0].state == "attempted" and .[1].state == "uncertain"' "$TEST_ROOT"/.azure/changes/*.jsonl
+}
+
+@test "what-if records only resource predictions and never full response properties" {
+  run bash -c '
+    set -euo pipefail
+    root="$TEST_ROOT"
+    source "$root/scripts/runtime.sh"
+    declare -A env_values=()
+    runtime_init
+    printf '\''{"changes":[{"resourceId":"/subscriptions/fixture/resourceGroups/rg/providers/example/item","changeType":"Create","after":{"password":"SENSITIVE"}}]}'\'' >"$work/preview.json"
+    changes_predictions "$work/preview.json" az deployment group what-if
+    jq -es '\''length == 1 and .[0].state == "planned"'\'' "$changes_file"
+    ! grep -q SENSITIVE "$changes_file"
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'planned:'* && "$output" != *SENSITIVE* ]]
+}
+
 @test "repository defaults load from shared configuration without changing override precedence" {
   jq '.data.DEFAULT_AKS_KUBERNETES_VERSION="1.37" | .data.DEFAULT_POSTGRES_VERSION="17"' \
     "$TEST_ROOT/config/settings.json" >"$TEST_ROOT/config/settings.next"

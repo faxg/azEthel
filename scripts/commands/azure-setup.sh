@@ -7,7 +7,10 @@ ui_azure_command() {
   if [[ -n "${AZETHEL_TUI_SOCKET:-}" ]]; then
     printf 'AZETHEL_PROGRESS\tRunning %s\n' "$1" >&2
   fi
-  if "$root/azethel" "$@"; then return 0; else status=$?; fi
+  changes_begin "$@"
+  if "$root/azethel" "$@"; then status=0; else status=$?; fi
+  changes_end "$status"
+  [[ "$status" != 0 ]] || return 0
   printf 'Error: %s exited with code %s. Setup may be partial; review the tool output and retry.\n' "$1" "$status" >&2
   return "$status"
 }

@@ -381,6 +381,9 @@ provision_deployed() {
         (.properties.provisioningState == null or .properties.provisioningState == "Succeeded")' \
         "$work/provision.out" >/dev/null ||
         die 1 "The $module/$key resource is missing or not successfully provisioned."
+      if [[ "$command_name" == provision ]]; then
+        changes_record observed 'Verified deployed resource' azure "$id"
+      fi
     done
   done
   printf '%s\n' 'Deployed infrastructure resources exist and report no failed provisioning state. This is not application health or full configuration-drift validation.'
