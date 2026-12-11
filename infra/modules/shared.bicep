@@ -40,7 +40,7 @@ resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
     enableRbacAuthorization: true
     enableSoftDelete: true
     softDeleteRetentionInDays: 7
-    enablePurgeProtection: true
+    ...(platformSettings.KEY_VAULT_ENABLE_PURGE_PROTECTION == 'true' ? { enablePurgeProtection: true } : {})
     enabledForTemplateDeployment: true
     publicNetworkAccess: 'Enabled'
     accessPolicies: []

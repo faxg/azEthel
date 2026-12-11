@@ -14,6 +14,7 @@ def platform_settings:
     .AKS_SKU_NAME == "Automatic" and .AKS_SKU_TIER == "Standard" and
     (.ACR_SKU_NAME as $sku | ["Basic", "Standard", "Premium"] | index($sku) != null) and
     (.KEY_VAULT_SKU_NAME as $sku | ["standard", "premium"] | index($sku) != null) and
+    (.KEY_VAULT_ENABLE_PURGE_PROTECTION as $enabled | ["true", "false"] | index($enabled) != null) and
     (.STORAGE_SKU_NAME | type == "string" and test("^Standard_(LRS|ZRS|GRS|RAGRS|GZRS|RAGZRS)$")) and
     (.STORAGE_ACCESS_TIER as $tier | ["Hot", "Cool", "Cold"] | index($tier) != null) and
     .LOG_ANALYTICS_SKU_NAME == "PerGB2018" and

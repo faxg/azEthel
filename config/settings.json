@@ -18,6 +18,7 @@
     "AKS_SKU_TIER": "Standard",
     "ACR_SKU_NAME": "Basic",
     "KEY_VAULT_SKU_NAME": "standard",
+    "KEY_VAULT_ENABLE_PURGE_PROTECTION": "false",
     "STORAGE_SKU_NAME": "Standard_LRS",
     "STORAGE_ACCESS_TIER": "Hot",
     "LOG_ANALYTICS_SKU_NAME": "PerGB2018",

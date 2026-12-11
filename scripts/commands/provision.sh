@@ -106,6 +106,47 @@ provision_set() {
   provision_run 30 "Saving $1 in the selected azd environment" azd env set "$1" "$2"
 }
 
+provision_group_exists() {
+  provision_run 60 "Checking resource group $1" az group exists \
+    --name "$1" --subscription "$subscription" --output json --only-show-errors
+  group_missing=$(jq -ers 'if . == [true] then "false" elif . == [false] then "true" else empty end' "$work/provision.out") ||
+    die 1 "Azure did not confirm whether $1 exists. No resources or settings were changed."
+}
+
+provision_select_group() {
+  local pending=${env_values[AZETHEL_PENDING_RESOURCE_GROUP]:-}
+  [[ "${settings[PROJECT_PREFIX]}" =~ ^[a-z][a-z0-9-]{0,77}$ ]] ||
+    die 2 "The project prefix must start with a lowercase letter and contain only lowercase letters, digits and hyphens (at most 78 characters)."
+  group=${env_values[AZURE_RESOURCE_GROUP]:-}
+  [[ -z "$pending" || "$pending" == "$group" ]] ||
+    die 2 "A pending resource group $pending differs from the selected target. Restore that target before retrying; no group was abandoned."
+  if [[ -n "$group" ]]; then
+    provision_group_exists "$group"
+    [[ "$group_missing" == true ]] || return 0
+    [[ -z "$pending" ]] || return 0
+  fi
+  require openssl
+  local suffix
+  suffix=$(openssl rand -hex 4) || die 1 "Could not generate a resource group name. No resources or settings were changed."
+  [[ "$suffix" =~ ^[a-f0-9]{8}$ ]] || die 1 "Invalid resource group naming token. No resources or settings were changed."
+  group="rg-${settings[PROJECT_PREFIX]}-$suffix"
+  provision_group_exists "$group"
+  [[ "$group_missing" == true ]] ||
+    die 2 "Generated resource group $group already exists. Retry to choose a new name; no existing group was adopted."
+  env_values[AZURE_RESOURCE_GROUP]=$group
+}
+
+provision_clear_outputs() {
+  local key
+  for key in AKS_CLUSTER_NAME AKS_CLUSTER_ID ACR_NAME ACR_LOGIN_SERVER KEY_VAULT_NAME KEY_VAULT_ID \
+    STORAGE_ACCOUNT_NAME DOCUMENT_CONTAINER_NAME POSTGRES_SERVER_NAME POSTGRES_FQDN \
+    RUNTIME_IDENTITY_CLIENT_ID BOOTSTRAP_IDENTITY_CLIENT_ID POSTGRES_ADMIN_PASSWORD PROVISION_POSTGRES; do
+    provision_set "$key" ""
+    env_values[$key]=''
+    unset "$key"
+  done
+}
+
 provision_vault_failure_kind() {
   if grep -Eiq 'ForbiddenByFirewall|ForbiddenByConnection|network.*(denied|blocked)|client address.*not authorized|public network access|private endpoint' "$work/command.err"; then
     printf '%s' network
@@ -195,7 +236,7 @@ provision_vault_access_failure() {
       die 1 "Key Vault $vault denied secret-metadata access for provisioning identity $principal_id. $guidance To let azethel apply the vault-scoped repair, rerun with --fix-key-vault-access (and --yes in non-interactive use). No password was generated or replaced."
       ;;
     missing)
-      die 1 "Key Vault $vault was not found in the selected subscription. Verify KEY_VAULT_NAME and AZURE_SUBSCRIPTION_ID; no password was generated or replaced."
+      die 1 "Key Vault $vault was not found in the selected subscription. Verify the selected target; to start fresh, review and finish this lifetime with ./azethel deprovision, then use ./azethel provision --create-resource-group. No password was generated or replaced."
       ;;
     authentication)
       die 1 "Azure authentication was rejected while checking Key Vault $vault. Sign in again with az and azd using the same provisioning identity, then retry; no password was generated or replaced."
@@ -327,7 +368,7 @@ provision_group_preflight() {
       any(.[]; ((.properties.vaultId // "" | ascii_downcase) | startswith($scope | ascii_downcase)) and
         .properties.tags.project == "azethel" and .properties.tags.environment == $environment)' \
       "$work/preflight-deleted-vaults.json" >/dev/null; then
-      printf '%s\n' '  - FAIL soft-deleted Key Vault: this environment and group have retained vault names. Use a fresh azd environment/group or recover the intended vault; purge protection cannot be bypassed.'
+      printf '%s\n' '  - FAIL soft-deleted Key Vault: the selected deployment has retained vault names. Review and finish this lifetime with ./azethel deprovision, then use ./azethel provision --create-resource-group for a fresh group and resource names. No vault was recovered or purged.'
       blocked=true
     fi
   else
@@ -403,7 +444,7 @@ provision_deployed() {
 }
 
 command_provision() {
-  local key line region_ok=false reference vault subscription group saved_group group_missing=false postgres=true
+  local key line region_ok=false reference vault subscription group group_missing=false postgres=true
   local secret_metadata_checked=false provisioning_principal_type=''
   local timeline_id='' timeline_label=''
   provision_timeline_init
@@ -470,19 +511,12 @@ command_provision() {
   subscription=${env_values[AZURE_SUBSCRIPTION_ID]}
   if [[ "$verbose" == true ]]; then printf '%s\n' 'Stage 1: subscription, identity and regional prerequisites'; fi
   if [[ "$create_resource_group" == true ]]; then
-    [[ "${settings[PROJECT_PREFIX]}" =~ ^[a-z][a-z0-9-]{0,86}$ ]] ||
-      die 2 "The project prefix must start with a lowercase letter and contain only lowercase letters, digits and hyphens (at most 87 characters)."
-    group="rg-${settings[PROJECT_PREFIX]}"
-    saved_group=${env_values[AZURE_RESOURCE_GROUP]:-}
-    provision_run 60 "Checking resource group $group" az group exists \
-      --name "$group" --subscription "$subscription" --output json --only-show-errors
-    group_missing=$(jq -ers 'if . == [true] then "false" elif . == [false] then "true" else empty end' "$work/provision.out") ||
-      die 1 "Azure did not confirm whether $group exists. No resources or settings were changed."
-    if [[ "$group_missing" == true || "${group,,}" != "${saved_group,,}" ]] &&
-      [[ -n "${env_values[KEY_VAULT_NAME]:-}" || -n "$reference" ]]; then
-      die 2 "The selected azd environment has existing Key Vault deployment state. Select a fresh azd environment before targeting $group."
+    provision_select_group
+    if [[ "$group_missing" == true ]]; then
+      reference=''
+      env_values[KEY_VAULT_NAME]=''
+      env_values[POSTGRES_ADMIN_PASSWORD]=''
     fi
-    env_values[AZURE_RESOURCE_GROUP]=$group
   fi
   if [[ "$command_name" == provision ]]; then
     provision_permissions "/subscriptions/$subscription"
@@ -530,9 +564,17 @@ command_provision() {
   if [[ "$group_missing" == true ]]; then
     # Provider validation needs a resource group. Keep creation behind the same consent as deployment.
     provision_confirm true
+    provision_run 30 "Saving the deployment lifetime target before resource creation" \
+      azd env set "AZURE_RESOURCE_GROUP=$group" "AZETHEL_PENDING_RESOURCE_GROUP=$group" \
+      --environment "${env_values[AZURE_ENV_NAME]}" --no-prompt
+    provision_clear_outputs
     provision_run 120 "Creating resource group $group" az group create --name "$group" \
       --location "${settings[AZURE_LOCATION]}" --subscription "$subscription" --output none --only-show-errors
+    provision_group_exists "$group"
+    [[ "$group_missing" == false ]] || die 1 "Resource group creation was not confirmed. The saved target was retained for retry."
+    provision_set AZETHEL_PENDING_RESOURCE_GROUP ""
     printf 'Resource group %s created. It is not rolled back if later steps fail.\n' "$group"
+    group_missing=true
   fi
   if [[ "$command_name" == provision ]]; then
     provision_group_preflight "${env_values[AZURE_RESOURCE_GROUP]}"
@@ -555,7 +597,7 @@ command_provision() {
   export AZURE_SUBSCRIPTION_ID="$subscription" AZURE_TENANT_ID="${env_values[AZURE_TENANT_ID]}"
   export AZURE_ENV_NAME="${env_values[AZURE_ENV_NAME]}" AZURE_RESOURCE_GROUP="${env_values[AZURE_RESOURCE_GROUP]}"
   if [[ "$create_resource_group" == true ]]; then
-    provision_set AZURE_RESOURCE_GROUP "$AZURE_RESOURCE_GROUP"
+    provision_set AZETHEL_PENDING_RESOURCE_GROUP ""
   fi
   for key in "${keys[@]}"; do
     provision_set "$key" "${settings[$key]}"
@@ -663,7 +705,7 @@ deprovision_purge_vaults() {
 }
 
 command_deprovision() {
-  local key group subscription confirmation purge_warning='No purge.'
+  local group subscription confirmation purge_warning='No purge.'
   provision_context
   export AZURE_ENV_NAME="${env_values[AZURE_ENV_NAME]}"
   group=${env_values[AZURE_RESOURCE_GROUP]}
@@ -692,11 +734,8 @@ command_deprovision() {
     false) ;;
     *) die 1 "Azure returned an invalid resource group existence response; nothing was deleted." ;;
   esac
-  for key in AKS_CLUSTER_NAME AKS_CLUSTER_ID ACR_NAME ACR_LOGIN_SERVER KEY_VAULT_NAME KEY_VAULT_ID \
-    STORAGE_ACCOUNT_NAME DOCUMENT_CONTAINER_NAME POSTGRES_SERVER_NAME POSTGRES_FQDN \
-    RUNTIME_IDENTITY_CLIENT_ID BOOTSTRAP_IDENTITY_CLIENT_ID POSTGRES_ADMIN_PASSWORD PROVISION_POSTGRES; do
-    provision_set "$key" ""
-  done
+  provision_clear_outputs
+  provision_set AZETHEL_PENDING_RESOURCE_GROUP ""
   if [[ "$verbose" == true ]]; then
     printf '%s\n' 'Saved targets and sizing settings were preserved. Resources and backups outside the group were not removed.'
   fi
@@ -706,4 +745,5 @@ command_deprovision() {
     printf '%s\n' 'Soft-deleted resources were not purged and may prevent immediate name reuse.'
   fi
   printf 'Infrastructure deprovisioned. Resource group %s is absent.\n' "$group"
+  printf '%s\n' 'Use ./azethel provision --create-resource-group to start a new deployment lifetime.'
 }

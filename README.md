@@ -421,6 +421,8 @@ and a clickable Azure Dashboard link on one line beneath it. Narrow terminals
 use a compact banner. Use `--verbose` for effective settings, report details,
 and managed change summaries. Version output, shell completions, JSON
 reports, native `az`/`azd` output and the full-screen menu keep their own formats.
+Managed text commands end with `Total time: min:sec` on stderr, including after
+failure or cancellation. Minutes can exceed 59; JSON reports omit this footer.
 Redirected output stays plain, with no animation, color, or runtime logo.
 `NO_COLOR` or `--no-color` disables color; `--no-progress` disables animation;
 `TERM=dumb` selects plain output. Report commands remain noninteractive.
@@ -683,7 +685,9 @@ provider validation still has to pass. Identity and role-assignment resources
 remain owned by the idempotent Bicep deployment, not separate shell creation.
 `diagnose` remains read-only and runs subscription/regional checks before its
 group-dependent what-if preview; a missing group still prevents a green preview.
-After validation, provision saves settings and creates resources. After provisioning, it verifies the completed module
+After validation, provision saves sizing settings and deploys infrastructure.
+Opt-in group creation saves its target before creation so failed attempts can be retried.
+After provisioning, it verifies the completed module
 deployments and queries their resource IDs for existence/provisioning state.
 Failed or incomplete validation stops the lifecycle with a nonzero exit.
 
@@ -698,10 +702,10 @@ adequate system-node/surge capacity. Switzerland North remained a candidate
 for the separate AI region. See the [regional evidence and application
 decisions](.azure/deployment-plan.md#2026-12-07-regional-and-application-research).
 
-For a fresh infrastructure smoke test, use a **fresh azd environment** if the
-old group was removed. Set its subscription and tenant as above. Select a
+For an infrastructure smoke test, select an azd environment and set its
+subscription and tenant as above. Select a
 dedicated existing group and run `diagnose` and `validate` first with the same
-location, or let `provision` create `rg-ethel` after
+location, or let `provision` create a unique group such as `rg-ethel-a7c92f10` after
 confirmation:
 
 ```bash
@@ -737,14 +741,42 @@ together in `config/settings.json`, then rerun `diagnose`. [Request SKU access
 from Azure Support](https://learn.microsoft.com/azure/azure-resource-manager/troubleshooting/error-sku-not-available)
 if the desired size is restricted.
 
-`--create-resource-group` explicitly targets `rg-<prefix>` in the selected
-subscription (`rg-ethel` by default; override with `--project-prefix`). It
-reuses that group if present. If missing, it asks for confirmation before
-creating it in the application region, then runs the same provider validation
-before provisioning. The group is not removed if a subsequent step fails.
-The target is saved to azd after validation; use a fresh azd environment if the
-current one retains Key Vault state from a different or deleted group.
-Without the flag, provisioning uses the selected group and does not create one.
+`--create-resource-group` manages one resource group per deployment lifetime:
+
+- If the saved group exists, reuse it unchanged, including explicitly selected
+   groups and targets from earlier CLI versions. A new prefix never switches it.
+- If no target is saved, or Azure confirms the previous group is absent, choose
+   `rg-<prefix>-<unique>` (`ethel` by default; override with `--project-prefix`).
+   Bicep derives resource names from this group, avoiding names retained by the
+   previous lifetime without separate per-resource suffixes or recovery flags.
+- After confirmation, save the target and a pending-creation marker together in
+   the selected azd environment **before** creating the group. Clear obsolete
+   deployment outputs, create the group, verify it exists, then clear the marker.
+   Pending attempts reuse the same name even if creation failed or was interrupted.
+- Failures never automatically delete or abandon a group. Retry the same command
+   to continue. An unreadable or ambiguous existence response stops safely rather
+   than choosing a different target. A generated-name collision is not adopted.
+
+Group creation is billable and happens before provider-level validation; the
+saved target and any created resources remain if later validation/deployment
+fails. Sizing settings are saved after validation. Without the flag,
+provisioning requires the selected existing group and never creates or rotates it.
+
+For a complete create/delete/create cycle, keep the same azd environment:
+
+```bash
+./azethel provision --create-resource-group
+# Destructive: review and type the selected group name to confirm deletion.
+./azethel deprovision
+# A new lifetime gets a new group and fresh resource names.
+./azethel provision --create-resource-group
+```
+
+Retained resources do not require purging or recovery for the next lifetime.
+If the current group still exists but its vault name is retained, preflight
+stops instead of silently abandoning the group. Review and finish that lifetime
+with `deprovision` before starting a fresh one. `validate` and `diagnose` never
+rotate targets or create resources.
 
 If `azd provision` fails, its captured stdout and stderr are printed before the
 lifecycle error; review that native diagnostic rather than the exit code alone.
@@ -792,8 +824,9 @@ PostgreSQL is enabled by default; omit it explicitly or override sizing:
   --postgres-sku-name Standard_D4s_v3 --postgres-sku-tier GeneralPurpose
 ```
 
-`--skip-postgres` does not delete an existing server or overwrite its saved
-settings or secret reference. Core-only previews and provisioning use
+Within the same lifetime, `--skip-postgres` does not delete an existing server
+or overwrite its saved settings or secret reference. Starting a new lifetime
+clears obsolete deployment outputs, including that reference. Core-only previews and provisioning use
 temporary PostgreSQL parameter defaults without checking its SKU. Raw `azd`
 passthrough remains unchanged for advanced lifecycle operations;
 `PROVISION_POSTGRES` is an internal Bicep switch, not an operator-managed
@@ -802,7 +835,8 @@ deployment phase.
 The provisioning identity needs resource/role-assignment permissions plus
 Key Vault secret list/get/set access (for example **Key Vault Secrets Officer**
 at the vault scope). When an existing vault is configured, provision checks
-secret-list access before changing Azure resources. For a confirmed RBAC or
+secret-list access before deployment mutations. A confirmed-absent group starts
+with fresh deployment outputs rather than querying its former vault. For a confirmed RBAC or
 access-policy denial, `--fix-key-vault-access` can opt in to a vault-scoped
 repair for the verified provisioning identity; combine it with `--yes` for a
 noninteractive run. The RBAC repair assigns **Key Vault Secrets Officer** at
@@ -866,14 +900,24 @@ PostgreSQL secret reference. On deletion failure, local outputs are retained;
 retrying after a completed or partially recorded cleanup is supported.
 
 The azd environment, target selections, sizing settings and native logins are
-preserved. Recreate/select an existing resource group before reprovisioning.
+preserved. The old group remains selected for audit and cleanup retries;
+`provision --create-resource-group` checks it is absent before starting a new
+lifetime with a unique group and fresh resource names. Failed or incomplete
+deletion retains the existing target and outputs; provisioning never rotates
+away from a group still present in Azure.
 Nothing is purged by default. `--purge` is CLI-only and runs after group
 deletion is verified, including on retries when the group is already absent.
 It permanently deletes only soft-deleted Key Vaults whose original resource
 group, subscription and azEthel deployment tags match the target. It requires
 Azure permissions to list deleted vaults and purge them. It does not purge other
-resource types. The current Bicep template enables Key Vault purge protection:
-Azure blocks purge until retention expires. The command reports protected vaults
+resource types. New vaults default to no purge protection:
+`data.KEY_VAULT_ENABLE_PURGE_PROTECTION` in `config/settings.json` is the string
+`"false"`; set it to `"true"` to opt in to protection. Enabling it is irreversible
+for that vault; the default omits the property rather than disabling existing protection.
+Soft-delete retention remains seven days. Existing protected vaults stay
+protected: Azure does not allow disabling purge protection, and changing the
+default does not disable it. Azure blocks purge of those vaults until retention
+expires. The command reports protected vaults
 and exits nonzero even when group removal succeeded; their names may remain
 unavailable during retention.
 Azure manages AKS-owned resource removal, but external resources/backups outside

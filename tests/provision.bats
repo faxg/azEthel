@@ -31,9 +31,14 @@ case "$*" in
   'env select '*)
     jq -e --arg name "$3" '.AZURE_ENV_NAME == $name' "$AZD_STATE" >/dev/null ;;
   'env set '*--environment*)
-    [[ "$7" == "$(jq -r .AZURE_ENV_NAME "$AZD_STATE")" ]]
-    jq --arg sub "${3#*=}" --arg tenant "${4#*=}" --arg group "${5#*=}" \
-      '. + {AZURE_SUBSCRIPTION_ID:$sub,AZURE_TENANT_ID:$tenant,AZURE_RESOURCE_GROUP:$group}' "$AZD_STATE" >"$AZD_STATE.next"
+    [[ "${FAIL_SAVE_TARGET:-}" != true ]] || exit 7
+    shift 2
+    assignments=()
+    while [[ "$1" != --environment ]]; do assignments+=("$1"); shift; done
+    [[ "$2" == "$(jq -r .AZURE_ENV_NAME "$AZD_STATE")" ]]
+    jq -n --slurpfile state "$AZD_STATE" --args \
+      '$state[0] + ($ARGS.positional | map(capture("^(?<key>[^=]+)=(?<value>.*)$")) | from_entries)' \
+      "${assignments[@]}" >"$AZD_STATE.next"
     mv "$AZD_STATE.next" "$AZD_STATE" ;;
   'auth token '*)
     payload=$(printf '{"oid":"%s","tid":"22222222-2222-2222-2222-222222222222"}' \
@@ -49,7 +54,7 @@ case "$*" in
     mv "$AZD_STATE.next" "$AZD_STATE" ;;
   'env get-value KEY_VAULT_NAME') jq -r .KEY_VAULT_NAME "$AZD_STATE" ;;
   'provision --no-prompt')
-    [[ "$AZURE_RESOURCE_GROUP" == "${EXPECTED_GROUP:-rg-fixture}" && "$AZURE_ENV_NAME" == test ]]
+    [[ "$AZURE_RESOURCE_GROUP" == "${EXPECTED_GROUP:-$(jq -r .AZURE_RESOURCE_GROUP "$AZD_STATE")}" && "$AZURE_ENV_NAME" == test ]]
     if [[ -n "${PROVISION_DELAY:-}" ]]; then sleep "$PROVISION_DELAY"; fi
     printf 'provision phase=%s\n' "$PROVISION_POSTGRES" >>"$TOOL_LOG"
     printf 'postgres params=%s,%s,%s secret=%s\n' "$POSTGRES_VERSION" "$POSTGRES_SKU_NAME" "$POSTGRES_SKU_TIER" "${POSTGRES_ADMIN_PASSWORD:+present}" >>"$TOOL_LOG"
@@ -121,15 +126,23 @@ case "$*" in
   'resource show '*)
     jq -n --arg id "$4" --arg state "${RESOURCE_STATE:-Succeeded}" '{id:$id,properties:{provisioningState:$state}}' ;;
   'group exists '*)
+    [[ "${FAIL_GROUP_EXISTS:-}" != true ]] || exit 7
     if [[ -n "${GROUP_EXISTS_RESPONSE+x}" ]]; then printf '%s\n' "$GROUP_EXISTS_RESPONSE"
+    elif [[ -f "$TEST_ROOT/created-group" && "$(cat "$TEST_ROOT/created-group")" == "$4" && ! -f "$TEST_ROOT/deleted" ]]; then printf 'true\n'
     elif [[ "${GROUP_MISSING:-}" == true && ! -f "$TEST_ROOT/created" ]] ||
        [[ -f "$TEST_ROOT/deleted" && "${DELETE_INCOMPLETE:-}" != true ]]; then printf 'false\n'
     else printf 'true\n'; fi ;;
-  'group create '*) touch "$TEST_ROOT/created" ;;
+  'group create '*)
+    [[ "${FAIL_GROUP_CREATE:-}" != true || "${CREATE_BEFORE_FAILURE:-}" == true ]] || exit 7
+    touch "$TEST_ROOT/created"
+    printf '%s\n' "$4" >"$TEST_ROOT/created-group"
+    rm -f "$TEST_ROOT/deleted"
+    [[ "${FAIL_GROUP_CREATE:-}" != true ]] ;;
   'group delete '*)
     [[ "${FAIL_DELETE:-}" != true ]] || exit 7
     touch "$TEST_ROOT/deleted" ;;
   'keyvault list-deleted '*)
+    [[ "${FAIL_DELETED_QUERY:-}" != true ]] || exit 7
     printf '%s\n' "${DELETED_VAULTS:-[]}" ;;
   'keyvault purge '*) [[ "${FAIL_PURGE:-}" != true ]] ;;
   'keyvault show '*)
@@ -179,6 +192,7 @@ case "$1" in
     printf '%s\n' "$5" ;;
   confirm)
     printf '%s\n' "$2" >>"$PROMPT_LOG"
+    printf 'confirm %s\n' "$2" >>"$TOOL_LOG"
     [[ "${CONFIRM_TARGETS:-true}" == true ]] ;;
   *) exec "$REAL_GUM" "$@" ;;
 esac
@@ -257,7 +271,9 @@ STUB
 
   run "$CLI" create-or-use rg-target --yes
   [ "$status" -eq 0 ]
-  [ "$output" = 'Azure targets saved: rg-target (created in swedencentral; azd: test).' ]
+  [ "${#lines[@]}" -eq 2 ]
+  [ "${lines[0]}" = 'Azure targets saved: rg-target (created in swedencentral; azd: test).' ]
+  [[ "${lines[1]}" =~ ^Total\ time:\ [0-9]+:[0-5][0-9]$ ]]
   jq -es 'any(.[]; .scope == "azure" and .state == "succeeded")' "$TEST_ROOT"/.azure/changes/*.jsonl
   jq -e '.AZURE_RESOURCE_GROUP == "rg-target"' "$AZD_STATE"
   run "$CLI" create-or-use rg-target --yes --verbose
@@ -284,52 +300,76 @@ STUB
   jq -e '.AZURE_RESOURCE_GROUP == "rg-fixture"' "$AZD_STATE"
 }
 
-@test "opt-in group creation requires consent and validates the new default group before provisioning" {
-  export GROUP_MISSING=true EXPECTED_GROUP=rg-ethel FAIL_USAGE=true
+@test "deployment target selection reuses saved and pending groups and fails closed on ambiguous existence" {
+  run bash -c '
+    set -euo pipefail
+    root="$TEST_ROOT"
+    source "$root/scripts/runtime.sh"
+    source "$root/scripts/commands/provision.sh"
+    runtime_init
+    verbose=false
+    command_name=provision
+    subscription=11111111-1111-1111-1111-111111111111
+    declare -A env_values=([AZURE_RESOURCE_GROUP]=rg-fixture)
+    declare -A settings=([PROJECT_PREFIX]=ethel)
+    provision_select_group
+    [[ "$group" == rg-fixture && "$group_missing" == false ]]
+    export GROUP_MISSING=true
+    env_values[AZETHEL_PENDING_RESOURCE_GROUP]=rg-fixture
+    provision_select_group
+    [[ "$group" == rg-fixture && "$group_missing" == true ]]
+    unset "env_values[AZETHEL_PENDING_RESOURCE_GROUP]"
+    provision_select_group
+    [[ "$group" =~ ^rg-ethel-[a-f0-9]{8}$ && "$group_missing" == true ]]
+    export GROUP_EXISTS_RESPONSE="true false"
+    provision_select_group
+  '
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Azure did not confirm whether'* ]]
+  ! grep -Eq '^az group create|^azd (env set|provision)' "$TOOL_LOG"
+}
+
+@test "opt-in group creation requires consent and persists the new lifetime before Azure creation" {
+  export GROUP_MISSING=true FAIL_USAGE=true
   jq 'del(.AZURE_RESOURCE_GROUP)' "$AZD_STATE" >"$AZD_STATE.next"
   mv "$AZD_STATE.next" "$AZD_STATE"
   run "$CLI" provision --create-resource-group --location swedencentral --skip-postgres
   [ "$status" -eq 2 ]
-  [[ "$output" == *'Create the resource group and billable infrastructure in rg-ethel'* ]]
+  [[ "$output" == *'Create the resource group and billable infrastructure in rg-ethel-'* ]]
   ! grep -Eq '^az group create|^azd (env set|provision)' "$TOOL_LOG"
 
   export FAIL_VALIDATE=true
   run "$CLI" provision --create-resource-group --location swedencentral --skip-postgres --yes
   [ "$status" -eq 1 ]
-  [[ "$output" == *'Resource group rg-ethel created. It is not rolled back'* ]]
-  ! grep -Eq '^azd (env set|provision)' "$TOOL_LOG"
+  local created_group
+  created_group=$(jq -r .AZURE_RESOURCE_GROUP "$AZD_STATE")
+  [[ "$created_group" =~ ^rg-ethel-[a-f0-9]{8}$ ]]
+  [[ "$output" == *"Resource group $created_group created. It is not rolled back"* ]]
+  ! grep -q '^azd provision' "$TOOL_LOG"
   unset FAIL_VALIDATE
 
   run "$CLI" provision --create-resource-group --location swedencentral --skip-postgres --yes
   [ "$status" -eq 0 ]
   [[ "$output" == *'Azure will enforce quota during provisioning'* ]]
-  [ "$(grep -c '^az group create --name rg-ethel --location swedencentral ' "$TOOL_LOG")" -eq 1 ]
+  [ "$(grep -c '^az group create ' "$TOOL_LOG")" -eq 1 ]
   awk '/^az group create/ {create=NR}
-       /^az deployment group validate .*--resource-group rg-ethel / {validate=NR}
-       /^azd env set AZURE_RESOURCE_GROUP rg-ethel$/ {save=NR}
+       /^az deployment group validate / {validate=NR}
+      /^azd env set AZURE_RESOURCE_GROUP=/ {save=NR}
        /^azd provision/ {provision=NR}
-       END {exit !(create && create<validate && validate<save && save<provision)}' "$TOOL_LOG"
-  jq -e '.AZURE_RESOURCE_GROUP == "rg-ethel"' "$AZD_STATE"
+       END {exit !(save && save<create && create<validate && validate<provision)}' "$TOOL_LOG"
+  jq -e --arg group "$created_group" '.AZURE_RESOURCE_GROUP == $group and .AZETHEL_PENDING_RESOURCE_GROUP == ""' "$AZD_STATE"
 }
 
-@test "resource group opt-in reuses an existing prefix target and rejects invalid prefixes or stale vault state" {
+@test "resource group opt-in preserves explicit targets regardless of a new prefix" {
   run "$CLI" provision --create-resource-group --project-prefix 'Invalid!' --yes
   [ "$status" -eq 2 ]
   ! grep -q '^az group ' "$TOOL_LOG"
   jq '.KEY_VAULT_NAME="kv-fixture"' "$AZD_STATE" >"$AZD_STATE.next"
   mv "$AZD_STATE.next" "$AZD_STATE"
   run "$CLI" provision --create-resource-group --project-prefix retry --yes --skip-postgres
-  [ "$status" -eq 2 ]
-  [[ "$output" == *'Select a fresh azd environment'* ]]
-  ! grep -Eq '^az group create|^azd (env set|provision)' "$TOOL_LOG"
-  jq 'del(.KEY_VAULT_NAME)' "$AZD_STATE" >"$AZD_STATE.next"
-  mv "$AZD_STATE.next" "$AZD_STATE"
-
-  export EXPECTED_GROUP=rg-retry
-  run "$CLI" provision --create-resource-group --project-prefix retry --yes --skip-postgres
   [ "$status" -eq 0 ]
   ! grep -q '^az group create' "$TOOL_LOG"
-  jq -e '.AZURE_RESOURCE_GROUP == "rg-retry"' "$AZD_STATE"
+  jq -e '.AZURE_RESOURCE_GROUP == "rg-fixture" and .KEY_VAULT_NAME == "kv-fixture"' "$AZD_STATE"
 }
 
 @test "reported vCPU shortfall blocks provisioning before resource group creation" {
@@ -353,8 +393,28 @@ STUB
 
   run "$CLI" provision --create-resource-group --skip-postgres --location swedencentral
   [ "$status" -eq 2 ]
-  [[ "$output" == *'billable infrastructure in rg-ethel'* ]]
+  [[ "$output" == *'billable infrastructure in rg-ethel-'* ]]
   ! grep -Eq '^az group create|^azd (env set|provision)' "$TOOL_LOG"
+}
+
+@test "compiled vault settings omit purge protection by default and enable it only when requested" {
+  command -v bicep >/dev/null || skip "Standalone Bicep CLI is required for template regression checks."
+  [ "$(jq -r '.data.KEY_VAULT_ENABLE_PURGE_PROTECTION' "$TEST_ROOT/config/settings.json")" = false ]
+  local enabled
+  for enabled in false true; do
+    jq --arg enabled "$enabled" '.data.KEY_VAULT_ENABLE_PURGE_PROTECTION=$enabled' \
+      "$TEST_ROOT/config/settings.json" >"$TEST_ROOT/config/settings.next"
+    mv "$TEST_ROOT/config/settings.next" "$TEST_ROOT/config/settings.json"
+    run bicep build "$TEST_ROOT/infra/modules/shared.bicep" --stdout
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$output" | jq -e --arg enabled "$enabled" '
+      any(.variables[] | objects; .data.KEY_VAULT_ENABLE_PURGE_PROTECTION == $enabled) and
+      ([.resources[] | select(.type == "Microsoft.KeyVault/vaults")] |
+        length == 1 and
+        (.[0].properties | contains("if(equals(variables('\''platformSettings'\'').KEY_VAULT_ENABLE_PURGE_PROTECTION, '\''true'\''), createObject('\''enablePurgeProtection'\'', true()), createObject())")) and
+        (.[0].properties | contains("'\''enableSoftDelete'\'', true(), '\''softDeleteRetentionInDays'\'', 7")))
+    '
+  done
 }
 
 @test "compiled infrastructure preserves the required AKS API subnet delegation on redeployment" {
@@ -386,7 +446,9 @@ STUB
     (deployment("shared") | .properties.template |
       (.resources | INDEX(.type)) as $resources |
       configured("ACR_SKU_NAME"; "Premium"; $resources["Microsoft.ContainerRegistry/registries"].sku.name) and
-      configured("KEY_VAULT_SKU_NAME"; "premium"; $resources["Microsoft.KeyVault/vaults"].properties.sku.name) and
+      any(.variables[] | objects; .data.KEY_VAULT_SKU_NAME == "premium") and
+      ($resources["Microsoft.KeyVault/vaults"].properties |
+        contains("'\''name'\'', variables('\''platformSettings'\'').KEY_VAULT_SKU_NAME")) and
       configured("STORAGE_SKU_NAME"; "Standard_ZRS"; $resources["Microsoft.Storage/storageAccounts"].sku.name) and
       configured("STORAGE_ACCESS_TIER"; "Cool"; $resources["Microsoft.Storage/storageAccounts"].properties.accessTier)) and
     (deployment("postgres") | .properties |
@@ -433,7 +495,9 @@ STUB
   cp "$AZD_STATE" "$TEST_ROOT/before.json"
   run "$CLI" validate --location northeurope --postgres-sku-name Standard_D4s_v3
   [ "$status" -eq 0 ]
-  [ "$output" = 'Infrastructure validation passed.' ]
+  [ "${#lines[@]}" -eq 2 ]
+  [ "${lines[0]}" = 'Infrastructure validation passed.' ]
+  [[ "${lines[1]}" =~ ^Total\ time:\ [0-9]+:[0-5][0-9]$ ]]
   cmp "$AZD_STATE" "$TEST_ROOT/before.json"
   jq -e '.parameters | .location.value == "northeurope" and
     .postgresSkuName.value == "Standard_D4s_v3" and .provisionPostgres.value == "true" and
@@ -621,7 +685,10 @@ STUB
   mv "$AZD_STATE.next" "$AZD_STATE"
   run "$CLI" validate --deployed
   [ "$status" -eq 0 ]
-  [ "$output" = "$(printf '%s\n' 'Deployed infrastructure checks passed.' 'Infrastructure validation passed.')" ]
+  [ "${#lines[@]}" -eq 3 ]
+  [ "${lines[0]}" = 'Deployed infrastructure checks passed.' ]
+  [ "${lines[1]}" = 'Infrastructure validation passed.' ]
+  [[ "${lines[2]}" =~ ^Total\ time:\ [0-9]+:[0-5][0-9]$ ]]
   [ "$(grep -c '^az resource show' "$TOOL_LOG")" -eq 12 ]
   ! grep -q '^az deployment group show --name postgres\|^azd env set\|^azd provision' "$TOOL_LOG"
   export RESOURCE_STATE=Failed
@@ -846,6 +913,126 @@ STUB
   export DELETED_VAULTS='[{"properties":{"vaultId":"/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-other/providers/Microsoft.KeyVault/vaults/kv-old","tags":{"project":"azethel","environment":"other"}}}]'
   run "$CLI" provision --yes --skip-postgres
   [ "$status" -eq 0 ]
+}
+
+@test "retained vault conflicts never silently abandon a selected deployment" {
+  export DELETED_VAULTS='[{"properties":{"vaultId":"/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.KeyVault/vaults/kv-old","tags":{"project":"azethel","environment":"test"}}}]'
+  cp "$AZD_STATE" "$TEST_ROOT/before.json"
+  run "$CLI" provision --create-resource-group --yes --skip-postgres
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'FAIL soft-deleted Key Vault'* && "$output" == *'finish this lifetime with ./azethel deprovision'* ]]
+  cmp "$AZD_STATE" "$TEST_ROOT/before.json"
+  ! grep -Eq '^az group create|^az keyvault (recover|purge)|^azd (env set|provision)' "$TOOL_LOG"
+}
+
+@test "new deployment lifetimes avoid retained names and retries keep their target" {
+  export GROUP_MISSING=true
+  run "$CLI" provision --create-resource-group --yes --skip-postgres
+  [ "$status" -eq 0 ]
+  local first_group next_group
+  first_group=$(jq -r .AZURE_RESOURCE_GROUP "$AZD_STATE")
+  [[ "$first_group" =~ ^rg-ethel-[a-f0-9]{8}$ ]]
+  export FAIL_PROVISION=true
+  run "$CLI" provision --create-resource-group --yes --skip-postgres
+  [ "$status" -eq 1 ]
+  [ "$(jq -r .AZURE_RESOURCE_GROUP "$AZD_STATE")" = "$first_group" ]
+  [ "$(grep -c '^az group create ' "$TOOL_LOG")" -eq 1 ]
+  unset FAIL_PROVISION
+  run "$CLI" deprovision --yes
+  [ "$status" -eq 0 ]
+  jq -e --arg group "$first_group" '.AZURE_RESOURCE_GROUP == $group and
+    .KEY_VAULT_NAME == "" and .AZETHEL_PENDING_RESOURCE_GROUP == ""' "$AZD_STATE"
+  export DELETED_VAULTS
+  DELETED_VAULTS=$(jq -nc --arg group "$first_group" '[{properties:{
+    vaultId:("/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/" + $group + "/providers/Microsoft.KeyVault/vaults/kv-old"),
+    purgeProtectionEnabled:true,tags:{project:"azethel",environment:"test"}}}]')
+  run "$CLI" provision --create-resource-group --yes --skip-postgres
+  [ "$status" -eq 0 ]
+  next_group=$(jq -r .AZURE_RESOURCE_GROUP "$AZD_STATE")
+  [[ "$next_group" =~ ^rg-ethel-[a-f0-9]{8}$ && "$next_group" != "$first_group" ]]
+  [ "$(grep -c '^az group create ' "$TOOL_LOG")" -eq 2 ]
+  ! grep -Eq '^az keyvault (purge|recover)' "$TOOL_LOG"
+}
+
+@test "failed group creation retains the pending lifetime and clears obsolete deployment outputs" {
+  export GROUP_MISSING=true FAIL_GROUP_CREATE=true
+  jq '.KEY_VAULT_NAME="kv-old" | .POSTGRES_ADMIN_PASSWORD="akvs://11111111-1111-1111-1111-111111111111/kv-old/postgres-admin-password" |
+    .AKS_CLUSTER_NAME="aks-old"' "$AZD_STATE" >"$AZD_STATE.next"
+  mv "$AZD_STATE.next" "$AZD_STATE"
+  run "$CLI" provision --create-resource-group --yes --skip-postgres
+  [ "$status" -eq 1 ]
+  local pending_group
+  pending_group=$(jq -r .AZURE_RESOURCE_GROUP "$AZD_STATE")
+  jq -e --arg group "$pending_group" '.AZETHEL_PENDING_RESOURCE_GROUP == $group and
+    .KEY_VAULT_NAME == "" and .POSTGRES_ADMIN_PASSWORD == "" and .AKS_CLUSTER_NAME == ""' "$AZD_STATE"
+  run "$CLI" provision --create-resource-group --project-prefix another --yes --skip-postgres
+  [ "$status" -eq 1 ]
+  [ "$(jq -r .AZURE_RESOURCE_GROUP "$AZD_STATE")" = "$pending_group" ]
+  unset FAIL_GROUP_CREATE
+  run "$CLI" provision --create-resource-group --yes --skip-postgres
+  [ "$status" -eq 0 ]
+  jq -e --arg group "$pending_group" '.AZURE_RESOURCE_GROUP == $group and .AZETHEL_PENDING_RESOURCE_GROUP == ""' "$AZD_STATE"
+  [ "$(grep '^az group create ' "$TOOL_LOG" | sort -u | wc -l)" -eq 1 ]
+}
+
+@test "a group created before a client failure is reused rather than abandoned" {
+  export GROUP_MISSING=true FAIL_GROUP_CREATE=true CREATE_BEFORE_FAILURE=true
+  run "$CLI" provision --create-resource-group --yes --skip-postgres
+  [ "$status" -eq 1 ]
+  local pending_group
+  pending_group=$(jq -r .AZURE_RESOURCE_GROUP "$AZD_STATE")
+  jq -e --arg group "$pending_group" '.AZETHEL_PENDING_RESOURCE_GROUP == $group' "$AZD_STATE"
+  unset FAIL_GROUP_CREATE CREATE_BEFORE_FAILURE
+  run "$CLI" provision --create-resource-group --yes --skip-postgres
+  [ "$status" -eq 0 ]
+  jq -e --arg group "$pending_group" '.AZURE_RESOURCE_GROUP == $group and .AZETHEL_PENDING_RESOURCE_GROUP == ""' "$AZD_STATE"
+  [ "$(grep -c '^az group create ' "$TOOL_LOG")" -eq 1 ]
+}
+
+@test "missing vaults report lifecycle guidance without renaming or recovery" {
+  jq '.KEY_VAULT_NAME="kv-missing"' "$AZD_STATE" >"$AZD_STATE.next"
+  mv "$AZD_STATE.next" "$AZD_STATE"
+  cp "$AZD_STATE" "$TEST_ROOT/before.json"
+  export FAIL_METADATA=true METADATA_ERROR=VaultNotFound
+  run "$CLI" provision --create-resource-group --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'finish this lifetime with ./azethel deprovision'* && "$output" != *--recover-key-vault* ]]
+  cmp "$AZD_STATE" "$TEST_ROOT/before.json"
+  ! grep -Eq '^az group create|^az keyvault (purge|recover)|^azd (env set|provision)' "$TOOL_LOG"
+}
+
+@test "failed target persistence and unknown group existence never create or switch groups" {
+  cp "$AZD_STATE" "$TEST_ROOT/before.json"
+  export GROUP_MISSING=true FAIL_SAVE_TARGET=true
+  run "$CLI" provision --create-resource-group --yes --skip-postgres
+  [ "$status" -eq 1 ]
+  cmp "$AZD_STATE" "$TEST_ROOT/before.json"
+  unset FAIL_SAVE_TARGET
+  export GROUP_EXISTS_RESPONSE='true false'
+  run "$CLI" provision --create-resource-group --yes --skip-postgres
+  [ "$status" -eq 1 ]
+  cmp "$AZD_STATE" "$TEST_ROOT/before.json"
+  unset GROUP_EXISTS_RESPONSE
+  export FAIL_GROUP_EXISTS=true
+  run "$CLI" provision --create-resource-group --yes --skip-postgres
+  [ "$status" -eq 1 ]
+  cmp "$AZD_STATE" "$TEST_ROOT/before.json"
+  ! grep -Eq '^az group create|^azd provision' "$TOOL_LOG"
+}
+
+@test "a pending target mismatch or generated name collision never adopts another group" {
+  jq '.AZETHEL_PENDING_RESOURCE_GROUP="rg-unfinished"' "$AZD_STATE" >"$AZD_STATE.next"
+  mv "$AZD_STATE.next" "$AZD_STATE"
+  run "$CLI" provision --create-resource-group --yes --skip-postgres
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'no group was abandoned'* ]]
+  jq 'del(.AZURE_RESOURCE_GROUP,.AZETHEL_PENDING_RESOURCE_GROUP)' "$AZD_STATE" >"$AZD_STATE.next"
+  mv "$AZD_STATE.next" "$AZD_STATE"
+  export GROUP_EXISTS_RESPONSE=true
+  run "$CLI" provision --create-resource-group --yes --skip-postgres
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'no existing group was adopted'* ]]
+  ! grep -Eq '^az group create|^azd (env set|provision)' "$TOOL_LOG"
 }
 
 @test "[heavy] failed core provisioning and metadata permissions never proceed to PostgreSQL or generate secrets" {

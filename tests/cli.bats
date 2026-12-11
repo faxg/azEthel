@@ -16,7 +16,7 @@ setup() { setup_cli; }
   for shell in bash zsh fish powershell; do
     run "$CLI" completion "$shell"
     [ "$status" -eq 0 ]
-    [[ "$output" == *diagnose* && "$output" == *ui* && "$output" == *create-or-use* && "$output" == *--verbose* ]]
+    [[ "$output" == *diagnose* && "$output" == *ui* && "$output" == *create-or-use* && "$output" == *--verbose* && "$output" != *--recover-key-vault* ]]
   done
   for args in 'diagnoes' 'diagnose --output=yaml' 'refs --location=x' 'diagnose --location' 'diagnose --check-refs=maybe' 'diagnose --yes' 'estimate --skip-postgres' 'create-or-use' 'create-or-use rg-one rg-two' 'provision --output=json' 'provision --check-azure' 'validate --yes' 'validate --output=json' 'deprovision --location=x' 'diagnose --deployed' 'menu' 'ui'; do
     read -r -a words <<<"$args"
@@ -24,6 +24,16 @@ setup() { setup_cli; }
     [ "$status" -eq 2 ]
     [[ "$output" == *Error:* ]]
   done
+}
+
+@test "provision help describes deployment lifetime naming without resource-specific recovery" {
+  run "$CLI" provision --help
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'rg-<prefix>-<unique>'* && "$output" == *'existing targets unchanged'* ]]
+  run "$CLI" provision --recover-key-vault
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'Unknown option'* ]]
+  [ ! -e "$TOOL_LOG" ]
 }
 
 @test "raw passthrough preserves arguments, environment, cwd, streams and exit" {
@@ -211,7 +221,8 @@ STUB
 
 @test "invalid shared configuration fails explicitly before reading the selected environment" {
   local invalid
-  for invalid in 'del(.data.DEFAULT_POSTGRES_VERSION)' '.data.APP_NODE_VCPUS="not-a-number"'; do
+  for invalid in 'del(.data.DEFAULT_POSTGRES_VERSION)' '.data.APP_NODE_VCPUS="not-a-number"' \
+    'del(.data.KEY_VAULT_ENABLE_PURGE_PROTECTION)' '.data.KEY_VAULT_ENABLE_PURGE_PROTECTION="yes"'; do
     jq "$invalid" "$REPO_ROOT/config/settings.json" >"$TEST_ROOT/config/settings.json"
     run "$CLI" estimate --output json
     [ "$status" -eq 1 ]

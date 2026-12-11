@@ -49,8 +49,8 @@ HELP
 Select an azd environment and matching subscription/tenant first.
 HELP
         if [[ "$command_name" == provision ]]; then
-          printf '    --create-resource-group         Target rg-<prefix> and create it if missing\n'
-          printf '    --project-prefix PREFIX         Resource group prefix with --create-resource-group (default: ethel)\n'
+          printf '    --create-resource-group         Reuse the saved group; create rg-<prefix>-<unique> for a new lifetime\n'
+          printf '    --project-prefix PREFIX         Prefix for a new lifetime only (default: ethel; existing targets unchanged)\n'
           printf '    --yes                           Confirm creation of billable Azure infrastructure\n'
           printf '    --fix-key-vault-access          Repair this identity\x27s vault-scoped secret permissions after an authorization denial\n'
           printf '\nWithout --create-resource-group, provision requires an existing selected resource group.\n'
