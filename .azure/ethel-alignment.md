@@ -34,7 +34,7 @@ concurrency or availability baseline.
 | Configuration | Obtain shareable model catalog, derivation registry, document-processing settings, service dependencies, and model names/API/SKUs/regions. Confirm a real embeddings and reasoning journey. |
 | Bootstrap and identity | Verified against the pinned App source: internal mode uses the fixed `ethelapp_admin` login; there is no default password. The operator supplies its password via Key Vault and the bootstrap script's secret-file interface; reruns preserve the password unless reset is explicit. OIDC mode requires attended promotion of an existing account and creates no password. Still confirm PostgreSQL roles and checkpoint-DDL exception, Key Vault/CSI secret scopes and rotation, EthelFlow API-key bootstrap, and end-to-end rerun behavior. PostgreSQL must allow password auth for these pinned sources; review this against ETHEL's operating policy. |
 | References | Ask for sanitized Kustomize manifests and operating notes, plus permission to reuse them. Do not copy private overlays or credentials. |
-| No-domain install | Verify region, subscription registration, pinned AKS/API compatibility, and the Bicep or minimal post-provision path for managed DNS/TLS. If unavailable, block before provisioning unless the operator supplies the supported customer-domain inputs. |
+| No-domain install | Verify the managed Gateway CRDs and managed-domain preview for the existing cluster. For the first CLI test, block workload deployment if managed HTTPS cannot be enabled; customer-domain support is a separately scoped fallback. See the [workload plan](../docs/workload-deployment-plan.md). |
 
 ## Best-effort decisions for the next test
 
@@ -50,8 +50,8 @@ concurrency or availability baseline.
   replacement for ETHEL's deployment; validate exact APIs, file inputs and
   model-specific parameters before using it.
 - The Flow migration uses a 3072-dimensional half-precision HNSW expression
-  index. Allowlist `vector` and verify the extension and migration on the
-  selected PostgreSQL server. The published contract describes separate
+  index. Allowlist `vector` and `uuid-ossp` and verify the extensions and
+  migration on the selected PostgreSQL server. The published contract describes separate
   migration and runtime roles, with a temporary checkpoint-DDL exception for
   one first-start main replica. Role grants and secure handoff are still to be
   implemented and tested.

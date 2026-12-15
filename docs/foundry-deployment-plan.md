@@ -3,10 +3,13 @@
 **Status:** Foundry account/project/model/private-network provisioning and
 secure Key Vault synchronization are implemented in Bicep and
 `azethel provision`. The runtime template and environment-scoped renderer are
-implemented. No Azure resources have been provisioned from this code; model
-API compatibility, CSI delivery in a running pod, and in-cluster calls remain
-unverified. This supplements
+implemented. Read-only inspection on 2026-12-15 confirmed successful account,
+project and model deployments plus an approved private endpoint in the current
+environment. Model API compatibility, CSI delivery in a running pod, and
+in-cluster calls remain unverified. This supplements
 [the deployment architecture](../.azure/deployment-plan.md#7-foundry-provisioning-and-runtime).
+The [workload deployment plan](workload-deployment-plan.md) sequences the
+remaining implementation and acceptance gates.
 
 ## 1. Outcome and scope
 
@@ -40,7 +43,7 @@ Source analysis used the exact commits in [sources.json](../config/sources.json)
 
 | Area | Implemented state | Remaining validation |
 |---|---|---|
-| Resource graph | [Main Bicep](../infra/main.bicep) includes Foundry account/project, model deployments, private endpoint and safe outputs | Live Azure validation, model availability/quota and actual resource state |
+| Resource graph | [Main Bicep](../infra/main.bicep) includes Foundry account/project, model deployments, private endpoint and safe outputs; current deployed-resource checks passed | Refresh availability/quota for changes; verify actual API behavior from workloads |
 | AKS identity | OIDC, Workload Identity and Key Vault CSI rotation are enabled in [AKS Bicep](../infra/modules/aks.bicep); renderer creates `ethel-runtime` ServiceAccount and namespace-scoped SecretProviderClass | Apply from a connected cluster and test the CSI mount/synchronization |
 | Federation | Runtime identity trusts `system:serviceaccount:ethel:ethel-runtime` | Confirm token exchange and vault read from an authorized pod |
 | Secret access | `azethel provision` stores only the account key in Key Vault; runtime identity already has Key Vault Secrets User | Restrict Kubernetes create/exec/secret-read rights and verify no unrelated pod receives the key |
@@ -50,15 +53,24 @@ Source analysis used the exact commits in [sources.json](../config/sources.json)
 
 ### Read-only Azure snapshot
 
-The saved default environment was `ethel-smoke`, targeting resource group
-`rg-ethel-56e69e0f`. Inventory showed AKS and Key Vault in Sweden Central and no
-`Microsoft.CognitiveServices/accounts` resource in that group. AKS reported
-`Updating`, with OIDC, Workload Identity and Key Vault CSI enabled, Azure CNI
-Overlay/Cilium and load-balancer outbound connectivity. This is not a health
-check; wait for stable successful provisioning before applying changes.
+The latest 2026-12-15 review used saved default environment `ethel-smoke`,
+currently targeting `rg-ethel-42bf35c5` in Sweden Central. It supersedes the
+earlier snapshot of a different resource group. AKS is Running/Succeeded with
+OIDC, Workload Identity, CSI, Azure CNI Overlay/Cilium and load-balancer egress.
+The account/project and both configured model deployments exist; embeddings
+and inference each report Succeeded with capacity 10. The private endpoint is
+approved, and account public access remains disabled.
+
+`./azethel validate --deployed` passed. Enabled metadata exists for the
+`ai-provider-api-key` secret; its value was not read. No `ethel` namespace
+exists, and ACR has no repositories, so this is platform provisioning evidence,
+not CSI, private-DNS-from-pods or application acceptance. See the
+[complete review](workload-deployment-plan.md#1-current-state-implementation-versus-evidence).
 
 On 2026-12-15, read-only Sweden Central subscription model/usage listings
-returned the following. They are a point-in-time snapshot, not deployed models:
+returned the following. These are catalog/quota observations, not API
+compatibility evidence; the first two models were subsequently observed
+deployed in the review above:
 
 | Model/version | Regional SKU | Allocated / limit | Lifecycle reported |
 |---|---|---|---|
@@ -324,7 +336,7 @@ rely on a mutable shared file changing atomically across every workload.
 | Step | Current state |
 |---|---|
 | 1. Settings | Implemented: shared defaults, selected azd settings and independent AI region. `diagnose` does not query model lifecycle, API support or quota. |
-| 2. Bicep | Implemented: account/project, model deployments, existing-VNet private endpoint/DNS and nonsecret outputs. No live deployment has been run. |
+| 2. Bicep | Implemented: account/project, model deployments, existing-VNet private endpoint/DNS and nonsecret outputs. Live resource deployment confirmed on 2026-12-15; in-pod networking remains unverified. |
 | 3. Provision lifecycle | Implemented: confirmation, AI settings persistence, ARM validation, resource checks and secure Key Vault key synchronization. Live model availability and endpoint acceptance remain unverified. |
 | 4. Runtime config | Implemented: renderer creates the nonsecret model catalog, ServiceAccount and SecretProviderClass. It does not create workload pods or a smoke Job. |
 | 5. Verify in AKS | Pending: test CSI secret sync, private DNS/HTTPS, embeddings, chat, Responses and Files from an authorized pod. |

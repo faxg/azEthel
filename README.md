@@ -2,24 +2,26 @@
 
 azEthel is a standalone AKS demonstrator for EthelApp and EthelFlow. The
 [deployment plan](.azure/deployment-plan.md) and
-[ETHEL alignment log](.azure/ethel-alignment.md) describe the target. No
-complete successful Azure infrastructure lifecycle has been verified.
+[ETHEL alignment log](.azure/ethel-alignment.md) describe the target.
+Infrastructure creation and read-only deployed-resource checks were verified
+on 2026-12-15. Application deployment and teardown/recreation remain unverified.
 
-See the [current checkpoint](.azure/deployment-plan.md#current-implementation-and-codespaces-handoff)
-for what to resume next.
+See the [workload deployment plan](docs/workload-deployment-plan.md) for the
+current review, concrete blockers and next implementation steps.
 
 The [Foundry deployment plan](docs/foundry-deployment-plan.md) documents the
 implemented account, project, model, private-network and Key Vault integration.
-The code has not been deployed to Azure, and model/API compatibility and
-in-cluster calls remain unverified.
+The account, project, both model deployments and approved private endpoint now
+exist in the reviewed environment. Model/API compatibility and in-cluster
+calls remain unverified.
 
 The Gum-powered shell CLI, Bubble Tea terminal UI, azd/Bicep foundation,
 source-ref checks, read-only Azure preflight, and Kustomize namespace/static
 app-node pool and Foundry provisioning are implemented. Application workloads,
-bootstrap and a live Foundry deployment are not ready: the ETHEL-owned
-derivation configuration, database role/bootstrap contract, public hostname/TLS
-inputs, measured per-process resource settings, model/API compatibility and
-in-cluster AI acceptance remain unresolved.
+bootstrap and application rollout are not ready: installation-owned derivation
+configuration, database roles/migrations, PostgreSQL extension allowlisting,
+managed Gateway API installation, hostname/TLS, measured per-process resource
+settings, model/API compatibility and in-cluster AI acceptance remain unresolved.
 Do not apply the Kustomize overlay yet; its configured application node pool
 can incur charges. The default node SKU is restricted in Switzerland North
 for the tested subscription. Verify SKU availability and quota, as well as
@@ -1023,30 +1025,44 @@ and exits nonzero even when group removal succeeded; their names may remain
 unavailable during retention.
 Azure manages AKS-owned resource removal, but external resources/backups outside
 the selected group are not explicitly deleted; review residual resources/costs.
-No live provision/deprovision acceptance run has been performed.
+Provisioning and read-only checks passed in the reviewed environment.
+Destructive teardown/recreation acceptance is still pending.
 
 ### Work remaining for application deployment
 
-1. **Operator:** run `diagnose`; fix tool versions,
-   source access, context alignment, provider registrations and regional quotas.
-2. **Operator + project:** select compatible embedding/reasoning models and
-   configure their endpoints and credentials; verify actual model calls.
-3. **Project:** implement clean source-image builds and immutable digests,
-   database roles/grants, migrations and idempotent application bootstrap.
-4. **Project:** replace placeholder manifests with Flow/App workloads, probes,
-   Services and NetworkPolicies; add Gateway/HTTPRoute and HTTPS certificate
-   wiring, then verify rollout readiness.
-5. **Project + operator:** run dependency, public HTTPS and authenticated
-   end-to-end smoke tests before claiming the installation is ready.
+The [workload deployment plan](docs/workload-deployment-plan.md) records the
+2026-12-15 read-only review and acceptance gates:
+
+1. Build the pinned App/Flow images from clean sources and record ACR digests;
+   validate installation-owned configuration.
+2. Allowlist PostgreSQL `vector` and `uuid-ossp`, enable managed Gateway API,
+   and prove private database/Blob/CSI/model access from bounded smoke Jobs.
+3. Implement separate database roles, version-matched migrations and
+   idempotent application/credential bootstrap.
+4. Roll out all 13 Flow processes and App privately, with probes, policies and
+   measured resource/connection budgets.
+5. Add the explicitly selected hostname/TLS path and verify authenticated
+   HTTPS chat, retrieval, attachments, OCR, persistence and timeout behavior.
+6. Finish a shared workload-only deployment/retry path without rerunning
+   infrastructure provisioning or silently rotating credentials.
 
 These are real implementation gaps, not settings that `provision` can
 automatically repair. The diagnostic footer links to relevant documentation.
+
+The first release targets one workload-only CLI path: `./azethel deploy --check`
+followed by confirmed `./azethel deploy` on the saved environment. **Neither
+invocation is implemented yet.** The
+[manual test handoff checklist](docs/workload-deployment-plan.md#4-implementation-finish-line-and-manual-cli-test)
+defines when implementation is ready for an operator run. The manual test
+must use a public, trusted HTTPS URL from a normal browser and exercise login,
+chat, retrieval and attachments; a port-forward or health check does not
+count. It is not a request to rerun `provision`.
 
 ## Initial EthelApp administrator
 
 The pinned App bootstrap script uses the fixed internal login name
 `ethelapp_admin`; there is no default password. With the plan's default
-`ETHEL_AUTH_MODE=internal`, the operator chooses a password, enters it through
+`ETHELAPP_AUTH_MODE=internal`, the operator chooses a password, enters it through
 the secure Key Vault secret flow, and keeps it in an approved password manager.
 After Key Vault is provisioned, the operator can enter it without echo using
 `azd env set-secret ETHELAPP_ADMIN_PASSWORD`. The planned bootstrap Job reads
@@ -1057,15 +1073,15 @@ This internal-password path is for dev/test, not production. EthelApp enforces
 its eight-character minimum during bootstrap; azEthel will not add a duplicate
 password-policy check.
 
-If an installation explicitly uses `ETHEL_AUTH_MODE=oidc`, there is no internal
+If an installation explicitly uses `ETHELAPP_AUTH_MODE=oidc`, there is no internal
 password to deliver: the intended user signs in through the configured
 identity provider and an operator must explicitly promote that existing
 account. Automatic first-user promotion is not supported. These bootstrap
 workloads are not implemented yet; do not treat this as an available login
 workflow until deployment readiness is complete.
 
-`azure.yaml` is infrastructure-only. There is no `azethel up`, application
-build/deploy hook, or successful app smoke test yet. See the plan for the
+`azure.yaml` stays infrastructure-only. There is no `azethel deploy` or
+successful app smoke test yet. See the plan for the
 remaining gates, including the synchronous chat timeout risk.
 
 Readiness collection is shared separately from Gum presentation so a future

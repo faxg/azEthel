@@ -6,10 +6,13 @@
 > Source checks, azd/Bicep
 > foundation, staged PostgreSQL secret parameter, Kustomize namespace/static
 > app-node pool, Foundry Bicep/provision integration, secure Key Vault key
-> synchronization, and a scoped Kubernetes runtime renderer exist. No live
-> Foundry deployment, model/API compatibility test, in-cluster AI call, complete
-> application workload, database-role bootstrap, or successful end-to-end
-> infrastructure lifecycle has been verified.
+> synchronization, and a scoped Kubernetes runtime renderer exist.
+> On 2026-12-15, infrastructure creation and read-only deployed-resource checks
+> passed, including Foundry and PostgreSQL. Model/API compatibility, in-cluster
+> AI calls, application workloads, database-role bootstrap and
+> teardown/recreation remain unverified. The
+> [workload deployment plan](../docs/workload-deployment-plan.md) records the
+> current evidence and next steps; older dated checkpoints below are historical.
 >
 > **Target:** Development/demonstrator, not production HA  
 > **Lifecycle:** Bash + Gum CLI, `azd` and clean Bicep, with Kustomize for workloads
@@ -25,36 +28,25 @@ checkpoint and Codespaces handoff.
 
 ## Current implementation and Codespaces handoff
 
-This section is the authoritative resume checkpoint, consolidated from the
-former development handoff. The numbered architecture sections below describe
-the target; planned behavior is not evidence that a deployment path exists.
+The [2026-12-15 workload review](../docs/workload-deployment-plan.md) is the
+current next-step checkpoint. This section retains the development handoff;
+the numbered architecture sections below describe the target. Planned behavior
+is not evidence that a deployment path exists.
 
 ### Provisioning identity Key Vault access change
 
-**Status:** Planning; approval required before implementation. This is a local
-code change only; no Azure deployment or resource changes are authorized by
-this plan.
+**Status:** Implemented in the shell provisioning flow, not as a new Bicep
+principal parameter. After an RBAC denial, the command offers a vault-scoped
+Key Vault Secrets Officer grant to the verified provisioning identity and
+waits for propagation. Existing access is left alone. Interactive confirmation
+or explicit `--yes` is required; `--fix-key-vault-access=false` disables repair.
+Legacy access-policy changes still require explicit opt-in.
 
-The shared vault uses Azure RBAC, but the Bicep role assignments currently cover
-managed identities, not the verified identity running provisioning. The CLI
-needs that identity to list, read, and set PostgreSQL secrets.
-
-1. Pass the verified provisioning principal and its type through the existing
-  deployment parameter flow, without storing credentials or granting access
-  to an unverified identity.
-2. Grant the required built-in secret role at the vault scope, accounting for
-  existing role assignments and deployment identity permissions. Preserve
-  the existing managed identity roles and explicit repair path.
-3. Ensure retries of an existing deployment do not fail before the role can be
-  established, and handle bounded RBAC propagation without hiding network or
-  other authorization failures or replacing an existing secret.
-4. Add focused Bicep compilation and mocked provisioning tests for user and
-  service principals, first deployment, existing assignments, retry and
-  propagation. Run the relevant provisioning fast and heavy checks.
-
-Target context remains the selected azd environment and subscription; no new
-infrastructure deployment, resource quota consumption, or live validation is
-part of this change. A later deployment requires separate review and approval.
+The repair verifies vault scope and principal type, preserves managed identity
+roles, and does not treat network failures as repairable authorization errors.
+See the [current operator behavior](../README.md#infrastructure-provisioning).
+The 2026-12-15 review could list secret metadata without changing permissions;
+this is not evidence for every first-deployment or propagation edge case.
 
 ### Basic infrastructure lifecycle implementation
 
@@ -96,11 +88,13 @@ not authorization to deploy or remove live Azure resources.
    destructive cleanup is Home-only, outside Guided setup, and uses the same
    shell-owned confirmation/operations. CLI help/completion document the commands.
 
-Local regression tests and Bicep compilation cover this implementation; no live
-successful lifecycle or service acceptance is claimed.
-The next operator gate is an explicitly approved cycle in a dedicated disposable
-resource group, including missing permissions, retries, PostgreSQL omission and
-soft-delete/name-reuse behavior.
+Local regression tests and Bicep compilation cover this implementation.
+On 2026-12-15, the deployed-resource check passed for the existing infrastructure;
+full service acceptance and teardown/recreation are still not claimed.
+The next application gate is the
+[workload plan](../docs/workload-deployment-plan.md), not another infrastructure
+rebuild. A separate lifecycle exercise can cover missing permissions, retries,
+PostgreSQL omission and soft-delete/name-reuse behavior in a disposable group.
 
 **2026-12-07 live evidence (read-only):** The former group was deleted on
 December 3, so ARM deployment records were unavailable. Azure Activity Log
@@ -290,20 +284,22 @@ confirmation or grant permissions.
   validate the Dev Container image:
   a fresh build, automatic setup in that image, and its complete acceptance
   gate remain pending. ARM64 and hosted Codespaces acceptance remain unverified.
-- **Infrastructure:** `azure.yaml` is infrastructure-only and references
+- **Infrastructure (updated 2026-12-15):** `azure.yaml` is infrastructure-only and references
   `infra/main.bicep`. Its network, shared resources, identities, AKS, and
-  optional PostgreSQL modules are connected. `azethel provision` manages
+  Foundry/optional PostgreSQL modules are connected. `azethel provision` manages
   Key Vault/AKS, secure administrator credential generation/reuse, and
   PostgreSQL ordering internally. PostgreSQL defaults on, with
-  `--skip-postgres` for core-only infrastructure. Compilation is not live
-  validation of permissions, ordering, regional support, or allocation.
-- **Kubernetes:** only the namespace and static app-node pool are present.
+  `--skip-postgres` for core-only infrastructure. The existing environment now
+  passes deployed-resource checks; this does not establish application health.
+- **Kubernetes:** tracked base manifests contain only namespace/settings and
+  the static app-node pool; the Foundry renderer adds runtime configuration.
+  No `ethel` namespace was present in the reviewed cluster.
   Rendering the overlay is safe; applying it is not an application rollout
   and can allocate a billable `Standard_D2as_v6` node.
-- **Not implemented:** live Foundry deployment and model/API compatibility
-  verification, App/Flow workload manifests and their CSI mounts/secret
+- **Not implemented:** model/API compatibility and in-cluster acceptance,
+  App/Flow workload manifests and their CSI mounts/secret
   references, secure database/application bootstrap,
-  source-image build/deploy hooks, `azethel up`, a Deploy to Azure button,
+  source-image build and workload deployment, `azethel up`, a Deploy to Azure button,
   and successful end-to-end application smoke tests.
 
 ### Shell-first CLI and full-screen TUI
@@ -427,21 +423,18 @@ remain blockers. Raw passthrough commands do not enforce deployment gates.
 
 ### Next development steps
 
-1. Rebuild the Dev Container, wait for automatic Bash/Gum test setup,
-   then confirm the hosted Codespaces gate and Copilot availability. Record
-   actual results; local tests alone do not accept a rebuilt container.
-2. Resolve the [ETHEL inputs](ethel-alignment.md): version-compatible model
-   catalog and derivation/document-processing configuration, separate
-   migration/runtime database roles and secure key/bootstrap handoff,
-   hostname/TLS and observed request timeouts, and measured per-process
-   requests/limits. Keep unknowns explicit; do not synthesize workload
-   manifests from guessed values.
-3. Verify model/API availability, quota, private DNS and credential delivery;
-   implement secure bootstrap and application workloads, then connect guarded
-   image-build/deployment orchestration to the shared preflight and staged
-   secret setup.
-4. Only after the remaining static/live gates and explicit operator approval,
-   attempt chargeable Azure provisioning and the application acceptance tests.
+Follow the [workload deployment plan](../docs/workload-deployment-plan.md):
+reproducible image builds and installation configuration; narrowly scoped
+PostgreSQL/Gateway prerequisites and in-pod dependency checks; database and
+credential bootstrap; internal Flow/App rollout; trusted HTTPS acceptance; and
+the shared workload-only lifecycle.
+
+Infrastructure creation has now succeeded. Do not deprovision or rebuild the
+foundation to fill workload gaps, and do not infer model compatibility from
+deployment success. Chargeable builds, infrastructure deltas, Jobs, node
+allocation and application rollout still require explicit execution approval.
+Developer-container rebuild/hosted acceptance remains a separate tooling gate,
+not a reason to postpone source-backed workload implementation.
 
 ## Architecture risk: synchronous browser chat
 
@@ -700,7 +693,7 @@ flowchart TB
     CSI --> KV
     ACR --> AKS
     AKS --> Logs
-    Operator -->|azd up / deploy / down| RG
+    Operator -->|azethel provision / deploy / deprovision| RG
 ```
 
 Only EthelApp is publicly routed. EthelFlow-to-EthelFlow calls use Kubernetes
@@ -897,7 +890,7 @@ The planned bootstrap will generate:
 - other machine credentials required by the source contract.
 
 The initial EthelApp human administrator credential is not generated. With the
-default `ETHEL_AUTH_MODE=internal`, the pinned App's
+default `ETHELAPP_AUTH_MODE=internal`, the pinned App's
 [admin bootstrap script](https://gitlab.com/ethz-ai-for-education/ethel/ethelapp/-/blob/f9dd2ba7ba34bd91d0bdb48816a70a4c5b770aed/scripts/make_ethelapp_admin.py)
 creates the fixed username `ethelapp_admin`; the operator chooses its password
 and provides it through a secure Key Vault secret. This internal-password path
@@ -910,7 +903,7 @@ chosen password in their approved password manager. The script securely
 prompts when run interactively, and reruns preserve the existing password
 unless `--reset-password` is explicitly used.
 
-When `ETHEL_AUTH_MODE=oidc`, there is no internal password to deliver. The
+When `ETHELAPP_AUTH_MODE=oidc`, there is no internal password to deliver. The
 operator signs in with the configured identity provider and explicitly promotes
 the intended existing OIDC account using the pinned script's `--oidc` workflow.
 This is not automatic first-user promotion. The default v1 path remains
@@ -960,8 +953,9 @@ truth.
 The [Foundry implementation plan](../docs/foundry-deployment-plan.md) records
 the source-backed model contract, implemented Bicep/provision integration,
 private AKS connectivity, Key Vault key synchronization, runtime renderer and
-remaining acceptance gates. No live Azure deployment or model call has been
-performed.
+remaining acceptance gates. Live resource deployment was confirmed on
+2026-12-15; no model call or in-cluster credential-delivery test has been
+performed by this review.
 
 `AZURE_AI_MODE`:
 
@@ -1013,7 +1007,7 @@ chat-completions call is not an adequate proxy.
 | `ETHELFLOW_SOURCE_URL` | canonical GitLab URL | Public source |
 | `ETHELFLOW_SOURCE_REF` | Pinned Flow tag in §1 | Branch, tag, or SHA |
 | `AZURE_AI_MODE` | `managed` | `managed`, `existing`, or `disabled` |
-| `ETHEL_AUTH_MODE` | existing internal auth | Optional SWITCH OIDC |
+| `ETHELAPP_AUTH_MODE` | existing internal auth | Optional SWITCH OIDC |
 | `PROVISION_POSTGRES` | Internal switch managed by `azethel provision` | PostgreSQL defaults on; use `--skip-postgres` to omit it without deleting existing resources |
 | `POSTGRES_ADMIN_PASSWORD` | azd Key Vault secret reference | Secure parameter only; no plaintext in azd env files or outputs |
 | `ETHELAPP_ADMIN_PASSWORD` | operator-chosen secret in Key Vault | Mounted as a short-lived file for the EthelApp admin bootstrap; not a Bicep parameter or output |
@@ -1169,107 +1163,34 @@ workflow and does not automatically run `diagnose`:
 
 ## 10. `azd` Lifecycle
 
-This is the target lifecycle. The current `azure.yaml` has infrastructure
-only, no application services or deployment hooks; raw `azd` passthrough does
-not implement this orchestration or automatically enforce these gates.
+`azure.yaml` is infrastructure-only. Keep raw `azd` passthrough unchanged.
+The [workload deployment plan](../docs/workload-deployment-plan.md) owns the
+first release's CLI contract, implementation sequence and manual test.
 
 ```mermaid
 flowchart LR
-    User[Operator] --> CLI[azethel CLI]
-    CLI --> Diagnose[diagnose<br/>tools, auth, project, regions]
-    Diagnose -->|valid| AZD[Azure Developer CLI]
-    Diagnose -->|actionable failure| Stop[Stop before Azure changes]
-
-    AZD --> Up[azd up]
-    AZD --> AppDeploy[azd deploy ethelapp]
-    AZD --> FlowDeploy[azd deploy ethelflow]
-    AZD --> Down[azd down]
-
-    Up --> Preflight[Preflight<br/>SKU, quota, models, refs]
-    Preflight --> BicepCore[Bicep phase 1<br/>network, AKS, ACR, KV, monitor]
-    BicepCore --> Secret[Internal Key Vault secret generation<br/>PostgreSQL administrator]
-    Secret --> BicepDb[Bicep phase 2<br/>private PostgreSQL]
-    BicepDb --> Build[ACR Tasks build<br/>clean source archives]
-    Build --> Digest[Resolve immutable digests]
-    Digest --> Kustomize[Render and apply<br/>Kustomize overlay]
-    Kustomize --> DB[PostgreSQL/bootstrap Jobs]
-    DB --> Migrate[Application migration Jobs]
-    Migrate --> Flow[Ordered EthelFlow rollout]
-    Flow --> App[EthelApp rollout]
-    App --> Verify[HTTPS, auth, API, storage,<br/>database, model, timeout smoke tests]
-
-    FlowDeploy --> Build
-    AppDeploy --> Build
-    Down[azd down] --> Delete[Delete resource group]
+    User[Operator] --> Provision[azethel provision]
+    Provision --> Azure[azd and Bicep infrastructure]
+    User --> Check[planned azethel deploy --check]
+    Check -->|ready and confirmed| Deploy[planned azethel deploy]
+    Azure --> Check
+    Deploy --> Build[ACR Tasks and immutable digests]
+    Build --> Jobs[Dependency checks, bootstrap and migrations]
+    Jobs --> Rollout[Kustomize Flow then App rollout]
+    Rollout --> HTTPS[Verify public HTTPS]
+    HTTPS --> Browser[Manual browser acceptance]
 ```
 
 The `azethel` command is intentionally a validation and usability layer, not a
 second deployment engine. It delegates state and lifecycle operations to
 `azd`, Azure operations to Azure CLI, and Kubernetes operations to `kubectl`.
 
-The CLI collects readiness results separately from presenting them, so a future
-deployment entry point can reuse the same checks and fail-closed policy. A
-future Deploy to Azure button should be an adapter over the same infrastructure
-and deployment workflow, not a second implementation. An ARM portal template
-alone does not perform the staged secret bootstrap, source builds, migrations,
-and Kustomize rollout; those still require orchestration and operator inputs.
-No button or full application deployment orchestrator is implemented yet.
-The infrastructure-only `azethel provision` command handles dependency/secret
-ordering, applies configurable defaults, confirms billable creation, and
-explicitly does not claim successful application deployment.
-
-### 10.1 `azethel up`
-
-1. `preprovision`: run non-secret preflight and resolve source commits.
-2. Delegate infrastructure creation to `azethel provision`, which creates the
-   network, AKS, shared services, and Key Vault as needed.
-3. Internally generate/store or reuse the PostgreSQL administrator credential,
-   then provision PostgreSQL (enabled by default; optional skip). There is no
-   manual phase flag or password prompt.
-4. Bootstrap the namespace, database roles, and application secrets
-   idempotently; keep application rollout out of `postprovision`.
-5. Build from the clean resolved commits using ACR Tasks, resolve digests, run
-   version-matched migrations, and roll out Flow in dependency order before
-   App. Apply the Gateway/route and execute public HTTPS and authenticated
-   journey checks.
-
-The command succeeds only after the public URL and internal dependency checks
-pass.
-
-### 10.2 Independent deployment
-
-`./azethel update ethelflow [--ref <branch|tag|sha>]`:
-
-- resolves only the EthelFlow ref;
-- builds one clean image;
-- runs compatible migrations;
-- updates all 13 workloads to the same digest in dependency order;
-- waits for readiness and performs flow-specific smoke tests; and
-- leaves EthelApp untouched unless an explicit compatibility gate fails.
-
-`./azethel update ethelapp [--ref <branch|tag|sha>]`:
-
-- resolves only the EthelApp ref;
-- builds the BFF image;
-- runs EthelApp migrations;
-- updates only EthelApp;
-- waits for readiness and tests the public endpoint.
-
-`./azethel up` takes independent `--app-ref` and `--flow-ref` options. Ref
-overrides are resolved and validated before the deployment, and recorded as
-deployed only after the relevant rollout succeeds. `configure` selects an
-explicit environment without resetting existing refs/settings; all mutating
-commands verify tenant, subscription, environment and target before acting.
-Prove one `azd` service hook path first; do not duplicate build or rollout logic.
-
-```bash
-./azethel up --app-ref refs/tags/deploy-ethelapp-prod-20261122T204717Z --flow-ref refs/tags/deploy-ethelflow-prod-20261122T204637Z
-./azethel update ethelflow --ref sd/demonstrator
-./azethel update ethelapp --ref f9dd2ba7ba34bd91d0bdb48816a70a4c5b770aed
-```
-
-Deployments record URL, requested ref, resolved commit, build ID, image digest,
-and rollout timestamp in non-secret release metadata.
+The infrastructure-only `azethel provision` handles dependency/secret ordering
+and confirms billable creation. The planned `azethel deploy` reuses the saved
+environment and deploys a single pinned App/Flow release without provisioning
+again. It records nonsecret release evidence and reports a verified URL before
+the operator tests browser use. A combined `up`, independent component
+updates, azd service hooks, TUI action and Deploy to Azure button are deferred.
 
 ### 10.3 Removal
 
@@ -1359,8 +1280,8 @@ azEthel/
 └── tests/ (Bats CLI/domain/real-terminal regression tests)
 ```
 
-Still planned: ETHEL-owned derivation configuration, bootstrap image/package
-and Jobs, application workloads and deployment hooks. Foundry model/API
+Still planned: installation-owned derivation configuration, bootstrap helpers
+and Jobs, application workloads and the CLI deploy command. Foundry model/API
 compatibility and private in-cluster access remain unverified.
 Shared ACR, Key Vault, monitoring, and Storage are currently grouped in
 `shared.bicep`, not separate modules.
@@ -1454,13 +1375,13 @@ ARM64 and hosted Codespaces results remain unverified until actually run.
 
 ### Lifecycle
 
-- A clean `./azethel up` creates a usable environment after preflight.
-- `azd deploy ethelapp` changes only EthelApp resources.
-- `azd deploy ethelflow` updates all flow processes to one digest and preserves
-  rollout order.
-- Ref changes resolve and record immutable commits.
-- Failed rollout retains enough release metadata for explicit rollback.
-- `azd down` removes the resource group and documents soft-delete behavior.
+- The planned workload-only `./azethel deploy --check` makes no changes.
+- Confirmed `./azethel deploy` installs the pinned release on the selected
+  infrastructure without reprovisioning. Reruns preserve credentials and data.
+- Failed rollout leaves a visible failed stage and retains prior release
+  evidence for explicit, schema-compatible recovery.
+- `azethel deprovision` remains a separate destructive operation, not a
+  recovery step or a workload acceptance requirement.
 
 ---
 
@@ -1490,8 +1411,8 @@ ARM64 and hosted Codespaces results remain unverified until actually run.
   environment-scoped renderer.
 - [ ] Resolve ETHEL-owned inputs, verify Foundry model/API compatibility,
   wire Kustomize application workloads and secure bootstrap Jobs.
-- [ ] Implement and prove one guarded service deployment path, Gateway/HTTPS,
-  image builds, and independent App/Flow deployment.
+- [ ] Implement the guarded workload-only CLI deploy path, Gateway/HTTPS and
+  pinned image builds. Use the workload plan's manual test handoff checklist.
 
 ### Phase 3 - Static validation
 
@@ -1507,13 +1428,10 @@ ARM64 and hosted Codespaces results remain unverified until actually run.
 
 ### Phase 4 - Deploy and prove
 
-Not started. Requires the remaining gates and explicit operator approval.
-
-- Run preflight and show the cost/resource summary.
-- Run `azd up`.
-- Execute infrastructure, identity, database, storage, model, workload,
-  timeout, and public HTTPS tests.
-- Exercise both independent deployment paths.
+Infrastructure creation passed in the reviewed environment. Workload
+acceptance is pending. Once the documented CLI deploy path is ready, run the
+separately approved [manual deploy test](../docs/workload-deployment-plan.md#4-implementation-finish-line-and-manual-cli-test)
+and verify public browser use. Do not start a fresh deployment with `azd up`.
 - Exercise `azd down`.
 
 Architecture approval permits local implementation; it is not authorization
