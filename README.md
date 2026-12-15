@@ -8,6 +8,10 @@ complete successful Azure infrastructure lifecycle has been verified.
 See the [current checkpoint](.azure/deployment-plan.md#current-implementation-and-codespaces-handoff)
 for what to resume next.
 
+The proposed [Foundry deployment plan](docs/foundry-deployment-plan.md) details
+embedding/inference models, private AKS endpoint access and Key Vault-backed
+credential injection. It does not provision resources or imply AI readiness.
+
 The Gum-powered shell CLI, Bubble Tea terminal UI, azd/Bicep foundation,
 source-ref checks, read-only Azure preflight, and Kustomize namespace/static
 app-node pool exist. Application workloads, Foundry deployment, and bootstrap
@@ -133,7 +137,7 @@ targets** (the next step in Guided setup):
    `AZURE_RESOURCE_GROUP` in the selected azd environment for later runs.
 5. Use **Select locations** to choose application and AI regions from the EU
    policy list. Saved choices are suggested on your next visit; initial choices
-   default to `swedencentral` for the application and `switzerlandnorth` for AI.
+   default to `swedencentral` for both application and AI independently.
    Confirm to save `AZURE_LOCATION` and
    `AZURE_AI_LOCATION` to the selected azd environment. No Azure resource is
    changed. The AI region is reserved for future configuration; AI deployment
@@ -716,16 +720,16 @@ After provisioning, it verifies the completed module
 deployments and queries their resource IDs for existence/provisioning state.
 Failed or incomplete validation stops the lifecycle with a nonzero exit.
 
-The default application region (`--location`) is Sweden Central. The separate
-AI region defaults to Switzerland North. Saved azd values, shell settings and
-explicit options take precedence over these defaults.
+The application region (`--location`) and the separate AI region each default
+to Sweden Central. Saved azd values, shell settings and explicit options take
+precedence over these defaults.
 
 For the tested subscription, a 2026-12-07 read-only check found no unrestricted
 small D/E-series app node in Switzerland North. Sweden Central listed the
 configured node and had quota for it; this does not guarantee allocation or
-adequate system-node/surge capacity. Switzerland North remained a candidate
-for the separate AI region. See the [regional evidence and application
-decisions](.azure/deployment-plan.md#2026-12-07-regional-and-application-research).
+adequate system-node/surge capacity. See the
+[regional evidence and application decisions](.azure/deployment-plan.md#2026-12-07-regional-and-application-research)
+and the newer [AI model review](docs/foundry-deployment-plan.md#2-evidence-and-gaps).
 
 For an infrastructure smoke test, select an azd environment and set its
 subscription and tenant as above. Select a

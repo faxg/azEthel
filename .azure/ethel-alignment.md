@@ -38,16 +38,16 @@ concurrency or availability baseline.
 
 ## Best-effort decisions for the next test
 
-- For the tested subscription, use Sweden Central for the infrastructure-only
-  smoke test and retain Switzerland North as the first AI-region candidate;
-  the [regional research](deployment-plan.md#2026-12-07-regional-and-application-research)
-  records availability, quotas and limitations. The shared application default
-  is Sweden Central; verify each operator's availability and quota separately.
+- For the tested subscription, use Sweden Central as the application and AI
+  region defaults, independently configurable. The
+  [regional research](deployment-plan.md#2026-12-07-regional-and-application-research)
+  records historical constraints; the [AI model review](../docs/foundry-deployment-plan.md#2-evidence-and-gaps)
+  contains newer model evidence. Verify each operator's availability and quota.
 - Start the future demonstrator catalog from the pinned public example's
   `ethz` tenant and `ada3_large` embedding space, and the pinned public
-  derivation registry's extraction/chunking/embedding profiles. Regional
-  GPT-4.1 mini is a cost-conscious candidate, not a verified replacement for
-  ETHEL's reasoning deployment; validate the exact APIs, file inputs and
+  derivation registry's extraction/chunking/embedding profiles. Start with the
+  newer Sweden Central inference candidate in the AI plan, not an assumed
+  replacement for ETHEL's deployment; validate exact APIs, file inputs and
   model-specific parameters before using it.
 - The Flow migration uses a 3072-dimensional half-precision HNSW expression
   index. Allowlist `vector` and verify the extension and migration on the

@@ -417,8 +417,7 @@ STUB
   [ "$status" -eq 0 ]
   [[ "$output" == *'Locations saved.'* && "$output" != *'AI deployment is not implemented.'* ]]
   jq -e '.targets.AZURE_LOCATION=="northeurope" and .targets.AZURE_AI_LOCATION=="francecentral"' "$MENU_STATE"
-  [ "$(grep -c '^region suggestion=swedencentral$' "$TOOL_LOG")" -eq 1 ]
-  [ "$(grep -c '^region suggestion=switzerlandnorth$' "$TOOL_LOG")" -eq 1 ]
+  [ "$(grep -c '^region suggestion=swedencentral$' "$TOOL_LOG")" -eq 2 ]
   ! grep -Eq '^az group create|^az account set|provision' "$TOOL_LOG"
   run "$CLI" diagnose --output json
   [ "$status" -eq 1 ]

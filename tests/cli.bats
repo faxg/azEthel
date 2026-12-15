@@ -210,7 +210,7 @@ STUB
     declare -A overrides=([POSTGRES_VERSION]=19)
     settings_load
     [[ "${settings[AKS_KUBERNETES_VERSION]}" == 1.37 && "${setting_sources[AKS_KUBERNETES_VERSION]}" == default ]]
-    [[ "${setting_defaults[AZURE_LOCATION]}" == swedencentral && "${settings[AZURE_AI_LOCATION]}" == switzerlandnorth ]]
+    [[ "${setting_defaults[AZURE_LOCATION]}" == swedencentral && "${settings[AZURE_AI_LOCATION]}" == swedencentral ]]
     [[ "${setting_sources[AZURE_AI_LOCATION]}" == default ]]
     [[ "${settings[AZURE_LOCATION]}" == northeurope && "${setting_sources[AZURE_LOCATION]}" == environment ]]
     [[ "${settings[POSTGRES_VERSION]}" == 19 && "${setting_sources[POSTGRES_VERSION]}" == option ]]

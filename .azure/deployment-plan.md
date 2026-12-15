@@ -14,7 +14,7 @@
 > **Lifecycle:** Bash + Gum CLI, `azd` and clean Bicep, with Kustomize for workloads
 > **ETHEL alignment:** See the [open questions and deviations log](ethel-alignment.md).
 
-Application region defaults to Sweden Central; AI region defaults to Switzerland North.
+Application and AI regions each default to Sweden Central; either can be changed.
 The default application node is `Standard_D2as_v6` (2 vCPUs / 8 GiB). It was
 restricted in Switzerland North for the tested subscription. Verify SKU
 availability and quota in the selected region before provisioning. CLI operations use
@@ -150,9 +150,10 @@ neither guarantees allocation.
   candidate (0/50 quota units). These are candidates, not an implemented
   selection or proof of deployability, exact API/file compatibility, or
   sufficient throughput. Sweden Central also listed these models and EU
-  Data Zone options. Prefer Switzerland North independently of the app region
-  when the selected model, deployment type and quota satisfy the actual
-  contract. Avoid global processing for the default residency profile.
+  Data Zone options. This is historical evidence; the updated
+  [Sweden Central model review](../docs/foundry-deployment-plan.md#2-evidence-and-gaps)
+  supersedes the former Switzerland North preference. Avoid global processing
+  for the default residency profile.
 - **Residency:** [Microsoft's deployment-type guidance](https://learn.microsoft.com/azure/foundry/foundry-models/concepts/deployment-types)
   describes `Standard` processing within the selected Azure **geography**,
   potentially across its regions; it does not guarantee a single region.
@@ -943,6 +944,11 @@ truth.
 
 ## 7. Foundry Deployment Modes
 
+The [Foundry implementation plan](../docs/foundry-deployment-plan.md) adds source-backed
+model/API contracts, a 2026-12-15 read-only Azure snapshot, private AKS
+connectivity, credential delivery, lifecycle integration and acceptance gates.
+It is a proposal, not an implemented deployment or authorization to provision.
+
 `AZURE_AI_MODE`:
 
 | Mode | Behavior |
@@ -987,7 +993,7 @@ chat-completions call is not an adequate proxy.
 |---|---|---|
 | `AZURE_ENV_NAME` | chosen by operator | Drives globally unique names |
 | `AZURE_LOCATION` | `swedencentral` | Must be in the maintained EU Data Boundary allowlist; existing azd settings can override the default |
-| `AZURE_AI_LOCATION` | `switzerlandnorth` | Existing azd settings can override the default; model availability and quota must be verified |
+| `AZURE_AI_LOCATION` | `swedencentral` | Independently configurable; existing azd settings override the default; verify model availability and quota |
 | `ETHELAPP_SOURCE_URL` | canonical GitLab URL | Public source |
 | `ETHELAPP_SOURCE_REF` | Pinned App tag in §1 | Branch, tag, or SHA |
 | `ETHELFLOW_SOURCE_URL` | canonical GitLab URL | Public source |

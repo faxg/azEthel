@@ -7,7 +7,7 @@
   },
   "data": {
     "DEFAULT_AZURE_LOCATION": "swedencentral",
-    "DEFAULT_AZURE_AI_LOCATION": "switzerlandnorth",
+    "DEFAULT_AZURE_AI_LOCATION": "swedencentral",
     "DEFAULT_AKS_KUBERNETES_VERSION": "1.36",
     "DEFAULT_POSTGRES_VERSION": "16",
     "DEFAULT_POSTGRES_SKU_NAME": "Standard_D2s_v3",
