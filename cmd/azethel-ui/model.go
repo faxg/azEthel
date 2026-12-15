@@ -130,7 +130,7 @@ func (m *model) startTask(id string) tea.Cmd {
 			m.content = "Run Check readiness successfully in this UI session before provisioning.\nChanging login, targets or locations invalidates the previous preflight."
 			return nil
 		}
-		m.openForm(prompt{Kind: "confirm", Title: "Create billable Azure infrastructure and grant AKS cluster-admin access to the configured identity (default: deployer)? Applications will NOT be deployed.",
+		m.openForm(prompt{Kind: "confirm", Title: "Create billable Azure infrastructure and grant AKS cluster-admin access to the configured identity (default: deployer)? If needed, grant the deployer Key Vault Secrets Officer on this deployment's vault only. Applications will NOT be deployed.",
 			Choices: []choice{{"Cancel", ""}, {"Provision billable infrastructure", "yes"}}},
 			func(value string) tea.Cmd {
 				if value != "yes" {

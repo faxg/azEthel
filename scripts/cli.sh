@@ -52,8 +52,9 @@ HELP
         if [[ "$command_name" == provision ]]; then
           printf '    --create-resource-group         Reuse the saved group; create rg-<prefix>-<unique> for a new lifetime\n'
           printf '    --project-prefix PREFIX         Prefix for a new lifetime only (default: ethel; existing targets unchanged)\n'
-          printf '    --yes                           Confirm billable infrastructure and the AKS cluster-admin grant\n'
-          printf '    --fix-key-vault-access          Repair this identity\x27s vault-scoped secret permissions after an authorization denial\n'
+          printf '    --yes                           Confirm provisioning, including AKS admin and any needed Key Vault access grant\n'
+          printf '    --fix-key-vault-access=false    Disable automatic Key Vault RBAC repair for the deployer\n'
+          printf '    --fix-key-vault-access          Also allow repair on a legacy access-policy vault\n'
           printf '\nWithout --create-resource-group, provision requires an existing selected resource group.\n'
           printf '\nProvision saves settings, validates and deploys Foundry, models, private DNS/endpoint, AKS and optional PostgreSQL. It syncs the account key to Key Vault; application workloads are not deployed.\n'
         else
@@ -99,7 +100,7 @@ HELP
 cli_parse() {
   command_name='' output=text help=false no_progress=false verbose=false
   check_refs=false check_azure=false managed_domain=false
-  skip_postgres=false skip_postgres_set=false yes=false deployed=false purge=false fix_key_vault_access=false
+  skip_postgres=false skip_postgres_set=false yes=false deployed=false purge=false fix_key_vault_access=auto
   create_resource_group=false
   app_ref_set=false flow_ref_set=false app_ref='' flow_ref=''
   declare -gA overrides=()

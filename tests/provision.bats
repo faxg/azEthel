@@ -168,7 +168,8 @@ case "$*" in
     printf '%s\n' "${DELETED_VAULTS:-[]}" ;;
   'keyvault purge '*) [[ "${FAIL_PURGE:-}" != true ]] ;;
   'keyvault show '*)
-    jq -n --arg rbac "${VAULT_RBAC:-true}" '{id:"/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.KeyVault/vaults/kv-fixture",rbac:($rbac=="true")}' ;;
+    jq -n --arg rbac "${VAULT_RBAC:-true}" --arg group "${VAULT_RESOURCE_GROUP:-$(jq -r '.AZURE_RESOURCE_GROUP' "$AZD_STATE")}" \
+      '{id:"/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/\($group)/providers/Microsoft.KeyVault/vaults/kv-fixture",rbac:($rbac=="true")}' ;;
   'role assignment create '*)
     [[ "${FAIL_ROLE_ASSIGNMENT:-}" != true ]] || { printf 'AuthorizationFailed: roleAssignments/write denied\n' >&2; exit 7; }
     touch "$ROLE_ASSIGNED"
@@ -179,7 +180,9 @@ case "$*" in
   'cognitiveservices account keys list '*)
     printf '{"key1":"fixture-model-api-key","key2":"unused-model-api-key"}\n' ;;
   'keyvault secret list '*)
-    if [[ "${FAIL_METADATA:-}" == true && ! -f "$ROLE_ASSIGNED" ]]; then
+    if [[ "${FAIL_METADATA:-}" == true && ( ! -f "$ROLE_ASSIGNED" ||
+      ( "${DELAY_VAULT_GRANT:-}" == true && ! -f "$TEST_ROOT/propagation-checked" ) ) ]]; then
+      if [[ -f "$ROLE_ASSIGNED" ]]; then touch "$TEST_ROOT/propagation-checked"; fi
       printf '%s\n' "${METADATA_ERROR:-ForbiddenByRbac: secrets/list permission is missing}" >&2
       exit 7
     fi
@@ -647,8 +650,9 @@ STUB
   '
 }
 
-@test "provision applies defaults and orders dependencies secret storage and PostgreSQL internally" {
+@test "provision applies defaults and orders dependencies vault access secret storage and PostgreSQL internally" {
   export AZURE_RESOURCE_GROUP=rg-stale AZURE_SUBSCRIPTION_ID=stale AZURE_TENANT_ID=stale
+  export FAIL_METADATA=true
   run "$CLI" provision --yes --no-progress --verbose
   [ "$status" -eq 0 ]
   [[ "$output" == *'Applications were not deployed.'* ]]
@@ -670,8 +674,9 @@ STUB
     .parameters.inferenceCapacity.value == 10' "$TEST_ROOT/validated-parameters.json"
   [ "$(grep '^provision phase=' "$TOOL_LOG")" = "$(printf 'provision phase=false\nprovision phase=true')" ]
   awk '/az deployment group validate/ { validate=NR } /azd env set AZURE_LOCATION/ { save=NR }
-    /phase=false/ { core=NR } /az keyvault secret set .*--name postgres-admin-password/ { secret=NR } /phase=true/ { pg=NR }
-    END { exit !(validate && validate < save && save < core && core < secret && secret < pg) }' "$TOOL_LOG"
+    /phase=false/ { core=NR } /az role assignment create/ { grant=NR }
+    /az keyvault secret set .*--name postgres-admin-password/ { secret=NR } /phase=true/ { pg=NR }
+    END { exit !(validate && validate < save && save < core && core < grant && grant < secret && secret < pg) }' "$TOOL_LOG"
   [ -s "$VAULT_SECRET" ]
   [[ "$(cat "$VAULT_SECRET")" == Az9!* ]]
   [ "$(cat "$AI_VAULT_SECRET")" = fixture-model-api-key ]
@@ -688,7 +693,7 @@ STUB
   [ "$status" -eq 0 ]
   [[ "$output" == *'Provisioning infrastructure including PostgreSQL'* && "$output" != *'|  - '* ]]
   cmp "$VAULT_SECRET" "$TEST_ROOT/original-secret"
-  ! grep -q 'keyvault secret set\|phase=false' "$TOOL_LOG"
+  ! grep -Eq 'role assignment create|keyvault secret set|phase=false' "$TOOL_LOG"
   [ "$(grep -c '^provision phase=true$' "$TOOL_LOG")" -eq 1 ]
   jq -e '.POSTGRES_SKU_NAME == "Standard_D4s_v3"' "$AZD_STATE"
 }
@@ -1003,7 +1008,7 @@ SCRIPT
 
 @test "deployed validation does not treat an interrupted PostgreSQL deployment as skipped" {
   export FAIL_METADATA=true FAIL_DEPLOYED_MODULE=postgres
-  run "$CLI" provision --yes --no-progress
+  run "$CLI" provision --yes --no-progress --fix-key-vault-access=false
   [ "$status" -eq 1 ]
   [[ "$output" == *'denied secret-metadata access'* ]]
   jq -e '.PROVISION_POSTGRES == "true"' "$AZD_STATE"
@@ -1148,38 +1153,51 @@ STUB
   ! grep -q '^azd env set\|^azd provision' "$TOOL_LOG"
 }
 
-@test "existing vault metadata access is checked before provisioning mutations" {
+@test "disabling vault repair stops on metadata denial before any mutations" {
   jq '.KEY_VAULT_NAME="kv-fixture"' "$AZD_STATE" >"$AZD_STATE.next"
   mv "$AZD_STATE.next" "$AZD_STATE"
   export FAIL_METADATA=true
 
-  run "$CLI" provision --yes
+  run "$CLI" provision --yes --fix-key-vault-access=false
 
   [ "$status" -eq 1 ]
-  [[ "$output" == *'Key Vault kv-fixture denied secret-metadata access'* && "$output" == *'--fix-key-vault-access'* ]]
+  [[ "$output" == *'Key Vault kv-fixture denied secret-metadata access'* && "$output" == *'Omit --fix-key-vault-access=false'* ]]
   grep -q '^az keyvault secret list ' "$TOOL_LOG"
-  ! grep -Eq '^az group create|^az deployment group (create|start)|^az provider register|^azd env set|^azd provision' "$TOOL_LOG"
+  ! grep -Eq '^az (role assignment create|keyvault set-policy|group create|deployment group (create|start)|provider register)|^azd (env set|provision)' "$TOOL_LOG"
   [ ! -e "$VAULT_SECRET" ]
 }
 
-@test "opt-in Key Vault RBAC repair grants access only to the provisioning identity and vault" {
-  jq '.KEY_VAULT_NAME="kv-fixture"' "$AZD_STATE" >"$AZD_STATE.next"
+@test "default Key Vault RBAC repair uses the deployer rather than the AKS admin and waits for access" {
+  jq '.KEY_VAULT_NAME="kv-fixture" | .AKS_CLUSTER_ADMIN_PRINCIPAL_ID="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"' "$AZD_STATE" >"$AZD_STATE.next"
   mv "$AZD_STATE.next" "$AZD_STATE"
-  export FAIL_METADATA=true
+  export FAIL_METADATA=true DELAY_VAULT_GRANT=true
+  cat >"$TOOLS/sleep" <<'STUB'
+#!/usr/bin/env bash
+printf 'sleep %s\n' "$*" >>"$TOOL_LOG"
+STUB
+  chmod +x "$TOOLS/sleep"
 
-  run "$CLI" provision --yes --fix-key-vault-access
+  run "$CLI" provision --yes
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *'Key Vault access repaired for provisioning identity 33333333-3333-3333-3333-333333333333'* ]]
-  grep -q '^az role assignment create --assignee-object-id 33333333-3333-3333-3333-333333333333 --assignee-principal-type User --role Key Vault Secrets Officer --scope /subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.KeyVault/vaults/kv-fixture ' "$TOOL_LOG"
-  [ "$(grep -c '^az keyvault secret list ' "$TOOL_LOG")" -eq 2 ]
+  [[ "$output" == *'Waiting for Key Vault permissions to propagate'*'Key Vault access repaired for provisioning identity 33333333-3333-3333-3333-333333333333'* ]]
+  role_command=$(grep '^az role assignment create ' "$TOOL_LOG")
+  [[ "$role_command" == "az role assignment create --assignee-object-id 33333333-3333-3333-3333-333333333333 --assignee-principal-type User --role Key Vault Secrets Officer --scope /subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.KeyVault/vaults/kv-fixture --subscription 11111111-1111-1111-1111-111111111111 --output json --only-show-errors" ]]
+  awk '/^az role assignment create/ { grant=NR } /^sleep / { wait=NR }
+    /^az keyvault secret list/ { last_check=NR } /^azd provision/ { deploy=NR }
+    END { exit !(grant && grant < wait && wait < last_check && last_check < deploy) }' "$TOOL_LOG"
   [ -s "$VAULT_SECRET" ]
 }
 
-@test "opt-in Key Vault access-policy repair grants only secret get list and set" {
+@test "legacy Key Vault access-policy repair still requires opt-in and grants only secret get list and set" {
   jq '.KEY_VAULT_NAME="kv-fixture"' "$AZD_STATE" >"$AZD_STATE.next"
   mv "$AZD_STATE.next" "$AZD_STATE"
-  export FAIL_METADATA=true VAULT_RBAC=false
+  export FAIL_METADATA=true VAULT_RBAC=false METADATA_ERROR='The user does not have secrets list permission on key vault'
+
+  run "$CLI" provision --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'For this access-policy vault, opt in with --fix-key-vault-access'* ]]
+  ! grep -Eq '^az (role assignment create|keyvault set-policy)|^azd (env set|provision)' "$TOOL_LOG"
 
   run "$CLI" provision --yes --fix-key-vault-access
 
@@ -1194,7 +1212,7 @@ STUB
   mv "$AZD_STATE.next" "$AZD_STATE"
   export FAIL_METADATA=true METADATA_ERROR='ForbiddenByFirewall: client address is not authorized'
 
-  run "$CLI" provision --yes --fix-key-vault-access
+  run "$CLI" provision --yes
 
   [ "$status" -eq 1 ]
   [[ "$output" == *"rejected this machine's network path"* && "$output" == *'RBAC changes will not fix a network denial'* ]]
@@ -1202,16 +1220,35 @@ STUB
   [ ! -e "$VAULT_SECRET" ]
 }
 
-@test "Key Vault repair flag requires explicit non-interactive confirmation" {
+@test "default Key Vault repair requires confirmation before granting access" {
   jq '.KEY_VAULT_NAME="kv-fixture"' "$AZD_STATE" >"$AZD_STATE.next"
   mv "$AZD_STATE.next" "$AZD_STATE"
   export FAIL_METADATA=true
 
-  run "$CLI" provision --fix-key-vault-access
+  run "$CLI" provision
 
   [ "$status" -eq 2 ]
-  [[ "$output" == *'rerun with --fix-key-vault-access --yes to confirm'* ]]
-  ! grep -q '^az role assignment create\|^az keyvault set-policy ' "$TOOL_LOG"
+  [[ "$output" == *'grants Key Vault Secrets Officer at this vault only'*'rerun with --yes to confirm'* ]]
+
+  setup_target_prompts
+  export CONFIRM_TARGETS=false
+  run env TERM=xterm-256color script -qec '"$CLI" provision --no-progress' /dev/null
+  [ "$status" -eq 130 ]
+  grep -Fq 'Grant provisioning identity 33333333-3333-3333-3333-333333333333 secret access on Key Vault kv-fixture' "$PROMPT_LOG"
+  ! grep -Eq '^az (role assignment create|keyvault set-policy)|^azd provision' "$TOOL_LOG"
+  [ ! -e "$VAULT_SECRET" ]
+}
+
+@test "default Key Vault repair refuses to grant permissions outside the selected group" {
+  jq '.KEY_VAULT_NAME="kv-fixture"' "$AZD_STATE" >"$AZD_STATE.next"
+  mv "$AZD_STATE.next" "$AZD_STATE"
+  export FAIL_METADATA=true VAULT_RESOURCE_GROUP=rg-other
+
+  run "$CLI" provision --yes
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Key Vault kv-fixture is not in the selected resource group rg-fixture'* ]]
+  ! grep -Eq '^az (role assignment create|keyvault set-policy)|^azd (env set|provision)' "$TOOL_LOG"
   [ ! -e "$VAULT_SECRET" ]
 }
 
@@ -1365,10 +1402,10 @@ STUB
   ! grep -q 'keyvault secret\|phase=true' "$TOOL_LOG"
   unset FAIL_PROVISION
   : >"$TOOL_LOG"
-  export FAIL_METADATA=true
+  export FAIL_METADATA=true FAIL_ROLE_ASSIGNMENT=true
   run "$CLI" provision --yes
   [ "$status" -eq 1 ]
-  [[ "$output" == *'Key Vault Secrets Officer'* ]]
+  [[ "$output" == *'Could not assign Key Vault Secrets Officer'*'Have an administrator'* ]]
   [ ! -e "$VAULT_SECRET" ]
   ! grep -q 'keyvault secret set\|phase=true' "$TOOL_LOG"
 }

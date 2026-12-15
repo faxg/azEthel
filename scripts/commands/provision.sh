@@ -159,7 +159,7 @@ provision_clear_outputs() {
 provision_vault_failure_kind() {
   if grep -Eiq 'ForbiddenByFirewall|ForbiddenByConnection|network.*(denied|blocked)|client address.*not authorized|public network access|private endpoint' "$work/command.err"; then
     printf '%s' network
-  elif grep -Eiq 'ForbiddenByRbac|AuthorizationFailed|not authorized to perform action|does not have.*permission|AccessDenied|HTTP.?403' "$work/command.err"; then
+  elif grep -Eiq 'ForbiddenByRbac|AuthorizationFailed|not authorized to perform action|does not have.*permission|AccessDenied' "$work/command.err"; then
     printf '%s' authorization
   elif grep -Eiq 'VaultNotFound|ResourceNotFound|could not be found|was not found' "$work/command.err"; then
     printf '%s' missing
@@ -181,55 +181,72 @@ provision_load_vault_details() {
 
 provision_confirm_vault_access_repair() {
   local vault=$1 mode=$2
-  [[ "$fix_key_vault_access" == true ]] || return 1
+  local prompt="Grant provisioning identity $deployer_id secret access on Key Vault $vault ($mode)?"
   if [[ "$yes" == true ]]; then return 0; fi
   [[ "$rich" == true && -t 0 ]] ||
-    die 2 "Key Vault access repair changes vault permissions. Review the target, then rerun with --fix-key-vault-access --yes to confirm."
-  gum confirm "Grant the provisioning identity secret access on Key Vault $vault ($mode)?" || exit 130
+    die 2 "$prompt Run interactively or rerun with --yes to confirm."
+  gum confirm "$prompt" || exit 130
 }
 
 provision_try_fix_vault_access() {
-  local vault=$1 failure_kind=$2 subject=${3:-'PostgreSQL password'} principal_id mode role_scope
+  local vault=$1 failure_kind=$2 subject=${3:-'PostgreSQL password'} mode role_scope expected_scope delay
   local RUN_TITLE='Repairing Key Vault secret access'
-  [[ "$fix_key_vault_access" == true && "$failure_kind" == authorization ]] || return 1
+  [[ "$command_name" == provision && "$fix_key_vault_access" != false && "$failure_kind" == authorization ]] || return 1
   provision_load_vault_details "$vault" ||
-    die 1 "Key Vault denied secret access, and its authorization mode could not be inspected. Verify the vault name, subscription, and control-plane read access; no password was generated or replaced."
-  principal_id=$(jq -r '.oid // empty' "$work/diagnose-az-principal.json")
-  [[ "$principal_id" =~ ^[0-9a-fA-F-]{36}$ ]] ||
-    die 1 "Cannot identify the verified provisioning principal for Key Vault repair. No permissions or password were changed."
+    die 1 "Key Vault denied secret access, and its authorization mode could not be inspected. Verify the vault name, subscription, and control-plane read access; no $subject was generated or replaced."
   [[ -n "$provisioning_principal_type" ]] ||
-    die 1 "Cannot determine whether the provisioning identity is a user or service principal; refusing to change Key Vault permissions. No permissions or password were changed."
+    die 1 "Cannot determine whether the provisioning identity is a user or service principal; refusing to change Key Vault permissions. No permissions or secret values were changed."
   role_scope=$(jq -r '.id' "$work/provision-vault.json")
+  expected_scope="/subscriptions/$subscription/resourceGroups/${env_values[AZURE_RESOURCE_GROUP]}/providers/Microsoft.KeyVault/vaults/$vault"
+  [[ "${role_scope,,}" == "${expected_scope,,}" ]] ||
+    die 1 "Key Vault $vault is not in the selected resource group ${env_values[AZURE_RESOURCE_GROUP]}; refusing to repair permissions. Check the saved Key Vault and deployment target. No permissions or secret values were changed."
   if jq -e '.rbac == true' "$work/provision-vault.json" >/dev/null; then
     mode='Azure RBAC; grants Key Vault Secrets Officer at this vault only'
     provision_confirm_vault_access_repair "$vault" "$mode"
     if ! run_capture "$work/provision-role-assignment.json" 90 az role assignment create \
-      --assignee-object-id "$principal_id" --assignee-principal-type "$provisioning_principal_type" \
+      --assignee-object-id "$deployer_id" --assignee-principal-type "$provisioning_principal_type" \
       --role 'Key Vault Secrets Officer' --scope "$role_scope" \
       --subscription "$subscription" --output json --only-show-errors; then
-      die 1 "Could not assign Key Vault Secrets Officer to provisioning identity $principal_id. An administrator must grant role-assignment write permission at $role_scope and apply the vault-scoped role; no $subject was generated or replaced."
+      die 1 "Could not assign Key Vault Secrets Officer to provisioning identity $deployer_id. Have an administrator with role-assignment write permission grant that role to this identity at $role_scope; no $subject was generated or replaced."
     fi
   else
+    [[ "$fix_key_vault_access" == true ]] || return 1
     mode='Key Vault access policy; grants secret get, list, and set at this vault only'
     provision_confirm_vault_access_repair "$vault" "$mode"
     if ! run_capture "$work/provision-access-policy.json" 90 az keyvault set-policy --subscription "$subscription" \
-      --name "$vault" --object-id "$principal_id" --secret-permissions get list set --output none --only-show-errors; then
-      die 1 "Could not update the Key Vault access policy for provisioning identity $principal_id. An administrator must be allowed to update this vault's access policies; no $subject was generated or replaced."
+      --name "$vault" --object-id "$deployer_id" --secret-permissions get list set --output none --only-show-errors; then
+      die 1 "Could not update the Key Vault access policy for provisioning identity $deployer_id. Have an administrator grant secret get, list, and set access on this vault; no $subject was generated or replaced."
     fi
   fi
-  if ! run_capture "$work/provision-secrets.json" 60 az keyvault secret list \
-    --subscription "$subscription" --vault-name "$vault" --output json --only-show-errors; then
-    if [[ "$(provision_vault_failure_kind)" == network ]]; then
-      die 1 "The vault permission repair was applied, but Key Vault network access still blocks this machine. Check the vault firewall/private endpoint and rerun from an allowed network; no password was generated or replaced."
+  for delay in 0 5 10 20 40 60; do
+    if (( delay > 0 )); then
+      if (( delay == 5 )); then
+        printf 'Waiting for Key Vault permissions to propagate...\n' >&2
+      fi
+      RUN_TITLE='Waiting for Key Vault permissions to propagate' \
+        run_capture "$work/provision-vault-wait.out" "$((delay + 5))" sleep "$delay" ||
+        die 1 "The vault permission repair was applied, but the propagation wait failed: $RUN_ERROR"
     fi
-    die 1 "The vault permission repair was applied, but secret listing is still denied. Access changes can take several minutes to propagate; rerun ./azethel provision --create-resource-group --location ${settings[AZURE_LOCATION]} after propagation. No password was generated or replaced."
-  fi
-  printf 'Key Vault access repaired for provisioning identity %s (%s).\n' "$principal_id" "$mode"
+    if RUN_TITLE='Verifying Key Vault secret access' run_capture "$work/provision-secrets.json" 60 az keyvault secret list \
+      --subscription "$subscription" --vault-name "$vault" --output json --only-show-errors; then
+      printf 'Key Vault access repaired for provisioning identity %s (%s).\n' "$deployer_id" "$mode"
+      return 0
+    fi
+    case "$(provision_vault_failure_kind)" in
+      authorization) ;;
+      network)
+        die 1 "The vault permission repair was applied, but Key Vault network access still blocks this machine. Check the vault firewall/private endpoint and rerun from an allowed network; no $subject was generated or replaced."
+        ;;
+      *)
+        die 1 "The vault permission repair was applied, but secret access could not be verified: $RUN_ERROR No $subject was generated or replaced."
+        ;;
+    esac
+  done
+  die 1 "The vault permission repair was applied, but secret listing is still denied. Retry ./azethel provision in the same environment after propagation. If access remains denied, have an administrator check for deny assignments or other restrictions; no $subject was generated or replaced."
 }
 
 provision_vault_access_failure() {
-  local vault=$1 failure_kind=$2 subject=${3:-'PostgreSQL password'} principal_id guidance
-  principal_id=$(jq -r '.oid // "the verified provisioning identity"' "$work/diagnose-az-principal.json")
+  local vault=$1 failure_kind=$2 subject=${3:-'PostgreSQL password'} guidance
   case "$failure_kind" in
     network)
       die 1 "Key Vault $vault rejected this machine's network path. Check the vault firewall, public-network setting, private endpoint, and DNS; retry from an allowed network. RBAC changes will not fix a network denial. No $subject was generated or replaced."
@@ -237,14 +254,14 @@ provision_vault_access_failure() {
     authorization)
       if provision_load_vault_details "$vault"; then
         if jq -e '.rbac == true' "$work/provision-vault.json" >/dev/null; then
-          guidance="For this Azure RBAC vault, an administrator can run: az role assignment create --assignee-object-id $principal_id --assignee-principal-type $provisioning_principal_type --role 'Key Vault Secrets Officer' --scope \"\$(az keyvault show --name $vault --subscription $subscription --query id -o tsv)\"."
+          guidance="Omit --fix-key-vault-access=false to allow the vault-scoped repair, or have an administrator run: az role assignment create --assignee-object-id $deployer_id --assignee-principal-type $provisioning_principal_type --role 'Key Vault Secrets Officer' --scope \"\$(az keyvault show --name $vault --subscription $subscription --query id -o tsv)\"."
         else
-          guidance="For this access-policy vault, an administrator can run: az keyvault set-policy --name $vault --subscription $subscription --object-id $principal_id --secret-permissions get list set."
+          guidance="For this access-policy vault, opt in with --fix-key-vault-access and confirm, or have an administrator grant secret get, list, and set access on this vault."
         fi
       else
         guidance="Have an administrator verify this identity has secret list/get/set access on the vault and can read the vault's authorization settings."
       fi
-      die 1 "Key Vault $vault denied secret-metadata access for provisioning identity $principal_id. $guidance To let azethel apply the vault-scoped repair, rerun with --fix-key-vault-access (and --yes in non-interactive use). No $subject was generated or replaced."
+      die 1 "Key Vault $vault denied secret-metadata access for provisioning identity $deployer_id. $guidance No $subject was generated or replaced."
       ;;
     missing)
       die 1 "Key Vault $vault was not found in the selected subscription. Verify the selected target; to start fresh, review and finish this lifetime with ./azethel deprovision, then use ./azethel provision --create-resource-group. No $subject was generated or replaced."
@@ -349,7 +366,7 @@ provision_sync_ai_provider_key() {
     failure_kind=$(provision_vault_failure_kind)
     if [[ "$failure_kind" != authorization ]] ||
       ! provision_try_fix_vault_access "$vault" "$failure_kind" 'AI provider key'; then
-      die 1 "Could not store the Foundry API key in Key Vault. Confirm this identity has secret set permission or rerun with --fix-key-vault-access; the key was not written to azd settings or logs."
+      die 1 "Could not store the Foundry API key in Key Vault. Confirm this identity has secret set permission; the key was not written to azd settings or logs."
     fi
     run_capture "$work/ai-secret-set.json" 60 az keyvault secret set \
       --subscription "$subscription" --vault-name "$vault" --name ai-provider-api-key \
@@ -664,6 +681,7 @@ command_provision() {
     provision_select_group
     if [[ "$group_missing" == true ]]; then
       reference=''
+      vault=''
       env_values[KEY_VAULT_NAME]=''
       env_values[POSTGRES_ADMIN_PASSWORD]=''
     fi

@@ -934,19 +934,19 @@ passthrough remains unchanged for advanced lifecycle operations;
 deployment phase.
 
 The provisioning identity needs resource/role-assignment permissions plus
-Key Vault secret list/get/set access (for example **Key Vault Secrets Officer**
-at the vault scope). When an existing vault is configured, provision checks
-secret-list access before deployment mutations. A confirmed-absent group starts
-with fresh deployment outputs rather than querying its former vault. For a confirmed RBAC or
-access-policy denial, `--fix-key-vault-access` can opt in to a vault-scoped
-repair for the verified provisioning identity; combine it with `--yes` for a
-noninteractive run. The RBAC repair assigns **Key Vault Secrets Officer** at
-that vault only; the access-policy repair grants only secret get/list/set.
-Automatic repair requires permission to change the vault's authorization.
-Firewall/private-endpoint failures are never auto-fixed; the error explains
-that the request must be retried from an allowed network. Without the opt-in,
-the command reports the authorization mode and a manual repair command. No
-password is generated or replaced until secret metadata can be read.
+Key Vault secret list/get/set access. Provision checks a configured vault
+before deploying infrastructure, or checks a new vault once it exists. After
+an RBAC denial, `provision` offers to grant **Key Vault Secrets Officer** on the
+deployment's vault only to the **verified deployer**, not the AKS admin override,
+then retries while the grant propagates. No grant is made when access already
+works. `--yes` approves the repair in noninteractive runs; use
+`--fix-key-vault-access=false` to leave permissions unchanged. Updating a legacy
+vault access policy still requires `--fix-key-vault-access` explicitly.
+
+The repair requires permission to update the vault's authorization; otherwise
+an administrator must grant access. It never changes networking or repairs a
+vault outside the selected resource group. No password is generated or
+replaced until secret metadata can be read.
 Azure CLI, azd, an installed Bicep CLI, and OpenSSL are required.
 
 The password is generated in a private temporary file, sent to Key Vault

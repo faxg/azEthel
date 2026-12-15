@@ -23,6 +23,9 @@ func TestProvisionNeedsPreflightAndExplicitConsent(t *testing.T) {
 	if m.form == nil || m.formCursor != 0 || m.busy {
 		t.Fatal("provision did not default to an unconfirmed prompt")
 	}
+	if !strings.Contains(m.form.Title, "If needed, grant the deployer Key Vault Secrets Officer on this deployment's vault only") {
+		t.Fatal("provision prompt did not disclose the vault-scoped permission grant")
+	}
 	m.Update(key(tea.KeyEnter))
 	if m.busy || m.outcome != "Needs attention" {
 		t.Fatal("default confirmation started provisioning")

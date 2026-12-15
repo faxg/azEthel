@@ -30,6 +30,7 @@ setup() { setup_cli; }
   run "$CLI" provision --help
   [ "$status" -eq 0 ]
   [[ "$output" == *'rg-<prefix>-<unique>'* && "$output" == *'existing targets unchanged'* ]]
+  [[ "$output" == *'--fix-key-vault-access=false'*'Disable automatic Key Vault RBAC repair'* ]]
   run "$CLI" provision --recover-key-vault
   [ "$status" -eq 2 ]
   [[ "$output" == *'Unknown option'* ]]
