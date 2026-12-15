@@ -44,20 +44,7 @@ step_colors() {
 logo() {
   [[ "$logo_shown" == false ]] || return 0
   local tagline="$cli_version | AZURE WORKSPACE" label='Azure Dashboard'
-  if (( columns >= 50 )); then
-    gum style --foreground 81 --bold \
-      '+-------------------------------------+' \
-      '|            _____ _   _          _   |\' \
-      '|   __ _ ____| ____| |_| |__   ___| | | \' \
-      '|  / _` |_  /|  _| | __| '\''_ \ / _ \ | |  |' \
-      '| | (_| |/ / | |___| |_| | | |  __/ | |  |' \
-      '|  \__,_/___||_____|\__|_| |_|\___|_| |  |' \
-      '+-------------------------------------+  |' \
-      ' \                                     \ |' \
-      '  +-------------------------------------+'
-  else
-    gum style --foreground 81 --bold 'azEthel'
-  fi
+  gum style --foreground 81 --bold 'azEthel'
   if (( columns < ${#tagline} + 3 + ${#label} )); then tagline=$cli_version; fi
   if (( columns < ${#tagline} + 3 + ${#label} )); then label=Azure; fi
   printf '%s | \033]8;;https://portal.azure.com/#dashboard\033\\%s\033]8;;\033\\\n' "$tagline" "$label"

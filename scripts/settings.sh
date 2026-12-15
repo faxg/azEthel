@@ -36,7 +36,7 @@ settings_load() {
   declare -gA settings=() setting_sources=() env_values=()
   settings_defaults_load
   local -A azd_values=()
-  local -a allowed=("${setting_names[@]}" AZURE_ENV_NAME AZURE_SUBSCRIPTION_ID AZURE_TENANT_ID AZURE_RESOURCE_GROUP AZETHEL_PENDING_RESOURCE_GROUP KEY_VAULT_NAME PROVISION_POSTGRES POSTGRES_ADMIN_PASSWORD)
+  local -a allowed=("${setting_names[@]}" AZURE_ENV_NAME AZURE_SUBSCRIPTION_ID AZURE_TENANT_ID AZURE_RESOURCE_GROUP AZETHEL_PENDING_RESOURCE_GROUP KEY_VAULT_NAME PROVISION_POSTGRES POSTGRES_ADMIN_PASSWORD AKS_CLUSTER_ADMIN_PRINCIPAL_ID)
   local key line raw decoded has_azd=false known environment=${1:-}
   SETTINGS_ERROR=''
   command -v azd >/dev/null 2>&1 && has_azd=true
@@ -50,14 +50,16 @@ settings_load() {
   fi
   # With no selected environment, unqualified get-values can create one.
   if [[ -n "$environment" && -z "$SETTINGS_ERROR" ]]; then
-    if run_capture "$work/environment" 20 azd --cwd "$root" env get-values --environment "$environment" --no-prompt; then
+    if RUN_TITLE='Reading selected azd settings' run_capture "$work/environment" 20 \
+      azd --cwd "$root" env get-values --environment "$environment" --no-prompt; then
       while IFS= read -r line || [[ -n "$line" ]]; do
         [[ "$line" == *=* ]] || continue
         key=${line%%=*}
         known=false
         for raw in "${allowed[@]}"; do [[ "$raw" != "$key" ]] || known=true; done
         [[ "$known" == true ]] || continue
-        [[ ! ${env_values[$key]+present} ]] || continue
+        # Match azd's parameter lookup for the admin override: saved value, then process.
+        [[ ! ${env_values[$key]+present} || "$key" == AKS_CLUSTER_ADMIN_PRINCIPAL_ID ]] || continue
         raw=${line#*=}
         raw=${raw%$'\r'}
         if [[ "$raw" == \"* ]]; then
@@ -104,8 +106,16 @@ settings_write() {
     "$work/settings.records" >"$work/settings.json"
 }
 
+settings_check_cluster_admin_override() {
+  local object_id=${env_values[AKS_CLUSTER_ADMIN_PRINCIPAL_ID]-}
+  [[ -z "$object_id" || "$object_id" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]
+}
+
 settings_write_infrastructure_parameters() {
   local postgres=$1 destination=$2
+  local principal_id
+  principal_id=$(jq -er '.oid | strings | select(test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))' \
+    "$work/diagnose-az-principal.json") || return 1
   local pg_version=${settings[POSTGRES_VERSION]} sku=${settings[POSTGRES_SKU_NAME]} tier=${settings[POSTGRES_SKU_TIER]}
   if [[ "$postgres" == false ]]; then
     pg_version=${setting_defaults[POSTGRES_VERSION]}
@@ -114,10 +124,12 @@ settings_write_infrastructure_parameters() {
   fi
   jq -n --arg name "${env_values[AZURE_ENV_NAME]}" \
     --arg location "${settings[AZURE_LOCATION]}" --arg aks "${settings[AKS_KUBERNETES_VERSION]}" \
+    --arg principal_id "$principal_id" --arg admin_override "${env_values[AKS_CLUSTER_ADMIN_PRINCIPAL_ID]-}" \
     --arg pg_version "$pg_version" --arg sku "$sku" --arg tier "$tier" --arg pg "$postgres" '
       { "$schema":"https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
         contentVersion:"1.0.0.0", parameters:({
-          environmentName:$name, location:$location, kubernetesVersion:$aks,
+          environmentName:$name, location:$location, kubernetesVersion:$aks, clusterAdminPrincipalId:$principal_id,
+          clusterAdminPrincipalIdOverride:$admin_override,
           postgresVersion:$pg_version, postgresSkuName:$sku, postgresSkuTier:$tier,
           provisionPostgres:$pg,
           postgresAdminPassword:(if $pg == "true" then "PreviewOnly123!NotARealPassword" else "" end)

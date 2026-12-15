@@ -11,6 +11,15 @@ param location string
 @description('Explicit currently supported Kubernetes major.minor selected by the operator.')
 param kubernetesVersion string
 
+@description('Object ID of the current deployment identity, granted cluster-scoped Kubernetes administration.')
+@minLength(36)
+@maxLength(36)
+param clusterAdminPrincipalId string
+
+@description('Optional Entra object ID to grant AKS administration instead of the deployment identity.')
+@maxLength(36)
+param clusterAdminPrincipalIdOverride string = ''
+
 @description('Explicitly selected PostgreSQL version, SKU, and tier; no silent sizing default.')
 param postgresVersion string
 param postgresSkuName string
@@ -75,6 +84,7 @@ module aks 'modules/aks.bicep' = {
     clusterName: 'aks-${nameToken}'
     location: location
     kubernetesVersion: kubernetesVersion
+    clusterAdminPrincipalId: toLower(empty(clusterAdminPrincipalIdOverride) ? clusterAdminPrincipalId : clusterAdminPrincipalIdOverride)
     apiSubnetId: network.outputs.apiSubnetId
     systemSubnetId: network.outputs.systemSubnetId
     userSubnetId: network.outputs.userSubnetId

@@ -120,7 +120,7 @@ STUB
   [ "$status" -eq 1 ]
   [[ "$output" == *"$version | AZURE WORKSPACE | "$'\033]8;;https://portal.azure.com/#dashboard\033\\Azure Dashboard\033]8;;\033\\'* ]]
   plain=$(plain_terminal)
-  [[ "$plain" == *'_____ _   _'*'  +-------------------------------------+'* && "$plain" != *'Azure portal'* ]]
+  [[ "$plain" == *'azEthel'* && "$plain" != *'+-------------------------------------+'* && "$plain" != *'Azure portal'* ]]
   [[ "$plain" == *'PASS: '*' checks passed.'* ]]
   [[ "$plain" == *'│ Status'*'│ Check'*'│ Detail'* ]]
   [[ "$plain" == *'│ FAIL'*'application region'* ]]
@@ -541,7 +541,7 @@ STUB
   export TOOL_DELAY=0.15
   run env TERM=xterm-256color script -qec 'stty cols 80 rows 30; "$CLI" diagnose' /dev/null
   [ "$status" -eq 1 ]
-  [[ "$output" == *'Checking tools'* ]]
+  [[ "$output" == *'Checking local prerequisites'* ]]
   mkdir "$BATS_TEST_TMPDIR/runtime"
   export TMPDIR="$BATS_TEST_TMPDIR/runtime" TOOL_DELAY=5 CANCEL_PIDFILE="$BATS_TEST_TMPDIR/child.pid"
   run bash -c '{ sleep 0.4; printf "\003"; } | TERM=xterm-256color timeout 4 script -qec '\''stty cols 80 rows 30; "$CLI" diagnose'\'' /dev/null'

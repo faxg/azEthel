@@ -28,6 +28,33 @@ This section is the authoritative resume checkpoint, consolidated from the
 former development handoff. The numbered architecture sections below describe
 the target; planned behavior is not evidence that a deployment path exists.
 
+### Provisioning identity Key Vault access change
+
+**Status:** Planning; approval required before implementation. This is a local
+code change only; no Azure deployment or resource changes are authorized by
+this plan.
+
+The shared vault uses Azure RBAC, but the Bicep role assignments currently cover
+managed identities, not the verified identity running provisioning. The CLI
+needs that identity to list, read, and set PostgreSQL secrets.
+
+1. Pass the verified provisioning principal and its type through the existing
+  deployment parameter flow, without storing credentials or granting access
+  to an unverified identity.
+2. Grant the required built-in secret role at the vault scope, accounting for
+  existing role assignments and deployment identity permissions. Preserve
+  the existing managed identity roles and explicit repair path.
+3. Ensure retries of an existing deployment do not fail before the role can be
+  established, and handle bounded RBAC propagation without hiding network or
+  other authorization failures or replacing an existing secret.
+4. Add focused Bicep compilation and mocked provisioning tests for user and
+  service principals, first deployment, existing assignments, retry and
+  propagation. Run the relevant provisioning fast and heavy checks.
+
+Target context remains the selected azd environment and subscription; no new
+infrastructure deployment, resource quota consumption, or live validation is
+part of this change. A later deployment requires separate review and approval.
+
 ### Basic infrastructure lifecycle implementation
 
 Scope: implement and locally verify infrastructure lifecycle commands using

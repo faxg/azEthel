@@ -51,7 +51,7 @@ HELP
         if [[ "$command_name" == provision ]]; then
           printf '    --create-resource-group         Reuse the saved group; create rg-<prefix>-<unique> for a new lifetime\n'
           printf '    --project-prefix PREFIX         Prefix for a new lifetime only (default: ethel; existing targets unchanged)\n'
-          printf '    --yes                           Confirm creation of billable Azure infrastructure\n'
+          printf '    --yes                           Confirm billable infrastructure and the AKS cluster-admin grant\n'
           printf '    --fix-key-vault-access          Repair this identity\x27s vault-scoped secret permissions after an authorization denial\n'
           printf '\nWithout --create-resource-group, provision requires an existing selected resource group.\n'
           printf '\nProvision saves settings, validates Bicep against Azure, creates dependencies and stores/reuses a Key Vault secret before PostgreSQL. Applications are not deployed.\n'
@@ -69,6 +69,9 @@ HELP
     --check-azure                   Check Azure prerequisites (default)
     --managed-domain                Inspect preview registration with --check-azure
 HELP
+      fi
+      if [[ "$command_name" != estimate ]]; then
+        printf '\nAKS_CLUSTER_ADMIN_PRINCIPAL_ID overrides the default AKS admin (deployer). Set an Entra object ID in azd, or in the process if not saved.\n'
       fi ;;
     create-or-use)
       cat <<'HELP'

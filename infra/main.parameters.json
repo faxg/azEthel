@@ -11,6 +11,12 @@
     "kubernetesVersion": {
       "value": "${AKS_KUBERNETES_VERSION}"
     },
+    "clusterAdminPrincipalId": {
+      "value": "${AZURE_PRINCIPAL_ID}"
+    },
+    "clusterAdminPrincipalIdOverride": {
+      "value": "${AKS_CLUSTER_ADMIN_PRINCIPAL_ID}"
+    },
     "postgresVersion": {
       "value": "${POSTGRES_VERSION}"
     },

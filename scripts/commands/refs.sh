@@ -7,6 +7,7 @@ source_resolve() {
   SOURCE_COMMIT=''
   jq ".[$index]" "$root/config/sources.json" >"$work/source.json"
   name=$(jq -r .name "$work/source.json")
+  local RUN_TITLE="Checking $name source"
   url=$(jq -r .url "$work/source.json")
   ref=$(jq -r .ref "$work/source.json")
   expected=$(jq -r .commit "$work/source.json")

@@ -20,6 +20,7 @@ case "$task" in
   locations) ui_azure_locations ;;
   login) ui_azure_login "$@" ;;
   settings)
+    output=json
     require jq
     require timeout
     cd "$root"

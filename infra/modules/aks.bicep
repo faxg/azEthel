@@ -11,6 +11,9 @@ param location string
 @description('Currently supported Kubernetes major.minor version explicitly selected by preflight.')
 param kubernetesVersion string
 
+@description('Entra object ID to grant cluster administration.')
+param clusterAdminPrincipalId string
+
 @description('Resource IDs for VNet subnets and the AKS control-plane/kubelet identities.')
 param apiSubnetId string
 param systemSubnetId string
@@ -97,6 +100,18 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2026-06-02-preview'
   }
 }
 
+var clusterAdminRole = 'b1ff04bb-8a4e-4dc4-8eb5-8693973ce19b'
+
+resource clusterAdminAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(cluster.id, clusterAdminPrincipalId, clusterAdminRole)
+  scope: cluster
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', clusterAdminRole)
+    principalId: clusterAdminPrincipalId
+  }
+}
+
 output clusterId string = cluster.id
 output clusterName string = cluster.name
+output clusterAdminPrincipalId string = clusterAdminAssignment.properties.principalId
 output oidcIssuerUrl string = cluster.properties.oidcIssuerProfile.issuerURL

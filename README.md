@@ -91,12 +91,12 @@ claims about Azure readiness. The renderer updates changed cells instead of
 clearing/reprinting the entire terminal. `--no-progress` disables animation;
 `--no-color` or `NO_COLOR` disables color.
 
-Provisioning shows a vertical timeline of validation, settings, dependencies,
-secret preparation, deployment and verification. The full-screen UI displays
+The full-screen UI shows a vertical timeline of provisioning validation,
+settings, dependencies, secret preparation, deployment and verification. It displays
 completed, current, skipped and failed/interrupted steps together, with an
-animated active indicator and current operation. Interactive CLI output shows
-the current phase and a spinner; `--verbose` adds detailed steps and status
-transitions. Redirected output defaults to results, warnings and errors.
+animated active indicator and current operation. Interactive CLI commands use
+the same spinner style for the current operation; `--verbose` adds task details.
+Redirected output defaults to results, warnings and errors.
 `--no-progress` disables animation and `--no-color` uses plain styling. The
 timeline reflects actual phases, not per-resource Azure deployment progress;
 cancellation may leave Azure changes. The interactive banner links to the
@@ -560,6 +560,31 @@ Workload federation waits for the AKS OIDC issuer. PostgreSQL depends on the
 network and bootstrap identity; its Entra administrator follows the server.
 Independent modules may run concurrently; artificial sequential dependencies
 are not added.
+
+Provisioning grants **Azure Kubernetes Service RBAC Cluster Admin** at the AKS
+cluster scope. By default the recipient is the signed-in deployer (human or CI
+identity), so dev/test needs no separate role assignment or Entra group.
+This role grants full control of Kubernetes resources, including secrets.
+Azure CLI and azd must authenticate as the same deployer.
+
+To grant the role to someone else, set `AKS_CLUSTER_ADMIN_PRINCIPAL_ID` to the
+recipient's **Entra object ID** in the cluster tenant (not an app/client ID).
+Save it in the selected azd environment with
+`azd env set AKS_CLUSTER_ADMIN_PRINCIPAL_ID <object-id>`, or inject it into the
+process environment. A saved value takes precedence; an empty effective value
+uses the deployer. For example, with no saved override, set
+`CI_AKS_ADMIN_OBJECT_ID` in the CI job, then run:
+
+```bash
+AKS_CLUSTER_ADMIN_PRINCIPAL_ID="${CI_AKS_ADMIN_OBJECT_ID:?Set the AKS admin object ID}" \
+  ./azethel provision --yes --skip-postgres
+```
+
+The override changes only the recipient, not the identity that deploys. The
+deployer still needs Azure role-assignment write permission. Provision logs both
+object IDs and confirms the deployed recipient. Changing recipients does not
+revoke an earlier grant; remove obsolete assignments after verifying access.
+Role propagation can take several minutes.
 
 AKS Automatic uses the `2026-06-02-preview` managed-cluster API for its custom
 system and workload subnets. API-version availability and regional capacity

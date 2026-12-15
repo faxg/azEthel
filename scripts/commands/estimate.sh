@@ -40,6 +40,7 @@ pricing_capture() {
 
 pricing_fetch() {
   local url=$1 output=$2 prefix=$3 deadline=$4
+  local RUN_TITLE='Retrieving Azure retail prices'
   local headers="${prefix}.headers" body="${prefix}.body" metadata="${prefix}.http"
   local parsed="${prefix}.page" records="${prefix}.records" link="${prefix}.link"
   local status next line key location bytes remaining connect
@@ -160,6 +161,7 @@ command_estimate() {
   local plan="$work/pricing-plan.json" responses="$work/pricing-responses.jsonl"
   local requests="$work/pricing-requests.tsv" completed="$work/cost-completed.json"
   local id url items response deadline
+  local RUN_TITLE='Preparing price estimate'
   PRICING_EXHAUSTED=0
   pricing_clock
   deadline=$((PRICING_NOW + 120))
@@ -222,6 +224,7 @@ command_estimate() {
     fi
   done <"$requests"
   if ((!PRICING_EXHAUSTED)); then
+    RUN_TITLE='Calculating price estimate'
     if pricing_capture "$completed" "$deadline" 15 'Could not assemble the approximate price estimate.' \
       jq -s -L "$root/scripts/filters" --arg mode estimate -f "$root/scripts/filters/prices.jq" "$plan" "$responses"; then
       if ! mv "$completed" "$COST_FILE"; then

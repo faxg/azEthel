@@ -7,34 +7,18 @@ provision_timeline_event() {
   [[ "${command_name:-}" == provision ]] || return 0
   if [[ -n "${AZETHEL_TUI_SOCKET:-}" ]]; then
     printf 'AZETHEL_TIMELINE\t%s\t%s\t%s\n' "$action" "$id" "$label"
-  elif [[ "$verbose" != true && "$action" != fail && ( "$rich" != true || "$action" != start ) ]]; then
-    return 0
-  elif [[ "$rich" == true && -z "${NO_COLOR:-}" ]]; then
-    case "$action" in
-      start) gum style --bold --foreground 81 "│  ◉  $label" ;;
-      done) gum style --foreground 42 "│  ✓  $label" ;;
-      skip) gum style --foreground 245 "│  –  $label (skipped)" ;;
-      fail) gum style --bold --foreground 203 "│  ✕  $label (interrupted or failed)" ;;
-    esac
-  else
-    case "$action" in
-      start) printf '|  > %s\n' "$label" ;;
-      done) printf '|  + %s\n' "$label" ;;
-      skip) printf '|  - %s (skipped)\n' "$label" ;;
-      fail) printf '|  ! %s (interrupted or failed)\n' "$label" ;;
-    esac
+  elif [[ "$action" == fail ]]; then
+    if [[ "$rich" == true && -z "${NO_COLOR:-}" ]]; then
+      gum style --bold --foreground 203 "│  ✕  $label (interrupted or failed)"
+    else
+      printf '|  ! %s (interrupted or failed)\n' "$label"
+    fi
   fi
 }
 
 provision_timeline_init() {
-  [[ "$command_name" == provision ]] || return 0
+  [[ "$command_name" == provision && -n "${AZETHEL_TUI_SOCKET:-}" ]] || return 0
   local record label
-  if [[ -z "${AZETHEL_TUI_SOCKET:-}" && "$verbose" == true ]]; then
-    if [[ "$rich" == true && -z "${NO_COLOR:-}" ]]; then
-      gum style --bold --foreground 81 '  INFRASTRUCTURE  /  PROVISION'
-      gum style --foreground 245 '│'
-    else printf '%s\n' 'Infrastructure provisioning'; fi
-  fi
   while IFS='|' read -r record label; do
     provision_timeline_event plan "$record" "$label"
   done <<'STEPS'
@@ -78,12 +62,6 @@ provision_run() {
   shift 2
   if [[ "$command_name" == provision && -n "${AZETHEL_TUI_SOCKET:-}" ]]; then
     provision_timeline_event detail "${timeline_id:-}" "$title"
-  elif [[ "$verbose" == true && "$command_name" == provision && "$rich" == true && -z "${NO_COLOR:-}" ]]; then
-    if [[ "$no_progress" == true || ! -t 2 ]]; then
-      gum style --foreground 245 "│     $title"
-    fi
-  elif [[ "$verbose" == true && "$command_name" == provision ]]; then
-    printf '|    %s\n' "$title"
   elif [[ "$verbose" == true ]]; then
     printf '%s\n' "$title"
   fi
@@ -163,6 +141,7 @@ provision_vault_failure_kind() {
 
 provision_load_vault_details() {
   local vault=$1
+  local RUN_TITLE='Checking Key Vault configuration'
   run_capture "$work/provision-vault.json" 60 az keyvault show --subscription "$subscription" \
     --name "$vault" --query '{id:id,rbac:properties.enableRbacAuthorization}' --output json --only-show-errors || return 1
   jq -e 'type == "object" and (.id | type == "string" and length > 0) and (.rbac | type == "boolean")' \
@@ -180,6 +159,7 @@ provision_confirm_vault_access_repair() {
 
 provision_try_fix_vault_access() {
   local vault=$1 failure_kind=$2 principal_id mode role_scope
+  local RUN_TITLE='Repairing Key Vault secret access'
   [[ "$fix_key_vault_access" == true && "$failure_kind" == authorization ]] || return 1
   provision_load_vault_details "$vault" ||
     die 1 "Key Vault denied secret access, and its authorization mode could not be inspected. Verify the vault name, subscription, and control-plane read access; no password was generated or replaced."
@@ -249,6 +229,7 @@ provision_vault_access_failure() {
 
 provision_read_vault_secret_metadata() {
   local vault=$1 failure_kind
+  local RUN_TITLE='Checking Key Vault secret access'
   [[ "$vault" =~ ^[a-zA-Z][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]$ ]] ||
     die 1 "The selected environment has no valid KEY_VAULT_NAME; no password was generated or replaced."
   if ! run_capture "$work/provision-secrets.json" 60 az keyvault secret list \
@@ -296,7 +277,7 @@ provision_context() {
 provision_confirm() {
   local action='Create billable infrastructure'
   [[ "$1" != true ]] || action='Create the resource group and billable infrastructure'
-  local prompt="$action in ${env_values[AZURE_RESOURCE_GROUP]} (${env_values[AZURE_SUBSCRIPTION_ID]}, ${settings[AZURE_LOCATION]}; applications are not deployed)?"
+  local prompt="$action in ${env_values[AZURE_RESOURCE_GROUP]} (${env_values[AZURE_SUBSCRIPTION_ID]}, ${settings[AZURE_LOCATION]}; grant AKS cluster-admin access to $cluster_admin_id ($cluster_admin_source); applications are not deployed)?"
   [[ "$yes" != true ]] || return 0
   [[ "$rich" == true && -t 0 ]] ||
     die 2 "$prompt Run interactively or rerun with --yes to confirm."
@@ -331,6 +312,7 @@ provision_preflight_issues() {
 
 provision_permissions() {
   local scope=$1
+  local RUN_TITLE='Checking Azure permissions'
   if run_capture "$work/preflight-permissions.json" 60 az rest --method get \
     --url "https://management.azure.com$scope/providers/Microsoft.Authorization/permissions?api-version=2022-04-01" \
     --output json --only-show-errors &&
@@ -345,6 +327,7 @@ provision_permissions() {
 
 provision_group_preflight() {
   local group=$1 blocked=false state
+  local RUN_TITLE='Checking resource-group prerequisites'
   if [[ "$verbose" == true ]]; then printf '%s\n' 'Stage 2: resource-group preflight'; fi
   provision_permissions "/subscriptions/$subscription/resourceGroups/$group"
   if run_capture "$work/preflight-group.json" 60 az group show --name "$group" \
@@ -421,7 +404,13 @@ provision_deployed() {
       network) keys=(vnetId postgresDnsZoneId postgresDnsLinkId) ;;
       shared) keys=(registryId vaultId storageId workspaceId) ;;
       identities) keys=(clusterIdentityId kubeletIdentityId runtimeIdentityId bootstrapIdentityId) ;;
-      aks) keys=(clusterId) ;;
+      aks)
+        keys=(clusterId)
+        if [[ "$command_name" == provision ]]; then
+          jq -e --arg expected "$cluster_admin_id" '.properties.outputs.clusterAdminPrincipalId.value == $expected' \
+            "$work/deployed-module.json" >/dev/null ||
+            die 1 "The AKS deployment did not confirm the expected RBAC Cluster Admin recipient $cluster_admin_id."
+        fi ;;
       postgres) keys=(serverId bootstrapAdministratorId) ;;
     esac
     for key in "${keys[@]}"; do
@@ -446,10 +435,13 @@ provision_deployed() {
 command_provision() {
   local key line region_ok=false reference vault subscription group group_missing=false postgres=true
   local secret_metadata_checked=false provisioning_principal_type=''
+  local deployer_id cluster_admin_id cluster_admin_source='deployment identity'
   local timeline_id='' timeline_label=''
   provision_timeline_init
   provision_timeline_start target 'Check Azure target and settings'
   provision_context
+  settings_check_cluster_admin_override ||
+    die 2 "AKS_CLUSTER_ADMIN_PRINCIPAL_ID must be an Entra object ID (UUID), or empty to use the deployment identity."
   case "$(jq -r '.user.type // empty' "$work/provision.out")" in
     user) provisioning_principal_type=User ;;
     servicePrincipal) provisioning_principal_type=ServicePrincipal ;;
@@ -466,6 +458,14 @@ command_provision() {
   report_init
   diagnose_identity "${env_values[AZURE_SUBSCRIPTION_ID]}" "${env_values[AZURE_TENANT_ID]}" ||
     die 2 "Cannot verify matching Azure CLI and azd deployment identities. Sign in to both with the same account/tenant and run diagnose."
+  deployer_id=$(jq -er '.oid' "$work/diagnose-az-principal.json") ||
+    die 1 "Cannot read the verified deployment identity."
+  cluster_admin_id=${env_values[AKS_CLUSTER_ADMIN_PRINCIPAL_ID]:-$deployer_id}
+  cluster_admin_id=${cluster_admin_id,,}
+  if [[ -n "${env_values[AKS_CLUSTER_ADMIN_PRINCIPAL_ID]-}" ]]; then cluster_admin_source='override'; fi
+  if [[ "$command_name" == provision ]]; then
+    printf 'AKS RBAC Cluster Admin recipient: %s (%s); deployer: %s.\n' "$cluster_admin_id" "$cluster_admin_source" "$deployer_id"
+  fi
   provision_run 60 "Checking required Azure resource provider registrations" \
     az provider list --subscription "${env_values[AZURE_SUBSCRIPTION_ID]}" --output json --only-show-errors
   if ! jq -es -L "$root/scripts/filters" '
@@ -596,6 +596,7 @@ command_provision() {
   [[ $skip_postgres == true ]] || keys+=(POSTGRES_VERSION POSTGRES_SKU_NAME POSTGRES_SKU_TIER)
   export AZURE_SUBSCRIPTION_ID="$subscription" AZURE_TENANT_ID="${env_values[AZURE_TENANT_ID]}"
   export AZURE_ENV_NAME="${env_values[AZURE_ENV_NAME]}" AZURE_RESOURCE_GROUP="${env_values[AZURE_RESOURCE_GROUP]}"
+  export AZURE_PRINCIPAL_ID="$deployer_id" AKS_CLUSTER_ADMIN_PRINCIPAL_ID="${env_values[AKS_CLUSTER_ADMIN_PRINCIPAL_ID]-}"
   if [[ "$create_resource_group" == true ]]; then
     provision_set AZETHEL_PENDING_RESOURCE_GROUP ""
   fi
@@ -619,7 +620,7 @@ command_provision() {
       vault=${env_values[KEY_VAULT_NAME]-}
       if [[ -z "$vault" ]]; then
         provision_timeline_start dependencies 'Deploy network, shared services, identities and AKS'
-        provision_set PROVISION_POSTGRES false
+        provision_set PROVISION_POSTGRES true
         provision_set POSTGRES_ADMIN_PASSWORD ""
         export PROVISION_POSTGRES=false POSTGRES_ADMIN_PASSWORD=''
         provision_run 3600 "Deploying network, shared services, identities and AKS (without PostgreSQL)" azd provision --no-prompt
@@ -666,6 +667,7 @@ command_provision() {
   provision_timeline_start verify 'Verify deployed resources'
   provision_deployed
   provision_timeline_done
+  printf 'Assigned AKS RBAC Cluster Admin to %s (%s).\n' "$cluster_admin_id" "$cluster_admin_source"
   printf '%s\n' 'Infrastructure provisioning completed. Applications were not deployed.'
   if [[ "$verbose" == true ]]; then printf '%s\n' 'Bootstrap jobs, image builds and HTTPS rollout are not implemented.'; fi
 }

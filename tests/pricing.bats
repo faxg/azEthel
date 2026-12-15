@@ -43,6 +43,15 @@ assert_all_unknown() {
   [[ "$output" == *'Effective settings'*'Price lookup time:'*'PARTIAL SUBTOTAL'*'TOTAL UNKNOWN'* ]]
 }
 
+@test "estimate emits descriptive progress without changing JSON output" {
+  run --separate-stderr env AZETHEL_TUI_SOCKET=fixture "$CLI" estimate --output json
+  [ "$status" -eq 0 ]
+  jq -e '.command == "estimate" and .cost.approximate' <<<"$output"
+  [[ "$stderr" == *$'AZETHEL_PROGRESS\tPreparing price estimate'* &&
+     "$stderr" == *$'AZETHEL_PROGRESS\tRetrieving Azure retail prices'* &&
+     "$stderr" == *$'AZETHEL_PROGRESS\tCalculating price estimate'* ]]
+}
+
 @test "pricing rules validate rates and meter metadata without repeated CLI runs" {
   jq -n -L "$TEST_ROOT/scripts/filters" --arg mode plan --arg location westeurope --arg sku Standard_D2s_v3 \
     --arg tier GeneralPurpose -f "$TEST_ROOT/scripts/filters/prices.jq" >"$BATS_TEST_TMPDIR/plan.json"

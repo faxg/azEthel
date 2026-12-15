@@ -21,6 +21,7 @@ diagnose_checks() {
 
 diagnose_azure_query() {
   local name=$1 expression=$2
+  local RUN_TITLE="Checking $1"
   shift 2
   if run_capture "$work/diagnose-azure.json" 90 \
     env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_CORE_COLLECT_TELEMETRY=no \
@@ -41,6 +42,7 @@ diagnose_has_blockers() {
 
 diagnose_identity() {
   local subscription=$1 tenant=$2 source token_file
+  local RUN_TITLE='Verifying Azure CLI and azd identity'
   for source in az azd; do
     token_file="$work/diagnose-$source-token.json"
     if [[ $source == az ]]; then
@@ -78,6 +80,11 @@ diagnose_identity() {
 
 diagnose_preview() {
   local subscription=$1 group=$2 postgres=true
+  local RUN_TITLE='Previewing infrastructure changes'
+  if ! settings_check_cluster_admin_override; then
+    report_add "deployment preview" FAIL "AKS_CLUSTER_ADMIN_PRINCIPAL_ID must be an Entra object ID (UUID), or empty to use the deployment identity."
+    return
+  fi
   [[ "$skip_postgres" != true ]] || postgres=false
   settings_write_infrastructure_parameters "$postgres" "$work/preview-parameters.json" ||
     die 1 "Cannot prepare infrastructure what-if parameters."
@@ -213,6 +220,7 @@ diagnose_live() {
 
 diagnose_node_prerequisites() {
   local subscription=$1 location=$2 family=""
+  local RUN_TITLE='Checking AKS regional version'
   if run_capture "$work/diagnose-aks.json" 90 \
     env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_CORE_COLLECT_TELEMETRY=no \
     az aks get-versions --location "$location" --subscription "$subscription" --output json --only-show-errors; then
@@ -220,6 +228,7 @@ diagnose_node_prerequisites() {
   else
     report_add "AKS regional version" UNKNOWN "The regional AKS version query failed or timed out."
   fi
+  RUN_TITLE='Checking app node availability'
   if run_capture "$work/diagnose-skus.json" 90 \
     env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_CORE_COLLECT_TELEMETRY=no \
     az vm list-skus --location "$location" --size "${platform_settings[APP_NODE_VM_SKU]}" \
@@ -231,6 +240,7 @@ diagnose_node_prerequisites() {
   else
     report_add "app node SKU" UNKNOWN "The node SKU query failed or timed out."
   fi
+  RUN_TITLE='Checking compute quota'
   if run_capture "$work/diagnose-usage.json" 90 \
     env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_CORE_COLLECT_TELEMETRY=no \
     az vm list-usage --location "$location" --subscription "$subscription" --output json --only-show-errors; then
@@ -244,6 +254,7 @@ diagnose_node_prerequisites() {
 command_diagnose() {
   local tool missing=false bicep=false
   local diagnose_location=""
+  local RUN_TITLE='Checking local prerequisites'
   local -A available=()
   if [[ -n ${SETTINGS_ERROR:-} ]]; then
     report_add "azd environment" UNKNOWN "Cannot fully read the selected azd environment; inspect its configuration directly."
@@ -356,5 +367,6 @@ command_diagnose() {
     return
   fi
   command_refs
+  RUN_TITLE='Checking Azure prerequisites'
   diagnose_live
 }

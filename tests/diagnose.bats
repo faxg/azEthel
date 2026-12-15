@@ -62,6 +62,8 @@ assert_not_ready() {
 }
 
 @test "valid preflight is green after local, source, Azure quota and read-only preview checks" {
+  export PREVIEW_PARAMS_CAPTURE="$TEST_ROOT/preview-params.json"
+  export AKS_CLUSTER_ADMIN_PRINCIPAL_ID=44444444-4444-4444-4444-444444444444
   run "$CLI" diagnose --location switzerlandnorth --output json
   [ "$status" -eq 0 ]
   printf '%s\n' "$output" | jq -e '.ready and all(.checks[]; .status == "PASS")' >/dev/null
@@ -76,6 +78,8 @@ assert_not_ready() {
   assert_check ethelflow PASS
   assert_check "deployment preview" PASS
   assert_check "deployment identity" PASS
+  jq -e '.parameters | .clusterAdminPrincipalId.value == "33333333-3333-3333-3333-333333333333" and
+    .clusterAdminPrincipalIdOverride.value == "44444444-4444-4444-4444-444444444444"' "$PREVIEW_PARAMS_CAPTURE"
   assert_check "Microsoft.PolicyInsights" PASS
   assert_check "app node SKU" PASS
   assert_check "app VM family vCPU quota" PASS
@@ -84,6 +88,16 @@ assert_not_ready() {
   ! grep -Eq '^azd (provision|env set)|^az (login|account set|deployment group create|group create)|unexpected curl' "$TOOL_LOG"
   ! printf '%s\n' "$output" | grep -Eiq 'pricing|retail|monthly|USD'
   [ "$(grep -c 'env get-values --environment fixture --no-prompt$' "$TOOL_LOG")" -eq 1 ]
+}
+
+@test "diagnose emits descriptive progress without changing JSON output" {
+  run --separate-stderr env AZETHEL_TUI_SOCKET=fixture "$CLI" diagnose --output json
+  [ "$status" -eq 0 ]
+  jq -e '.command == "diagnose" and .ready' <<<"$output"
+  [[ "$stderr" == *$'AZETHEL_PROGRESS\tChecking local prerequisites'* &&
+     "$stderr" == *$'AZETHEL_PROGRESS\tChecking ethelapp source'* &&
+     "$stderr" == *$'AZETHEL_PROGRESS\tChecking AKS regional version'* &&
+     "$stderr" == *$'AZETHEL_PROGRESS\tPreviewing infrastructure changes'* ]]
 }
 
 @test "preflight reports unregistered PolicyInsights with administrator remediation" {

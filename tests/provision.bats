@@ -55,6 +55,8 @@ case "$*" in
   'env get-value KEY_VAULT_NAME') jq -r .KEY_VAULT_NAME "$AZD_STATE" ;;
   'provision --no-prompt')
     [[ "$AZURE_RESOURCE_GROUP" == "${EXPECTED_GROUP:-$(jq -r .AZURE_RESOURCE_GROUP "$AZD_STATE")}" && "$AZURE_ENV_NAME" == test ]]
+    printf 'cluster admin principal=%s\n' "$AZURE_PRINCIPAL_ID" >>"$TOOL_LOG"
+    printf 'cluster admin override=%s\n' "$AKS_CLUSTER_ADMIN_PRINCIPAL_ID" >>"$TOOL_LOG"
     if [[ -n "${PROVISION_DELAY:-}" ]]; then sleep "$PROVISION_DELAY"; fi
     printf 'provision phase=%s\n' "$PROVISION_POSTGRES" >>"$TOOL_LOG"
     printf 'postgres params=%s,%s,%s secret=%s\n' "$POSTGRES_VERSION" "$POSTGRES_SKU_NAME" "$POSTGRES_SKU_TIER" "${POSTGRES_ADMIN_PASSWORD:+present}" >>"$TOOL_LOG"
@@ -77,7 +79,7 @@ case "$*" in
     printf '%s\n' '[{"id":"55555555-5555-5555-5555-555555555555","tenantId":"66666666-6666-6666-6666-666666666666","name":"Other","state":"Enabled"},{"id":"11111111-1111-1111-1111-111111111111","tenantId":"22222222-2222-2222-2222-222222222222","name":"Fixture","state":"Enabled"}]' ;;
   'account set --subscription 11111111-1111-1111-1111-111111111111') ;;
   'account show '*)
-    printf '{"id":"11111111-1111-1111-1111-111111111111","tenantId":"22222222-2222-2222-2222-222222222222","state":"Enabled","user":{"name":"fixture","type":"user"}}\n' ;;
+    printf '{"id":"11111111-1111-1111-1111-111111111111","tenantId":"22222222-2222-2222-2222-222222222222","state":"Enabled","user":{"name":"fixture","type":"%s"}}\n' "${ACCOUNT_TYPE:-user}" ;;
   'account get-access-token '*)
     payload=$(printf '{"oid":"33333333-3333-3333-3333-333333333333","tid":"22222222-2222-2222-2222-222222222222"}' | base64 -w0 | tr '+/' '-_' | tr -d '=')
     printf '{"accessToken":"x.%s.x"}\n' "$payload" ;;
@@ -118,11 +120,13 @@ case "$*" in
     else printf '{"properties":{"provisioningState":"Succeeded"}}\n'; fi ;;
   'deployment group show '*)
     [[ "${FAIL_DEPLOYED_MODULE:-}" != "$5" ]] || exit 7
-    jq -n '{properties:{provisioningState:"Succeeded",outputs:
+    principal="${AKS_CLUSTER_ADMIN_PRINCIPAL_ID:-${AZURE_PRINCIPAL_ID:-33333333-3333-3333-3333-333333333333}}"
+    jq -n --arg principal "${DEPLOYED_ADMIN_PRINCIPAL_ID:-${principal,,}}" '{properties:{provisioningState:"Succeeded",outputs:(
       (["vnetId","postgresDnsZoneId","postgresDnsLinkId","registryId","vaultId","storageId","workspaceId",
         "clusterIdentityId","kubeletIdentityId","runtimeIdentityId","bootstrapIdentityId",
         "clusterId","serverId","bootstrapAdministratorId"] | map({key:.,value:{value:
-          ("/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.Example/resources/" + .)}}) | from_entries)}}' ;;
+          ("/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.Example/resources/" + .)}}) | from_entries)
+        + {clusterAdminPrincipalId:{value:$principal}})}}' ;;
   'resource show '*)
     jq -n --arg id "$4" --arg state "${RESOURCE_STATE:-Succeeded}" '{id:$id,properties:{provisioningState:$state}}' ;;
   'group exists '*)
@@ -430,6 +434,72 @@ STUB
   '
 }
 
+@test "compiled AKS template assigns cluster admin to the deployment identity at cluster scope" {
+  command -v bicep >/dev/null || skip "Standalone Bicep CLI is required for template regression checks."
+  run bicep build "$TEST_ROOT/infra/main.bicep" --stdout
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | jq -e '
+    .resources[] | select(.name == "aks") | .properties |
+    (.parameters.clusterAdminPrincipalId.value | contains("if(empty(parameters('\''clusterAdminPrincipalIdOverride'\'')), parameters('\''clusterAdminPrincipalId'\''), parameters('\''clusterAdminPrincipalIdOverride'\''))")) and
+    (.template | .variables.clusterAdminRole == "b1ff04bb-8a4e-4dc4-8eb5-8693973ce19b" and
+      ([.resources[] | select(.type == "Microsoft.Authorization/roleAssignments")] |
+        length == 1 and
+        (.[0].scope | contains("Microsoft.ContainerService/managedClusters")) and
+        (.[0].name | contains("clusterAdminPrincipalId")) and
+        .[0].properties.principalId == "[parameters('\''clusterAdminPrincipalId'\'')]" and
+        (.[0].dependsOn | any(contains("Microsoft.ContainerService/managedClusters")))))
+  '
+  jq -e '.parameters.clusterAdminPrincipalId.value == "${AZURE_PRINCIPAL_ID}" and
+    .parameters.clusterAdminPrincipalIdOverride.value == "${AKS_CLUSTER_ADMIN_PRINCIPAL_ID}"' "$TEST_ROOT/infra/main.parameters.json"
+}
+
+@test "provision passes the verified deployment identity for users and service principals" {
+  local type
+  for type in user servicePrincipal; do
+    : >"$TOOL_LOG"
+    export ACCOUNT_TYPE=$type AZURE_PRINCIPAL_ID=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+    run "$CLI" provision --yes --skip-postgres
+    [ "$status" -eq 0 ]
+    jq -e '.parameters.clusterAdminPrincipalId.value == "33333333-3333-3333-3333-333333333333"' "$TEST_ROOT/validated-parameters.json"
+    grep -q '^cluster admin principal=33333333-3333-3333-3333-333333333333$' "$TOOL_LOG"
+    [[ "$output" == *'Assigned AKS RBAC Cluster Admin to 33333333-3333-3333-3333-333333333333 (deployment identity).'* ]]
+  done
+}
+
+@test "CI can set an AKS admin distinct from the authenticated deployer unless the environment has a saved recipient" {
+  export ACCOUNT_TYPE=servicePrincipal AKS_CLUSTER_ADMIN_PRINCIPAL_ID=AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA
+  run "$CLI" provision --yes --skip-postgres
+  [ "$status" -eq 0 ]
+  jq -e '.parameters | .clusterAdminPrincipalId.value == "33333333-3333-3333-3333-333333333333" and
+    .clusterAdminPrincipalIdOverride.value == "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"' "$TEST_ROOT/validated-parameters.json"
+  grep -q '^cluster admin override=AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA$' "$TOOL_LOG"
+  [[ "$output" == *'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa (override); deployer: 33333333-3333-3333-3333-333333333333.'* ]]
+  [[ "$output" == *'Assigned AKS RBAC Cluster Admin to aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa (override).'* ]]
+  jq -e 'has("AKS_CLUSTER_ADMIN_PRINCIPAL_ID") | not' "$AZD_STATE"
+
+  jq '.AKS_CLUSTER_ADMIN_PRINCIPAL_ID="44444444-4444-4444-4444-444444444444"' "$AZD_STATE" >"$AZD_STATE.next"
+  mv "$AZD_STATE.next" "$AZD_STATE"
+  run "$CLI" validate --skip-postgres
+  [ "$status" -eq 0 ]
+  jq -e '.parameters.clusterAdminPrincipalIdOverride.value == "44444444-4444-4444-4444-444444444444"' "$TEST_ROOT/validated-parameters.json"
+}
+
+@test "provision does not report assignment success when Azure returns a different AKS admin" {
+  export DEPLOYED_ADMIN_PRINCIPAL_ID=44444444-4444-4444-4444-444444444444
+  run "$CLI" provision --yes --skip-postgres
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'AKS deployment did not confirm the expected RBAC Cluster Admin recipient'* ]]
+  [[ "$output" != *'Assigned AKS RBAC Cluster Admin'* ]]
+}
+
+@test "invalid AKS admin override stops provisioning before any mutations" {
+  export AKS_CLUSTER_ADMIN_PRINCIPAL_ID=not-an-object-id
+  run "$CLI" provision --yes --skip-postgres
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'AKS_CLUSTER_ADMIN_PRINCIPAL_ID must be an Entra object ID'* ]]
+  ! grep -Eq '^azd (env set|provision)|^az (provider register|group create|deployment group validate)' "$TOOL_LOG"
+}
+
 @test "compiled infrastructure carries custom shared SKUs and uses the bootstrap principal as PostgreSQL administrator" {
   command -v bicep >/dev/null || skip "Standalone Bicep CLI is required for template regression checks."
   local config="$TEST_ROOT/config/settings.json"
@@ -463,7 +533,8 @@ STUB
   run "$CLI" provision --yes --no-progress --verbose
   [ "$status" -eq 0 ]
   [[ "$output" == *'Applications were not deployed.'* ]]
-  [[ "$output" == *'|  + Check Azure target and settings'*'|  + Validate infrastructure'*'|  + Save deployment settings'*'|  + Deploy network, shared services, identities and AKS'*'|  + Prepare PostgreSQL secret'*'|  + Provision infrastructure'*'|  + Verify deployed resources'* ]]
+  [[ "$output" == *'Validating infrastructure parameters'*'Deploying network, shared services, identities and AKS'*'Provisioning infrastructure including PostgreSQL'*'Checking the completed postgres deployment'* ]]
+  [[ "$output" != *'|  + '* && "$output" != *'|  > '* ]]
   [[ "$output" == *'Azure portal: https://portal.azure.com/#browse/resourcegroups'* ]]
   [[ "$output" == *'Deploying network, shared services, identities and AKS (without PostgreSQL)'* ]]
   jq -e '.AZURE_LOCATION == "swedencentral" and .AKS_KUBERNETES_VERSION == "1.36" and
@@ -484,7 +555,7 @@ STUB
   : >"$TOOL_LOG"
   run "$CLI" provision --yes --no-progress --verbose --postgres-sku-name Standard_D4s_v3
   [ "$status" -eq 0 ]
-  [[ "$output" == *'|  - Deploy network, shared services, identities and AKS (skipped)'*'|  + Prepare PostgreSQL secret'* ]]
+  [[ "$output" == *'Provisioning infrastructure including PostgreSQL'* && "$output" != *'|  - '* ]]
   cmp "$VAULT_SECRET" "$TEST_ROOT/original-secret"
   ! grep -q 'keyvault secret set\|phase=false' "$TOOL_LOG"
   [ "$(grep -c '^provision phase=true$' "$TOOL_LOG")" -eq 1 ]
@@ -532,25 +603,27 @@ STUB
   [[ "$output" != *'Infrastructure provisioning completed'* ]]
 }
 
-@test "provision timeline skips PostgreSQL stages when omitted" {
+@test "provision omits PostgreSQL without a CLI progress list" {
   run "$CLI" provision --yes --no-progress --skip-postgres --verbose
   [ "$status" -eq 0 ]
-  [[ "$output" == *'|  - Deploy network, shared services, identities and AKS (skipped)'*'|  - Prepare PostgreSQL secret (skipped)'*'|  + Provision infrastructure'*'|  + Verify deployed resources'* ]]
+  [[ "$output" == *'Provisioning infrastructure without PostgreSQL'* && "$output" != *'|  - '* && "$output" != *'|  + '* ]]
+  ! grep -q 'keyvault secret\|phase=true' "$TOOL_LOG"
 }
 
-@test "interactive provisioning uses styled steps and keeps a plain no-color fallback" {
+@test "interactive provisioning uses validate-style task output and keeps no-color support" {
   run env -u NO_COLOR TERM=xterm-256color script -qec \
     'stty cols 100 rows 30; "$CLI" provision --yes --skip-postgres --no-progress --verbose' /dev/null
   [ "$status" -eq 0 ]
-  [[ "$output" == *'INFRASTRUCTURE  /  PROVISION'* && "$output" == *'✓  Provision infrastructure'* && "$output" == *'–  Prepare PostgreSQL secret (skipped)'* ]]
+  [[ "$output" == *'Provisioning infrastructure without PostgreSQL'* && "$output" != *'INFRASTRUCTURE  /  PROVISION'* && "$output" != *'✓  Provision infrastructure'* ]]
   [[ "$output" == *$'\033]8;;https://portal.azure.com/#dashboard\033\\Azure Dashboard\033]8;;\033\\'* && "$output" != *'Azure portal'* ]]
+  [[ "$output" == *'azEthel'* && "$output" != *'+-------------------------------------+'* ]]
   [[ "$output" != *'Progress follows the actual deployment phases'* ]]
   [[ "$output" == *$'\033['* ]]
   run env TERM=xterm-256color script -qec \
     'stty cols 100 rows 30; "$CLI" provision --yes --skip-postgres --no-progress --no-color' /dev/null
   [ "$status" -eq 0 ]
-  [[ "$output" == *'|  > Provision infrastructure'* &&
-     "$output" != *'|    Provisioning infrastructure without PostgreSQL'* && "$output" != *'Azure portal'* ]]
+    [[ "$output" == *'Infrastructure provisioning completed.'* &&
+      "$output" != *'|  > Provision infrastructure'* && "$output" != *'Azure portal'* ]]
   ! printf '%s' "$output" | grep -qE $'\033\\[[0-9;]*(38|48|91|92|93)[;m:]'
 }
 
@@ -564,7 +637,7 @@ STUB
   run env -u NO_COLOR TERM=xterm-256color script -qec \
     'stty cols 100 rows 30; "$CLI" provision --yes --skip-postgres --no-progress --verbose' /dev/null
   [ "$status" -eq 0 ]
-  [[ "$output" == *'│     Provisioning infrastructure without PostgreSQL'* ]]
+  [[ "$output" == *'Provisioning infrastructure without PostgreSQL'* && "$output" != *'│  ◉'* ]]
   ! printf '%s' "$output" | grep -qE '[⣽⣻⢿⡿⣟⣯⣷⣾]'
 }
 
@@ -623,11 +696,7 @@ STUB
   awk '/az provider register/ { register=NR } /az deployment group validate/ { validate=NR }
     /azd env set AZURE_LOCATION/ { save=NR }
     /azd provision/ { deploy=NR } END { exit !(register && register < validate && validate < save && save < deploy) }' "$TOOL_LOG"
-  [[ "$output" == *'|  + Register required Azure resource providers'* ]]
-  awk '/\|  > Register required Azure resource providers/ { start=NR }
-    /\|  \+ Register required Azure resource providers/ { done=NR }
-    /\|  > Save deployment settings/ { save=NR }
-    END { exit !(start && start < done && done < save) }' <<<"$output"
+  [[ "$output" == *'Registering Azure resource provider Microsoft.PolicyInsights'* && "$output" != *'|  + '* ]]
 
   : >"$TOOL_LOG"
   run "$CLI" validate --skip-postgres
@@ -695,6 +764,23 @@ STUB
   run "$CLI" validate --deployed
   [ "$status" -eq 1 ]
   [[ "$output" == *'not successfully provisioned'* ]]
+}
+
+@test "deployed validation does not treat an interrupted PostgreSQL deployment as skipped" {
+  export FAIL_METADATA=true FAIL_DEPLOYED_MODULE=postgres
+  run "$CLI" provision --yes --no-progress
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'denied secret-metadata access'* ]]
+  jq -e '.PROVISION_POSTGRES == "true"' "$AZD_STATE"
+  [ "$(grep '^provision phase=' "$TOOL_LOG")" = 'provision phase=false' ]
+
+  run "$CLI" validate --deployed
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Checking the completed postgres deployment failed'* ]]
+
+  run "$CLI" validate --deployed --skip-postgres
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Deployed infrastructure checks passed.'* ]]
 }
 
 @test "deprovision prompt binds typed consent to the target loaded by the shell" {

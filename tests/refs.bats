@@ -28,6 +28,14 @@ setup() {
   [ ! -e "$TOOL_LOG" ]
 }
 
+@test "refs emits named progress without changing JSON output" {
+  run --separate-stderr env AZETHEL_TUI_SOCKET=fixture "$CLI" refs --output json
+  [ "$status" -eq 0 ]
+  jq -e '.ready and all(.checks[]; .status == "PASS")' <<<"$output"
+  [[ "$stderr" == *$'AZETHEL_PROGRESS\tChecking ethelapp source'* &&
+     "$stderr" == *$'AZETHEL_PROGRESS\tChecking ethelflow source'* ]]
+}
+
 @test "ambiguous and hostile refs fail without hiding the other source" {
   git -C "$SOURCE" branch release
   run "$CLI" refs --app-ref release --output json
