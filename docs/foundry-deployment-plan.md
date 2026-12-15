@@ -1,33 +1,35 @@
 # Foundry model endpoints for azEthel
 
-**Status:** Proposed implementation plan, researched 2026-12-15. No Azure
-resources, model deployments, Kubernetes objects or credentials were changed.
-This supplements [the deployment architecture](../.azure/deployment-plan.md#7-foundry-deployment-modes).
-Implementation and billable deployment require a subsequent approval.
+**Status:** Foundry account/project/model/private-network provisioning and
+secure Key Vault synchronization are implemented in Bicep and
+`azethel provision`. The runtime template and environment-scoped renderer are
+implemented. No Azure resources have been provisioned from this code; model
+API compatibility, CSI delivery in a running pod, and in-cluster calls remain
+unverified. This supplements
+[the deployment architecture](../.azure/deployment-plan.md#7-foundry-provisioning-and-runtime).
 
 ## 1. Outcome and scope
 
-Add a Microsoft Foundry resource to the **selected azd environment's existing
-resource group**, deploy compatible embedding and inference models, and deliver
-working private model access to AKS workloads. Do not create a separate Foundry
-resource group, replace AKS, or deploy Foundry-hosted agents.
+Provision a Microsoft Foundry resource in the **selected azd environment's
+existing resource group**, deploy the configured embedding and inference
+models, and provide a private endpoint plus a namespace-scoped credential
+handoff for future AKS workloads. Do not create a separate Foundry resource
+group, replace AKS, or deploy Foundry-hosted agents.
 
 Use the existing Bicep/azd lifecycle and Kustomize. Application/data and AI
 locations each default to `swedencentral` in
 [shared settings](../config/settings.json); either can be selected differently.
 Honor saved choices; do not hardcode a region or the current group.
 
-All cluster workloads should have network reachability to the model endpoint.
-Inject the provider credential **into the environment of the EthelFlow pods
-that require it**; use Kubernetes Secret references rather than literal keys.
-Other workloads can opt into the same contract. EthelApp calls EthelFlow rather
+The private endpoint is reachable from the AKS VNet; only explicitly opted-in
+EthelFlow pods should receive the provider credential, through a Kubernetes
+Secret reference rather than a literal key. EthelApp calls EthelFlow rather
 than the model directly, and system pods do not need the model key.
 
-Full application installation, database bootstrap, ingress/TLS and workload
-sizing remain separate work. An AI smoke-test Job must be independently runnable
-before those workloads exist, using the exact Flow image's provider adapters
-and synthetic inputs without requiring its database-backed services. Full
-App/Flow acceptance follows their deployment.
+Full application installation, database bootstrap, ingress/TLS, workload
+sizing and a model smoke-test Job remain separate work. No Flow pod currently
+mounts the CSI secret or uses the model catalog. Full App/Flow acceptance
+follows those workload changes.
 
 ## 2. Evidence and gaps
 
@@ -36,14 +38,14 @@ Source analysis used the exact commits in [sources.json](../config/sources.json)
 - EthelApp `f9dd2ba7ba34bd91d0bdb48816a70a4c5b770aed`.
 - EthelFlow `ba14c73b38d3a4a7ced312b2894631cf7e8fd555`.
 
-| Area | Verified state | Required addition |
+| Area | Implemented state | Remaining validation |
 |---|---|---|
-| Resource graph | [Main Bicep](../infra/main.bicep) creates network, shared services, identities, AKS and optional PostgreSQL; no AI resource | Foundry account and project, model deployments, private endpoint and safe outputs |
-| AKS identity | OIDC, Workload Identity and Key Vault CSI rotation are enabled in [AKS Bicep](../infra/modules/aks.bicep) | Kubernetes ServiceAccount, pod labels and SecretProviderClass |
-| Federation | Existing runtime identity trusts `system:serviceaccount:ethel:ethel-runtime` | Materialize that exact ServiceAccount with the runtime client ID |
-| Secret access | Runtime identity already has Key Vault Secrets User; bootstrap identity has Secrets Officer | Store the AI key securely and expose only the required secret references |
-| Networking | [VNet](../infra/modules/network.bicep) has AKS and delegated PostgreSQL subnets, but no AI endpoint or DNS | Reuse an eligible existing subnet if supported; add endpoint and VNet-linked private DNS |
-| Workloads | [Kustomize base](../k8s/base/kustomization.yaml) contains namespace/settings/node pool only | Reusable AI config, secret delivery and a model smoke Job; later App/Flow wiring |
+| Resource graph | [Main Bicep](../infra/main.bicep) includes Foundry account/project, model deployments, private endpoint and safe outputs | Live Azure validation, model availability/quota and actual resource state |
+| AKS identity | OIDC, Workload Identity and Key Vault CSI rotation are enabled in [AKS Bicep](../infra/modules/aks.bicep); renderer creates `ethel-runtime` ServiceAccount and namespace-scoped SecretProviderClass | Apply from a connected cluster and test the CSI mount/synchronization |
+| Federation | Runtime identity trusts `system:serviceaccount:ethel:ethel-runtime` | Confirm token exchange and vault read from an authorized pod |
+| Secret access | `azethel provision` stores only the account key in Key Vault; runtime identity already has Key Vault Secrets User | Restrict Kubernetes create/exec/secret-read rights and verify no unrelated pod receives the key |
+| Networking | [VNet](../infra/modules/network.bicep) connects the private endpoint via existing `aks-user` subnet and one linked OpenAI private DNS zone; PostgreSQL DNS is created only when PostgreSQL is enabled | Confirm subnet capacity/policy, endpoint approval, private DNS resolution and HTTPS from AKS |
+| Workloads | [Kustomize base](../k8s/base/kustomization.yaml) contains namespace/settings/node pool; runtime renderer adds model catalog, ServiceAccount and SecretProviderClass | Wire exact Flow containers and add an independent model smoke test |
 | Runtime auth | Pinned Flow reads provider API-key environment variables and sends `api-key` headers | Key delivery is required; Workload Identity is not a drop-in model-auth replacement |
 
 ### Read-only Azure snapshot
@@ -141,59 +143,56 @@ required attachment path is a documented reduced-function mode, not full success
 
 ## 4. Infrastructure and network design
 
-Add an `infra/modules/foundry.bicep` module alongside the existing modules:
+Implemented in `infra/modules/foundry.bicep`:
 
-1. Create `Microsoft.CognitiveServices/accounts`, kind `AIServices`, SKU `S0`,
-   with a stable unique account/custom-subdomain name and existing azEthel tags.
-   Add a lightweight child Foundry project for portal organization, playground
-   testing and future evaluation/monitoring. Give the developer appropriate
-   project permissions and output its nonsecret ID/endpoint. EthelFlow still
-   calls the account's OpenAI endpoint and uses account deployments. A project
-   alone does not collect EthelFlow traces: model metrics/diagnostics and any
-   Application Insights instrumentation or cost must be configured and verified
-   separately. Do not add a hosted-agent capability host or agent subnet.
-2. Deploy the two model children with explicit model/version, deployment alias,
-   SKU and capacity. Serialize deployment writes if the service requires it.
-   Initially use Sweden Central `Standard` for embeddings and
-   `DataZoneStandard` for the GPT-5.4 mini candidate, subject to compatibility
-   and residency review.
-   Begin capacity planning at 10 quota units per deployment, subject to the live
-   model's valid capacity range/step and throughput tests; do not equate quota
-   units across models or promise a concurrency level.
-3. Keep key-based local auth enabled for the pinned Flow adapters. Set public
-   network access disabled from initial creation; no temporary public exception.
-4. Keep the existing single VNet. Prefer the nondelegated `aks-user` subnet for
-   the private endpoint after checking AKS Automatic/Azure policy support, free
-   IPs including node scale/upgrade headroom, and required subnet network
-   policies. The API-server and PostgreSQL subnets are delegated for specific
-   services and cannot simply host arbitrary resources. Use a separate small
-   nondelegated subnet only if validation shows node-subnet sharing is
-   unsupported, unsafe for capacity, or policy requires it; do not add one by
-   default. This is a subnet within the same VNet, not another VNet.
-5. Create the private endpoint in the VNet's region, targeting the Foundry
-   account's `account` subresource. Link DNS zones to the AKS VNet and attach a
-   private DNS zone group: `privatelink.openai.azure.com`,
-   `privatelink.cognitiveservices.azure.com`, and
-   `privatelink.services.ai.azure.com`. Use the endpoint's returned DNS
-   configurations; do not hand-build private IP records.
+1. Create a uniquely named `Microsoft.CognitiveServices/accounts` resource,
+   kind `AIServices`, SKU `S0`, with public access disabled and local key auth
+   enabled. Create the lightweight child project `ethel` for portal
+   organization and future testing. The project is not configured for tracing,
+   and no separate project RBAC assignment is created here. EthelFlow calls the
+   account's OpenAI endpoint and uses account deployments; do not add a
+   hosted-agent capability host or agent subnet. Grant the deployment identity
+   Cognitive Services OpenAI User at account scope; the AKS admin override does
+   not change this recipient.
+2. Deploy the configured embedding and inference model children sequentially.
+   Defaults are Sweden Central `Standard` for `text-embedding-3-large` v1 and
+   `DataZoneStandard` for the `gpt-5.4-mini` 2026-03-17 candidate. Each begins
+   at 10 capacity units, subject to the live model's valid capacity range,
+   quota and allocation; no throughput level is promised. Exact API
+   compatibility with pinned Flow is still unverified.
+3. Keep key-based local auth enabled for the pinned Flow adapters. No temporary
+   public network exception is used.
+4. Reuse the existing VNet and `aks-user` subnet for the private endpoint.
+   This avoids a new subnet and VNet for the dev environment; the API-server
+   and PostgreSQL subnets remain untouched because they are delegated. The
+   current preflight does not measure free IPs or validate subnet policy;
+   verify actual node/upgrade headroom and Azure policy before deployment.
+5. After both model deployments finish, create the private endpoint in the
+   VNet's region, targeting the Foundry account's `account` subresource. This
+   avoids connecting while a model update has the account in `Accepted`.
+   Create the project after the endpoint. Link `privatelink.openai.azure.com`
+   to the AKS VNet for the configured OpenAI
+   hostname. Add other Foundry DNS zones only if a workload uses those
+   hostnames.
 6. All pods, including later application nodes, resolve the normal account
    hostname to private IPs through CoreDNS/Azure DNS and connect on TCP 443.
    Preserve existing egress. Where restrictive policies exist, permit DNS
    UDP/TCP 53 to the cluster resolver and HTTPS to the endpoint IPs/subnet;
    include Key Vault and identity-service connectivity needed for CSI token
-   exchange. Inventory existing NSGs, routes and NetworkPolicies before changes.
+   exchange. No explicit NetworkPolicy is added by this implementation.
 
-Resource -> endpoint -> DNS links/zone group -> in-cluster tests must complete
-in dependency order. A private endpoint secures connectivity, not authentication.
-Keep HTTPS hostnames for TLS/SNI; never replace the catalog endpoint with an IP.
+The deployment graph creates the resource, endpoint and DNS zone group. Live
+endpoint approval, private DNS resolution and in-cluster HTTPS checks remain
+unverified. A private endpoint secures connectivity, not authentication. Keep
+HTTPS hostnames for TLS/SNI; never replace the catalog endpoint with an IP.
 Foundry's resource location need not equal its resource group's location.
 
-The project makes the portal and playground useful, but it does not bypass
-network isolation. With public access disabled, data-plane testing requires a
-supported private connection and DNS from the developer's browser/client;
-verify the chosen playground scenario actually works. Use the AKS smoke Job
-when the developer machine is outside the VNet. Control-plane visibility and
-project creation alone do not prove playground or model API reachability.
+The project provides a portal organization surface but does not bypass network
+isolation or itself collect EthelFlow traces. With public access disabled,
+project playground data-plane testing requires a supported private connection
+and DNS from the developer's browser/client; that path is not yet verified.
+Control-plane visibility and project creation alone do not prove playground
+or model API reachability.
 
 Regional Standard processing follows the selected Azure **geography**, not a
 single-region guarantee; Data Zone processing follows its data-zone boundary.
@@ -203,55 +202,53 @@ terms before approving it; reject global processing by default.
 
 ## 5. Credential and Kubernetes configuration delivery
 
-### Initial implementation: Key Vault -> CSI -> environment reference
+### Implemented handoff template: Key Vault -> CSI -> environment reference
 
 The pinned [catalog loader](https://gitlab.com/ethz-ai-for-education/ethel/ethelflow/-/blob/ba14c73b38d3a4a7ced312b2894631cf7e8fd555/ethelflow/model_catalog.py)
 derives the key variable from the **provider name**. With provider `azethel`,
 the required name is `ETHELFLOW_PROVIDER_AZETHEL_API_KEY`; setting only
 `AZURE_OPENAI_API_KEY` will not work.
 
-1. Write the account's active key directly to an `ai-provider-api-key` secret in
-   the existing Key Vault through a secure Bicep secret resource using
-   `listKeys()`. Never output it, save it in azd `.env`, pass it on command
-   lines, bake it into images, or commit literal/base64 keys into YAML.
-   Confirm the chosen vault deployment API and deploying identity support this
-   ARM secret write before relying on it; preserve the existing explicit
-   Key Vault access-repair behavior. Reuse an existing canonical secret on
-   ordinary retries; write on creation or explicit repair/rotation, not on every
-   infrastructure deployment.
-2. Create `ethel-runtime` ServiceAccount in namespace `ethel`, annotate
-   `azure.workload.identity/client-id` with `RUNTIME_IDENTITY_CLIENT_ID`, and
-   label consuming pod templates `azure.workload.identity/use: "true"`.
-   Reuse the exact existing federated subject and tenant.
-3. Add a namespace-scoped Azure `SecretProviderClass` using that runtime client
-   ID, tenant and vault. Mount `ai-provider-api-key` read-only and use
-   `secretObjects` to synchronize only that value into an Opaque Secret named
-   `ethel-ai-provider`, key `api-key`.
-4. Each authorized consumer mounts the CSI volume and uses explicit
+1. After Bicep deployment, `azethel provision` fetches account key1 into a
+   mode-700 temporary workspace, compares it with the existing
+   `ai-provider-api-key` Key Vault secret, and writes it through a private file
+   only when missing or changed. It is not emitted as output, saved in azd,
+   passed as a command argument, baked into images or committed to YAML.
+   Ordinary provision retries do not create new versions when key1 is unchanged.
+2. `scripts/render-foundry-runtime.sh <azd-environment>` reads only the
+   explicitly named environment's nonsecret outputs and renders
+   `ethel-runtime` ServiceAccount, model-catalog ConfigMap and namespace-scoped
+   Azure `SecretProviderClass`. It does not create pods or materialize the
+   synchronized Kubernetes Secret.
+3. The ServiceAccount uses the existing federated subject
+   `system:serviceaccount:ethel:ethel-runtime` and runtime client ID. The
+   SecretProviderClass reads `ai-provider-api-key` from Key Vault and
+   synchronizes it to Opaque Secret `ethel-ai-provider`, key `api-key`.
+4. Each authorized Flow pod must mount the CSI volume and use explicit
    `env[].valueFrom.secretKeyRef` to map `api-key` to
    `ETHELFLOW_PROVIDER_AZETHEL_API_KEY`. The manifest contains references, not
    credentials. CSI synchronization requires a mounting pod; handle startup
    ordering and do not assume the Secret exists before the first mount.
-5. Mount nonsecret catalog/registry ConfigMaps read-only at
-   `/etc/ethelflow/catalog.yaml` and
-   `/etc/ethelflow/derivation_registry.yaml`; configure
-   `ETHELFLOW_MODEL_CATALOG_PATH` and `ETHELFLOW_DERIVATION_REGISTRY_PATH`.
-   Set `ETHELFLOW_RUNTIME_MODE=deployed` on all 13 Flow processes.
+5. Mount the rendered catalog read-only at `/etc/ethelflow/catalog.yaml` and
+   set `ETHELFLOW_MODEL_CATALOG_PATH`. The derivation registry, other Flow
+   settings and `ETHELFLOW_RUNTIME_MODE=deployed` still need wiring in the
+   future workload manifests.
 6. Inject the provider key into Flow main, embedding, reasoning and
    provider-files. **Main requires every catalog provider key at startup** even
    though it delegates model work. Other baseline workers need their own
    documented config, not automatically the model key. Mount the same catalog
    for vector consumers and version-matched migrations as required.
-7. EthelApp gets `CHATAPI_BASE_URL` pointing to the private Flow main Service
-   and `CHATAPI_API_KEY` referencing the separate application-to-Flow
-   credential. Do not confuse this key, Flow's access-token signing secret, or
-   the AI account key. Never send provider keys to browser-side configuration.
+7. EthelApp does not receive the model key. When app workloads are added, it
+   uses `CHATAPI_BASE_URL` and the separate application-to-Flow credential;
+   never send provider keys to browser-side configuration.
 
 An env file is unnecessary: the pinned code reads process environment variables,
 not an arbitrary mounted provider-key file. CSI plus `secretKeyRef` avoids an
 entrypoint wrapper. Restrict Kubernetes Secret read/pod-create/exec privileges;
 Secret encoding is not access control. The existing runtime identity has
 vault-wide read access, so this is not per-process isolation at the vault layer.
+The eventual pod manifest must opt in explicitly; the runtime renderer does
+not broadcast a key to other namespaces or system pods.
 
 For another namespace, explicitly create its ServiceAccount, federated subject
 and SecretProviderClass; Kubernetes Secrets cannot be referenced cross-namespace.
@@ -265,13 +262,16 @@ variables or cached clients**. Use an explicit rolling restart of every
 credential consumer after a synchronized secret-version change; no new
 cluster-wide restart controller is necessary for the demonstrator.
 
-For dual-key rotation: regenerate the inactive key, publish it as a new vault
-secret version, wait for synchronization, roll consumers, verify real calls,
-then invalidate the old key. Preserve the active-key selection in nonsecret
-deployment state so a later Bicep run cannot overwrite it with an invalid key.
-Ordinary provision retries must not regenerate keys or create unnecessary
-secret versions; reconcile only on creation or explicit repair/rotation.
-On failure, retain the previous valid key until recovery is verified.
+`AZURE_AI_ACTIVE_KEY` selects account `key1` or `key2` and defaults to `key1`.
+To rotate, set the selected azd environment to the currently valid inactive
+key, then run the confirmed `azethel provision` reconcile. It updates the
+Key Vault value only when it differs. Wait for CSI synchronization, explicitly
+restart all credential consumers, verify real calls, then regenerate the old
+key. Keep the new selector saved so later provision runs do not restore the old
+key. For the next rotation, switch back only after that key has been renewed.
+The provision command still reconciles infrastructure; there is no standalone
+key-rotation command. On failure, retain the previous valid key until recovery
+is verified.
 
 Keyless model access is a later upstream-compatible improvement: add refreshable
 Entra token support to **all** SDK and raw HTTP adapters and the deployed-mode
@@ -296,7 +296,8 @@ rely on a mutable shared file changing atomically across every workload.
    and credentials available for rollback. With one replica per process, a
    restart can interrupt requests; temporarily adding replicas and draining
    in-flight requests can reduce downtime but cannot guarantee zero downtime.
-   Do not assume the current unimplemented manifests already support this.
+   The current runtime template has no rollout automation; validate the
+   workload-specific rolling strategy before relying on it.
 3. Coordinate provider-files and reasoning as a single cutover: file IDs are
    provider-account-specific, and Flow caches file references by provider name,
    deployment and other fields, **not endpoint**. For a different account use
@@ -320,27 +321,27 @@ rely on a mutable shared file changing atomically across every workload.
 
 ## 6. Implementation sequence
 
-| Step | Changes and exit gate |
+| Step | Current state |
 |---|---|
-| 1. Resolve and validate | Extend shared settings/selected-environment loading for managed AI settings; verify target, stable AKS, provider registration, permissions, model lifecycle/API/SKU/quota and current network inventory read-only |
-| 2. Extend Bicep | Add Foundry account/project and private connectivity; pass AI location independently; output only nonsecret account/project IDs, endpoints and deployment aliases |
-| 3. Integrate lifecycle | Extend provision, validation/what-if and deployed-resource verification for account, project, deployments, private endpoint and DNS; include AI in confirmation, timeline, actionable failures and cleanup of cached outputs |
-| 4. Deliver config | Render versioned nonsecret catalogs/settings; create ServiceAccount, SecretProviderClass and AI smoke Job; keep resolved settings out of committed environment-specific YAML |
-| 5. Verify in AKS | Run the exact-image AI smoke Job with the same identity, CSI mounts, env names, catalog and provider adapters intended for Flow; record nonsecret results |
-| 6. Wire applications later | Add references to the eventual Flow manifests and App-to-Flow config; run database-backed RAG and attachment acceptance before claiming EthelApp/EthelFlow work |
-| 7. Document operations | Update README/help and architecture for confirmed read-only checks, billable provision, rotation and destructive teardown; retain confirmations and concise default output |
+| 1. Settings | Implemented: shared defaults, selected azd settings and independent AI region. `diagnose` does not query model lifecycle, API support or quota. |
+| 2. Bicep | Implemented: account/project, model deployments, existing-VNet private endpoint/DNS and nonsecret outputs. No live deployment has been run. |
+| 3. Provision lifecycle | Implemented: confirmation, AI settings persistence, ARM validation, resource checks and secure Key Vault key synchronization. Live model availability and endpoint acceptance remain unverified. |
+| 4. Runtime config | Implemented: renderer creates the nonsecret model catalog, ServiceAccount and SecretProviderClass. It does not create workload pods or a smoke Job. |
+| 5. Verify in AKS | Pending: test CSI secret sync, private DNS/HTTPS, embeddings, chat, Responses and Files from an authorized pod. |
+| 6. Wire applications | Pending: add Flow pod mounts/secret references and App-to-Flow configuration; run database-backed RAG and attachment acceptance. |
+| 7. Document operations | Implemented: README, CLI help and deployment plan describe billable provision, runtime handoff, rotation caveats and destructive teardown. |
 
-Use `AZURE_AI_MODE=managed` as the implementation priority. Preserve the
-documented `existing`/`disabled` semantics without pretending they are already
-implemented: unsupported modes must fail explicitly. Existing mode must not
-create, rotate or delete externally owned accounts/keys and must validate the
-same API/residency/connectivity contract. Disabled cannot pass AI readiness
-while the selected App/Flow configuration requires model calls.
+`AZURE_AI_MODE=managed` is the only mode supported by `provision`; `existing`
+and `disabled` fail explicitly. The current model and capacity are repository
+defaults that may be changed in `config/settings.json` or overridden in the
+selected azd environment. `AZURE_AI_ACTIVE_KEY` defaults to `key1` and accepts
+`key1` or `key2` for staged rotation. Verify availability, quota, API/file
+compatibility and data processing scope before deploying a changed selection.
 
-Persist model/version/alias/SKU/capacity, processing scope, API settings and
-output/effort policy as nonsecret selected-environment settings. Store proposed
-shared defaults in the existing ConfigMap mechanism. Settings/environment
-allowlists, Bicep parameters and Kustomize rendering must agree.
+Persist model/version/alias/SKU/capacity as nonsecret selected-environment
+settings. The current catalog fixes API versions and effort/output defaults in
+the rendered template; confirm those settings with the pinned Flow adapters
+before enabling the workloads.
 
 Reconcile managed infrastructure idempotently; partial failure must say what
 exists and how to retry. Do not rebuild AKS to add Foundry. Changing mode or
@@ -353,19 +354,16 @@ and name reuse follow the service's current behavior, without automatic purge.
 
 ### Local implementation gates
 
-- Compile Bicep and test main/AI parameter propagation, distinct app/AI locations,
-  resource graph ordering and absence of secret outputs.
-- Add focused cases to the existing provisioning/diagnose/CLI tests for model
-  selection, exact quota-name matching, residency/lifecycle rejection, managed
-  versus external ownership, secure reruns, failures and cached-output cleanup.
-- Render Kustomize and verify references, namespace/SA/federated-subject
-  agreement, CSI volume plus secret synchronization, exact env names, catalog
-  schema and 3072-dimensional space. Test missing credentials fail explicitly.
-- Use [the repository validation workflow](../AGENTS.md). Lifecycle changes
-  shared across commands warrant `bash tests/run.sh`; add only relevant heavy
-  provisioning/diagnose checks for changed preview/quota paths. UI changes, if
-  needed, use the specified terminal selection. Do not run full `--all` as a
-  routine confidence check.
+- Compile Bicep and test main/AI parameter propagation, distinct app/AI
+  locations, resource graph and absence of secret outputs.
+- Test provision confirmation, selected settings, secure key synchronization
+  and idempotent retries. Dynamic quota/model discovery is not implemented and
+  must not be reported as a successful preflight.
+- Render the runtime resources and inspect the namespace, ServiceAccount,
+  SecretProviderClass, exact env var name and model catalog. Verify the CSI
+  mount and API calls only after an authorized workload is deployed.
+- Use [the repository validation workflow](../AGENTS.md) and stop after the
+  focused checks pass. Do not run the full suite as a routine confidence check.
 
 ### Approved Azure execution gates
 

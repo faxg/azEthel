@@ -1,0 +1,110 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ethelflow-model-catalog
+  namespace: ethel
+data:
+  catalog.yaml: |
+    version: 1
+    providers:
+      azethel:
+        kind: azure_openai
+        endpoint: ${AI_ACCOUNT_ENDPOINT}
+        interfaces:
+          chat_completions:
+            api_style: azure_preview
+            api_version: 2025-04-01-preview
+            supports:
+              text: true
+              structured_json_schema: true
+              image_data_url: false
+              remote_image_url: false
+              provider_file_id: false
+          responses:
+            api_style: azure_v1
+            base_path: /openai/v1
+            endpoint_path: /responses
+            supports:
+              text: true
+              structured_json_schema: true
+              input_file_id: true
+              input_image_file_id: true
+              pdf_file_id: true
+          files:
+            api_style: azure_preview
+            api_version: 2025-04-01-preview
+            endpoint_path: /openai/files
+            supports:
+              upload: true
+              retrieve: true
+              delete: true
+            purpose_by_use:
+              prompt_input: assistants
+              vision_input: assistants
+        file_input:
+          enabled: true
+          upload_interface: files
+          request_interface: responses
+          purpose_by_part_type:
+            input_file: prompt_input
+            input_image: vision_input
+        managed_retrieval:
+          file_search:
+            enabled: false
+    embeddings:
+      spaces:
+        ada3_large:
+          base_model: text-embedding-3-large
+          tokenizer: cl100k_base
+          max_input_tokens: 8192
+          dimension: 3072
+          store:
+            table: ada3_large
+    inference:
+      classes:
+        reasoning:
+          interface: chat_completions
+    tenants:
+      ethz:
+        embeddings:
+          default_space: ada3_large
+          provider: azethel
+          deployment: ${AI_EMBEDDING_DEPLOYMENT_NAME}
+        inference:
+          reasoning:
+            provider: azethel
+            deployment: ${AI_INFERENCE_DEPLOYMENT_NAME}
+            max_output_tokens: 8192
+            reasoning_effort: low
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ethel-runtime
+  namespace: ethel
+  annotations:
+    azure.workload.identity/client-id: "${RUNTIME_IDENTITY_CLIENT_ID}"
+---
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: ethelflow-ai-provider
+  namespace: ethel
+spec:
+  provider: azure
+  secretObjects:
+    - secretName: ethel-ai-provider
+      type: Opaque
+      data:
+        - objectName: ai-provider-api-key
+          key: api-key
+  parameters:
+    usePodIdentity: "false"
+    clientID: "${RUNTIME_IDENTITY_CLIENT_ID}"
+    keyvaultName: "${KEY_VAULT_NAME}"
+    tenantId: "${AZURE_TENANT_ID}"
+    objects: |
+      array:
+        - |
+          objectName: ai-provider-api-key
+          objectType: secret

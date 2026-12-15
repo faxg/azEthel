@@ -34,7 +34,7 @@ for arg in "$@"; do
 done
 if (( ${#files[@]} == 0 )); then files=(tests/*.bats); fi
 
-for tool in bash gum jq timeout shellcheck bats script; do
+for tool in bash gum jq timeout shellcheck bats script envsubst; do
   command -v "$tool" >/dev/null || { printf 'Missing test dependency: %s\n' "$tool" >&2; exit 127; }
 done
 mapfile -t scripts < <(find scripts .devcontainer -type f -name '*.sh' -print | sort)

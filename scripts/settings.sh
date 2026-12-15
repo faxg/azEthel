@@ -125,13 +125,31 @@ settings_write_infrastructure_parameters() {
   jq -n --arg name "${env_values[AZURE_ENV_NAME]}" \
     --arg location "${settings[AZURE_LOCATION]}" --arg aks "${settings[AKS_KUBERNETES_VERSION]}" \
     --arg principal_id "$principal_id" --arg admin_override "${env_values[AKS_CLUSTER_ADMIN_PRINCIPAL_ID]-}" \
+    --arg ai_location "${settings[AZURE_AI_LOCATION]}" \
+    --arg embedding_deployment "${settings[AZURE_AI_EMBEDDING_DEPLOYMENT_NAME]}" \
+    --arg embedding_model "${settings[AZURE_AI_EMBEDDING_MODEL_NAME]}" \
+    --arg embedding_version "${settings[AZURE_AI_EMBEDDING_MODEL_VERSION]}" \
+    --arg embedding_sku "${settings[AZURE_AI_EMBEDDING_SKU_NAME]}" \
+    --arg embedding_capacity "${settings[AZURE_AI_EMBEDDING_CAPACITY]}" \
+    --arg inference_deployment "${settings[AZURE_AI_INFERENCE_DEPLOYMENT_NAME]}" \
+    --arg inference_model "${settings[AZURE_AI_INFERENCE_MODEL_NAME]}" \
+    --arg inference_version "${settings[AZURE_AI_INFERENCE_MODEL_VERSION]}" \
+    --arg inference_sku "${settings[AZURE_AI_INFERENCE_SKU_NAME]}" \
+    --arg inference_capacity "${settings[AZURE_AI_INFERENCE_CAPACITY]}" \
     --arg pg_version "$pg_version" --arg sku "$sku" --arg tier "$tier" --arg pg "$postgres" '
       { "$schema":"https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
         contentVersion:"1.0.0.0", parameters:({
-          environmentName:$name, location:$location, kubernetesVersion:$aks, clusterAdminPrincipalId:$principal_id,
+          environmentName:$name, location:$location, aiLocation:$ai_location, kubernetesVersion:$aks, clusterAdminPrincipalId:$principal_id,
           clusterAdminPrincipalIdOverride:$admin_override,
           postgresVersion:$pg_version, postgresSkuName:$sku, postgresSkuTier:$tier,
+          embeddingDeploymentName:$embedding_deployment, embeddingModelName:$embedding_model,
+          embeddingModelVersion:$embedding_version, embeddingSkuName:$embedding_sku,
+          embeddingCapacity:$embedding_capacity, inferenceDeploymentName:$inference_deployment,
+          inferenceModelName:$inference_model, inferenceModelVersion:$inference_version,
+          inferenceSkuName:$inference_sku, inferenceCapacity:$inference_capacity,
           provisionPostgres:$pg,
           postgresAdminPassword:(if $pg == "true" then "PreviewOnly123!NotARealPassword" else "" end)
-        } | map_values({value:.})) }' >"$destination"
+        } | to_entries | map({key:.key,value:{value:
+          (if .key == "embeddingCapacity" or .key == "inferenceCapacity" then (.value | tonumber) else .value end)}}) | from_entries) }' \
+    >"$destination"
 }

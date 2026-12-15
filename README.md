@@ -8,16 +8,18 @@ complete successful Azure infrastructure lifecycle has been verified.
 See the [current checkpoint](.azure/deployment-plan.md#current-implementation-and-codespaces-handoff)
 for what to resume next.
 
-The proposed [Foundry deployment plan](docs/foundry-deployment-plan.md) details
-embedding/inference models, private AKS endpoint access and Key Vault-backed
-credential injection. It does not provision resources or imply AI readiness.
+The [Foundry deployment plan](docs/foundry-deployment-plan.md) documents the
+implemented account, project, model, private-network and Key Vault integration.
+The code has not been deployed to Azure, and model/API compatibility and
+in-cluster calls remain unverified.
 
 The Gum-powered shell CLI, Bubble Tea terminal UI, azd/Bicep foundation,
 source-ref checks, read-only Azure preflight, and Kustomize namespace/static
-app-node pool exist. Application workloads, Foundry deployment, and bootstrap
-are not ready: the ETHEL-owned model/derivation configuration, database
-role/bootstrap contract, public hostname/TLS inputs, and measured per-process
-resource settings are unresolved.
+app-node pool and Foundry provisioning are implemented. Application workloads,
+bootstrap and a live Foundry deployment are not ready: the ETHEL-owned
+derivation configuration, database role/bootstrap contract, public hostname/TLS
+inputs, measured per-process resource settings, model/API compatibility and
+in-cluster AI acceptance remain unresolved.
 Do not apply the Kustomize overlay yet; its configured application node pool
 can incur charges. The default node SKU is restricted in Switzerland North
 for the tested subscription. Verify SKU availability and quota, as well as
@@ -140,8 +142,8 @@ targets** (the next step in Guided setup):
    default to `swedencentral` for both application and AI independently.
    Confirm to save `AZURE_LOCATION` and
    `AZURE_AI_LOCATION` to the selected azd environment. No Azure resource is
-   changed. The AI region is reserved for future configuration; AI deployment
-   and regional model availability are not implemented or verified.
+   changed. The AI region configures Foundry provisioning; model availability,
+   quota and compatibility are not checked by this selection flow.
 6. Run **Check readiness**. This verifies authentication and identity alignment
    separately; selecting targets does not grant access or log either tool in.
 
@@ -372,9 +374,11 @@ cluster-version settings; keep kubectl compatible with the selected cluster.
 These are demonstrator starting points, **not verified availability or sizing**.
 Options override environment values, which override defaults; output labels the
 source of each value. The commands do not save defaults to the azd environment.
-`managed` describes the intended AI mode; Foundry provisioning and compatible
-models are not implemented or verified. Check versions, quotas, model
-availability, and regional support before deployment.
+`managed` is the only mode currently provisioned. Bicep creates the Foundry
+account/project, two model deployments, private endpoint and DNS; the account
+key is synchronized to Key Vault after deployment. Model versions, quota,
+regional availability and compatibility with the pinned Flow adapters are not
+validated by `diagnose`; verify them before billable provisioning.
 
 Results are summarized as **PASS** (checked), **FAIL** (needs attention), or
 **UNKNOWN** (not verified). Terminal `diagnose` output folds passing checks
@@ -545,10 +549,11 @@ The PostgreSQL server must support password authentication because both
 pinned applications require password-based PostgreSQL DSNs. Entra
 authentication remains enabled for the bootstrap administrator.
 Bicep dependency ordering is handled internally by `./azethel provision`:
-validate current settings against Azure, create shared infrastructure when
-needed, securely generate/store the administrator secret, then provision
-PostgreSQL and verify deployed resources. There are no manual phase switches
-or password prompts.
+validate current settings against Azure, create shared infrastructure with
+PostgreSQL disabled when needed, securely generate/store the administrator
+secret, then provision PostgreSQL and verify deployed resources. There are no
+manual phase switches or password prompts. Provisioning retries known Azure
+operation conflicts only when the attempt reports no known permanent error.
 
 The API server subnet explicitly retains its
 `Microsoft.ContainerService/managedClusters` delegation, required by
@@ -558,12 +563,75 @@ Azure tries to remove a delegation used by AKS. After updating the template,
 rerun `./azethel provision` against the same environment; do not delete the
 cluster, subnet or partially created resources to recover from this error.
 
-The Bicep module graph completes networking (including the PostgreSQL DNS/VNet
-link) and shared services before identities/RBAC, and identities/RBAC before AKS.
+The Bicep module graph completes networking and shared services before
+identities/RBAC, and identities/RBAC before AKS. The PostgreSQL private DNS
+zone and VNet link are created only when PostgreSQL is enabled. Foundry uses
+the independently selected AI region; its private endpoint and OpenAI private
+DNS zone attach to the existing AKS VNet and `aks-user` subnet.
+Provisioning grants the deployment identity Cognitive Services OpenAI User on
+the Foundry account. The AKS admin override does not change this recipient.
+Rerun provisioning to apply the assignment to an existing account; Azure RBAC
+propagation can take time. Private network access is still required.
 Workload federation waits for the AKS OIDC issuer. PostgreSQL depends on the
 network and bootstrap identity; its Entra administrator follows the server.
 Independent modules may run concurrently; artificial sequential dependencies
 are not added.
+
+`provision` also creates a Microsoft Foundry `AIServices` account, the
+`ethel` project, an embedding deployment (`text-embedding-3-large` v1,
+`Standard`, 10 capacity units) and an inference deployment (`gpt-5.4-mini`
+2026-03-17, `DataZoneStandard`, 10 units). These are shared defaults in
+[config/settings.json](config/settings.json); model usage
+is metered separately and excluded from `estimate`. `AZURE_AI_LOCATION` is
+independent of `AZURE_LOCATION`, and both default to Sweden Central.
+Provisioning currently supports only `AZURE_AI_MODE=managed`. `--skip-postgres`
+does not omit Foundry. ARM validation is not proof of available model quota,
+allocation, or compatibility with EthelFlow's preview/file API paths.
+
+The Foundry account has public network access disabled. A private endpoint in
+the existing VNet and its linked OpenAI private DNS zone provide the account
+hostname to AKS; the model key is never emitted as a deployment output or saved
+in azd.
+After provisioning and once namespace `ethel` exists, render/apply the
+namespace-scoped, nonsecret runtime resources for the explicitly selected
+environment:
+
+```bash
+kubectl apply -f k8s/base/namespace.yaml
+./scripts/render-foundry-runtime.sh <azd-environment> \
+  | kubectl apply -f -
+```
+
+Confirm `kubectl config current-context` first. Apply only the namespace file;
+the full Kustomize base also creates a potentially billable application
+NodePool. The renderer reads only
+nonsecret endpoint, alias, identity, tenant and vault values from that azd
+environment. It creates the model-catalog ConfigMap, `ethel-runtime`
+ServiceAccount and Key Vault CSI `SecretProviderClass`; it does not create
+application pods or materialize a Kubernetes Secret by itself.
+
+The selected Key Vault source is configured by `AZURE_AI_ACTIVE_KEY` (`key1`
+by default; `key1` or `key2`). For a staged rotation, save the other key with
+`azd env set AZURE_AI_ACTIVE_KEY key2`, then rerun the confirmed `provision`
+reconcile.
+After CSI sync, roll and verify every opted-in Flow consumer before regenerating
+the old account key. Environment variables and cached Flow clients do not
+hot-reload; with one replica, a restart can briefly interrupt requests.
+
+Only authorized EthelFlow pod templates should opt in: use service account
+`ethel-runtime`, label the pod template
+`azure.workload.identity/use: "true"`, mount CSI class
+`ethelflow-ai-provider`, and reference `ethel-ai-provider` / `api-key` as
+`ETHELFLOW_PROVIDER_AZETHEL_API_KEY` through `secretKeyRef`. The CSI mount is
+required before the synchronized Secret exists. Mount the catalog at
+`/etc/ethelflow/catalog.yaml` and set
+`ETHELFLOW_MODEL_CATALOG_PATH=/etc/ethelflow/catalog.yaml` on Flow processes
+that consume it. Do not inject the model key into EthelApp, unrelated
+application pods, or system pods. Full Flow workload manifests, rolling
+rotation, and in-cluster API smoke tests are still pending. The runtime
+identity has vault-scoped secret-read permission, so restrict Kubernetes
+namespace RBAC and pod create/exec access; this handoff is not per-secret Azure
+RBAC isolation.
 
 Provisioning grants **Azure Kubernetes Service RBAC Cluster Admin** at the AKS
 cluster scope. By default the recipient is the signed-in deployer (human or CI
@@ -807,7 +875,11 @@ stops instead of silently abandoning the group. Review and finish that lifetime
 with `deprovision` before starting a fresh one. `validate` and `diagnose` never
 rotate targets or create resources.
 
-If `azd provision` fails, its captured stdout and stderr are printed before the
+Transient Azure operation conflicts during `azd provision` are retried up to
+three times, waiting 30, 60, then 120 seconds within the phase's one-hour time
+limit. Retries reuse the same target, settings, and secrets. Permission, template,
+quota, policy, timeout, and cancellation failures are not automatically retried.
+If provisioning still fails, its captured stdout and stderr are printed before the
 lifecycle error; review that native diagnostic rather than the exit code alone.
 `Deploy network, shared services, identities and AKS` creates core infrastructure with
 PostgreSQL disabled, before generating/storing the password. A failure there

@@ -8,6 +8,9 @@ param location string
 @maxLength(40)
 param nameToken string
 
+@description('Whether PostgreSQL is included in this deployment.')
+param provisionPostgres bool
+
 @description('Tags applied to resources.')
 param tags object = {}
 
@@ -71,13 +74,13 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
   }
 }
 
-resource postgresDns 'Microsoft.Network/privateDnsZones@2024-06-01' = {
+resource postgresDns 'Microsoft.Network/privateDnsZones@2024-06-01' = if (provisionPostgres) {
   name: 'azethel.${uniqueString(resourceGroup().id)}.postgres.database.azure.com'
   location: 'global'
   tags: tags
 }
 
-resource postgresDnsLink 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2024-06-01' = {
+resource postgresDnsLink 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2024-06-01' = if (provisionPostgres) {
   parent: postgresDns
   name: 'aks-network'
   location: 'global'
@@ -94,5 +97,5 @@ output apiSubnetId string = '${vnet.id}/subnets/aks-api'
 output systemSubnetId string = '${vnet.id}/subnets/aks-system'
 output userSubnetId string = '${vnet.id}/subnets/aks-user'
 output postgresSubnetId string = '${vnet.id}/subnets/postgres'
-output postgresDnsZoneId string = postgresDns.id
-output postgresDnsLinkId string = postgresDnsLink.id
+output postgresDnsZoneId string = provisionPostgres ? postgresDns!.id : ''
+output postgresDnsLinkId string = provisionPostgres ? postgresDnsLink!.id : ''

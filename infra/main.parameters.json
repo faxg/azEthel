@@ -8,6 +8,9 @@
     "location": {
       "value": "${AZURE_LOCATION}"
     },
+    "aiLocation": {
+      "value": "${AZURE_AI_LOCATION}"
+    },
     "kubernetesVersion": {
       "value": "${AKS_KUBERNETES_VERSION}"
     },
@@ -25,6 +28,36 @@
     },
     "postgresSkuTier": {
       "value": "${POSTGRES_SKU_TIER}"
+    },
+    "embeddingDeploymentName": {
+      "value": "${AZURE_AI_EMBEDDING_DEPLOYMENT_NAME}"
+    },
+    "embeddingModelName": {
+      "value": "${AZURE_AI_EMBEDDING_MODEL_NAME}"
+    },
+    "embeddingModelVersion": {
+      "value": "${AZURE_AI_EMBEDDING_MODEL_VERSION}"
+    },
+    "embeddingSkuName": {
+      "value": "${AZURE_AI_EMBEDDING_SKU_NAME}"
+    },
+    "embeddingCapacity": {
+      "value": "${AZURE_AI_EMBEDDING_CAPACITY}"
+    },
+    "inferenceDeploymentName": {
+      "value": "${AZURE_AI_INFERENCE_DEPLOYMENT_NAME}"
+    },
+    "inferenceModelName": {
+      "value": "${AZURE_AI_INFERENCE_MODEL_NAME}"
+    },
+    "inferenceModelVersion": {
+      "value": "${AZURE_AI_INFERENCE_MODEL_VERSION}"
+    },
+    "inferenceSkuName": {
+      "value": "${AZURE_AI_INFERENCE_SKU_NAME}"
+    },
+    "inferenceCapacity": {
+      "value": "${AZURE_AI_INFERENCE_CAPACITY}"
     },
     "provisionPostgres": {
       "value": "${PROVISION_POSTGRES}"

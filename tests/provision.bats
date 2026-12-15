@@ -3,7 +3,8 @@ load test_helper
 
 setup() {
   setup_cli
-  export AZD_STATE="$TEST_ROOT/environment.json" VAULT_SECRET="$TEST_ROOT/vault-secret" ROLE_ASSIGNED="$TEST_ROOT/role-assigned"
+  export AZD_STATE="$TEST_ROOT/environment.json" VAULT_SECRET="$TEST_ROOT/vault-secret"
+  export AI_VAULT_SECRET="$TEST_ROOT/ai-vault-secret" ROLE_ASSIGNED="$TEST_ROOT/role-assigned"
   cat >"$AZD_STATE" <<'JSON'
 {"AZURE_ENV_NAME":"test","AZURE_RESOURCE_GROUP":"rg-fixture","AZURE_SUBSCRIPTION_ID":"11111111-1111-1111-1111-111111111111","AZURE_TENANT_ID":"22222222-2222-2222-2222-222222222222"}
 JSON
@@ -53,13 +54,25 @@ case "$*" in
     jq --arg key "$3" --arg value "$4" '.[$key]=$value' "$AZD_STATE" >"$AZD_STATE.next"
     mv "$AZD_STATE.next" "$AZD_STATE" ;;
   'env get-value KEY_VAULT_NAME') jq -r .KEY_VAULT_NAME "$AZD_STATE" ;;
+  'env get-value AI_ACCOUNT_NAME') printf 'ai-fixture\n' ;;
   'provision --no-prompt')
     [[ "$AZURE_RESOURCE_GROUP" == "${EXPECTED_GROUP:-$(jq -r .AZURE_RESOURCE_GROUP "$AZD_STATE")}" && "$AZURE_ENV_NAME" == test ]]
+    PROVISION_POSTGRES=$(jq -er '.PROVISION_POSTGRES' "$AZD_STATE")
     printf 'cluster admin principal=%s\n' "$AZURE_PRINCIPAL_ID" >>"$TOOL_LOG"
     printf 'cluster admin override=%s\n' "$AKS_CLUSTER_ADMIN_PRINCIPAL_ID" >>"$TOOL_LOG"
     if [[ -n "${PROVISION_DELAY:-}" ]]; then sleep "$PROVISION_DELAY"; fi
     printf 'provision phase=%s\n' "$PROVISION_POSTGRES" >>"$TOOL_LOG"
     printf 'postgres params=%s,%s,%s secret=%s\n' "$POSTGRES_VERSION" "$POSTGRES_SKU_NAME" "$POSTGRES_SKU_TIER" "${POSTGRES_ADMIN_PASSWORD:+present}" >>"$TOOL_LOG"
+    if [[ -n "${TRANSIENT_PROVISION_FAILURES:-}" ]]; then
+      count=0
+      [[ ! -f "$TEST_ROOT/provision-attempts" ]] || read -r count <"$TEST_ROOT/provision-attempts"
+      printf '%s\n' "$((count + 1))" >"$TEST_ROOT/provision-attempts"
+      if (( count < TRANSIENT_PROVISION_FAILURES )); then
+        printf '%s\n' "${PROVISION_STDOUT:-}"
+        printf '%s\n' "${PROVISION_STDERR:-RequestConflict: another operation is in progress}" >&2
+        exit 7
+      fi
+    fi
     if [[ "${FAIL_PROVISION:-}" == true ]]; then
       printf '%s' "${PROVISION_STDOUT:-}"
       printf '%s' "${PROVISION_STDERR:-}" >&2
@@ -121,12 +134,17 @@ case "$*" in
   'deployment group show '*)
     [[ "${FAIL_DEPLOYED_MODULE:-}" != "$5" ]] || exit 7
     principal="${AKS_CLUSTER_ADMIN_PRINCIPAL_ID:-${AZURE_PRINCIPAL_ID:-33333333-3333-3333-3333-333333333333}}"
-    jq -n --arg principal "${DEPLOYED_ADMIN_PRINCIPAL_ID:-${principal,,}}" '{properties:{provisioningState:"Succeeded",outputs:(
+    jq -n --arg principal "${DEPLOYED_ADMIN_PRINCIPAL_ID:-${principal,,}}" \
+      --arg postgres "$(jq -r '.PROVISION_POSTGRES' "$AZD_STATE")" '{properties:{provisioningState:"Succeeded",outputs:(
       (["vnetId","postgresDnsZoneId","postgresDnsLinkId","registryId","vaultId","storageId","workspaceId",
         "clusterIdentityId","kubeletIdentityId","runtimeIdentityId","bootstrapIdentityId",
-        "clusterId","serverId","bootstrapAdministratorId"] | map({key:.,value:{value:
-          ("/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.Example/resources/" + .)}}) | from_entries)
-        + {clusterAdminPrincipalId:{value:$principal}})}}' ;;
+        "clusterId","serverId","bootstrapAdministratorId","foundryAccountId","foundryProjectId",
+        "embeddingDeploymentId","inferenceDeploymentId","privateEndpointId","privateDnsZoneGroupId"] | map({key:.,value:{value:
+          (if $postgres == "false" and startswith("postgresDns") then "" else
+            "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.Example/resources/" + . end)}}) | from_entries)
+        + {clusterAdminPrincipalId:{value:$principal},
+          privateDnsZoneIds:{value:["/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.Network/privateDnsZones/privatelink.openai.azure.com"]},
+          privateDnsLinkIds:{value:["/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.Network/privateDnsZones/privatelink.openai.azure.com/virtualNetworkLinks/aks-network"]}})}}' ;;
   'resource show '*)
     jq -n --arg id "$4" --arg state "${RESOURCE_STATE:-Succeeded}" '{id:$id,properties:{provisioningState:$state}}' ;;
   'group exists '*)
@@ -158,22 +176,32 @@ case "$*" in
   'keyvault set-policy '*)
     [[ "${FAIL_ACCESS_POLICY:-}" != true ]] || { printf 'AuthorizationFailed: access policy write denied\n' >&2; exit 7; }
     touch "$ROLE_ASSIGNED" ;;
+  'cognitiveservices account keys list '*)
+    printf '{"key1":"fixture-model-api-key","key2":"unused-model-api-key"}\n' ;;
   'keyvault secret list '*)
     if [[ "${FAIL_METADATA:-}" == true && ! -f "$ROLE_ASSIGNED" ]]; then
       printf '%s\n' "${METADATA_ERROR:-ForbiddenByRbac: secrets/list permission is missing}" >&2
       exit 7
     fi
-    if [[ -f "$VAULT_SECRET" ]]; then printf '[{"name":"postgres-admin-password","attributes":{"enabled":true}}]\n'
-    else printf '[]\n'; fi ;;
+    jq -n --arg pg "$([[ -f "$VAULT_SECRET" ]] && printf true || printf false)" \
+      --arg ai "$([[ -f "$AI_VAULT_SECRET" ]] && printf true || printf false)" '
+      [if $pg == "true" then {name:"postgres-admin-password",attributes:{enabled:true}} else empty end,
+       if $ai == "true" then {name:"ai-provider-api-key",attributes:{enabled:true}} else empty end]' ;;
+  'keyvault secret show '*)
+    if [[ -f "$AI_VAULT_SECRET" ]]; then jq -n --rawfile value "$AI_VAULT_SECRET" '{value:$value}'
+    else printf '{}\n'; fi ;;
   'keyvault secret set '*)
+    name='' file=''
     while (( $# )); do
-      if [[ "$1" == --file ]]; then
-        [[ "$(stat -c %a "$2")" == 600 ]]
-        cp "$2" "$VAULT_SECRET"
-        break
-      fi
-      shift
-    done ;;
+      case "$1" in
+        --name) name=$2; shift 2 ;;
+        --file) file=$2; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    [[ "$(stat -c %a "$file")" == 600 ]]
+    if [[ "$name" == ai-provider-api-key ]]; then cp "$file" "$AI_VAULT_SECRET"
+    else cp "$file" "$VAULT_SECRET"; fi ;;
   *) exit 9 ;;
 esac
 STUB
@@ -450,7 +478,73 @@ STUB
         (.[0].dependsOn | any(contains("Microsoft.ContainerService/managedClusters")))))
   '
   jq -e '.parameters.clusterAdminPrincipalId.value == "${AZURE_PRINCIPAL_ID}" and
-    .parameters.clusterAdminPrincipalIdOverride.value == "${AKS_CLUSTER_ADMIN_PRINCIPAL_ID}"' "$TEST_ROOT/infra/main.parameters.json"
+    .parameters.clusterAdminPrincipalIdOverride.value == "${AKS_CLUSTER_ADMIN_PRINCIPAL_ID}" and
+    .parameters.aiLocation.value == "${AZURE_AI_LOCATION}" and
+    .parameters.embeddingCapacity.value == "${AZURE_AI_EMBEDDING_CAPACITY}" and
+    .parameters.inferenceCapacity.value == "${AZURE_AI_INFERENCE_CAPACITY}"' "$TEST_ROOT/infra/main.parameters.json"
+}
+
+@test "compiled Foundry account is private and orders models before private endpoint and project" {
+  command -v bicep >/dev/null || skip "Standalone Bicep CLI is required for template regression checks."
+  run bicep build "$TEST_ROOT/infra/main.bicep" --stdout
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | jq -e '
+    . as $root |
+    $root.resources[] | select(.name == "foundry") as $foundryModule |
+    $foundryModule.properties.template.resources as $resources |
+    ($resources[] | select(.type == "Microsoft.CognitiveServices/accounts")) as $account |
+    ($resources[] | select(.type == "Microsoft.CognitiveServices/accounts/projects")) as $project |
+    ($resources[] | select(.type == "Microsoft.Network/privateEndpoints")) as $endpoint |
+    ($resources[] | select(.type == "Microsoft.CognitiveServices/accounts/deployments" and
+      (.name | contains("inferenceDeploymentName")))) as $inference |
+    ($foundryModule.properties.template.variables |
+      to_entries | map(select(.value == [
+        "privatelink.openai.azure.com"
+      ])) | length == 1) and
+    $account.properties.publicNetworkAccess == "Disabled" and
+    $account.properties.networkAcls.defaultAction == "Deny" and
+    $account.properties.allowProjectManagement == true and
+    ($foundryModule.properties.parameters.privateEndpointSubnetId.value |
+      endswith(".outputs.userSubnetId.value]")) and
+    $endpoint.properties.privateLinkServiceConnections[0].properties.groupIds == ["account"] and
+    any($inference.dependsOn[]; contains("accounts/deployments") and contains("embeddingDeploymentName")) and
+    any($endpoint.dependsOn[]; contains("accounts/deployments") and contains("inferenceDeploymentName")) and
+    any($project.dependsOn[]; contains("Microsoft.Network/privateEndpoints")) and
+    ($root.outputs | has("AI_ACCOUNT_KEY") | not)
+  '
+}
+
+@test "compiled infrastructure creates PostgreSQL DNS only when PostgreSQL is enabled" {
+  command -v bicep >/dev/null || skip "Standalone Bicep CLI is required for template regression checks."
+  run bicep build "$TEST_ROOT/infra/main.bicep" --stdout
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | jq -e '
+    .resources[] | select(.name == "network") as $network |
+    ($network.properties.template.resources |
+      map(select(.type == "Microsoft.Network/privateDnsZones" or
+        .type == "Microsoft.Network/privateDnsZones/virtualNetworkLinks")) |
+      length == 2 and all(.[]; .condition == "[parameters('\''provisionPostgres'\'')]")) and
+    $network.properties.parameters.provisionPostgres.value ==
+      "[equals(parameters('\''provisionPostgres'\''), '\''true'\'')]"
+  '
+}
+
+@test "compiled Foundry template grants the deployment identity OpenAI User at account scope" {
+  command -v bicep >/dev/null || skip "Standalone Bicep CLI is required for template regression checks."
+  run bicep build "$TEST_ROOT/infra/main.bicep" --stdout
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | jq -e '
+    .resources[] | select(.name == "foundry") | .properties |
+    .parameters.adminPrincipalId.value == "[toLower(parameters('\''clusterAdminPrincipalId'\''))]" and
+    (.template | .variables.openAIUserRole == "5e0bd9bd-7b93-4f28-af87-19fc36ad61bd" and
+      ([.resources[] | select(.type == "Microsoft.Authorization/roleAssignments")] |
+        length == 1 and
+        (.[0].scope | contains("Microsoft.CognitiveServices/accounts")) and
+        (.[0].name | contains("adminPrincipalId")) and
+        .[0].properties.principalId == "[parameters('\''adminPrincipalId'\'')]" and
+        (.[0].properties.roleDefinitionId | contains("openAIUserRole")) and
+        (.[0].dependsOn | any(contains("Microsoft.CognitiveServices/accounts")))))
+  '
 }
 
 @test "provision passes the verified deployment identity for users and service principals" {
@@ -464,6 +558,31 @@ STUB
     grep -q '^cluster admin principal=33333333-3333-3333-3333-333333333333$' "$TOOL_LOG"
     [[ "$output" == *'Assigned AKS RBAC Cluster Admin to 33333333-3333-3333-3333-333333333333 (deployment identity).'* ]]
   done
+}
+
+@test "provision preserves independent AI region and deployment overrides as typed parameters" {
+  jq '.AZURE_AI_LOCATION="northeurope" |
+    .AZURE_AI_EMBEDDING_CAPACITY="20" |
+    .AZURE_AI_INFERENCE_CAPACITY="25" |
+    .AZURE_AI_ACTIVE_KEY="key2"' "$AZD_STATE" >"$AZD_STATE.next"
+  mv "$AZD_STATE.next" "$AZD_STATE"
+  run "$CLI" provision --yes --skip-postgres
+  [ "$status" -eq 0 ]
+  jq -e '.AZURE_LOCATION == "swedencentral" and .AZURE_AI_LOCATION == "northeurope" and
+    .AZURE_AI_EMBEDDING_CAPACITY == "20" and .AZURE_AI_INFERENCE_CAPACITY == "25" and
+    .AZURE_AI_ACTIVE_KEY == "key2"' "$AZD_STATE"
+  jq -e '.parameters.aiLocation.value == "northeurope" and
+    .parameters.embeddingCapacity.value == 20 and
+    .parameters.inferenceCapacity.value == 25' "$TEST_ROOT/validated-parameters.json"
+  [ "$(cat "$AI_VAULT_SECRET")" = unused-model-api-key ]
+}
+
+@test "provision rejects invalid active Foundry key selector before mutations" {
+  export AZURE_AI_ACTIVE_KEY=key3
+  run "$CLI" provision --yes --skip-postgres
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'AZURE_AI_ACTIVE_KEY must be key1 or key2'* ]]
+  ! grep -Eq '^azd (env set|provision)|^az (provider register|group create|deployment group validate)' "$TOOL_LOG"
 }
 
 @test "CI can set an AKS admin distinct from the authenticated deployer unless the environment has a saved recipient" {
@@ -538,15 +657,27 @@ STUB
   [[ "$output" == *'Azure portal: https://portal.azure.com/#browse/resourcegroups'* ]]
   [[ "$output" == *'Deploying network, shared services, identities and AKS (without PostgreSQL)'* ]]
   jq -e '.AZURE_LOCATION == "swedencentral" and .AKS_KUBERNETES_VERSION == "1.36" and
+    .AZURE_AI_LOCATION == "swedencentral" and
+    .AZURE_AI_ACTIVE_KEY == "key1" and
+    .AZURE_AI_EMBEDDING_MODEL_NAME == "text-embedding-3-large" and
+    .AZURE_AI_INFERENCE_MODEL_NAME == "gpt-5.4-mini" and
     .PROVISION_POSTGRES == "true" and
     .POSTGRES_ADMIN_PASSWORD == "akvs://11111111-1111-1111-1111-111111111111/kv-fixture/postgres-admin-password"' "$AZD_STATE"
+  jq -e '.parameters.aiLocation.value == "swedencentral" and
+    .parameters.embeddingModelName.value == "text-embedding-3-large" and
+    .parameters.embeddingCapacity.value == 10 and
+    .parameters.inferenceModelName.value == "gpt-5.4-mini" and
+    .parameters.inferenceCapacity.value == 10' "$TEST_ROOT/validated-parameters.json"
   [ "$(grep '^provision phase=' "$TOOL_LOG")" = "$(printf 'provision phase=false\nprovision phase=true')" ]
   awk '/az deployment group validate/ { validate=NR } /azd env set AZURE_LOCATION/ { save=NR }
-    /phase=false/ { core=NR } /az keyvault secret set/ { secret=NR } /phase=true/ { pg=NR }
+    /phase=false/ { core=NR } /az keyvault secret set .*--name postgres-admin-password/ { secret=NR } /phase=true/ { pg=NR }
     END { exit !(validate && validate < save && save < core && core < secret && secret < pg) }' "$TOOL_LOG"
   [ -s "$VAULT_SECRET" ]
   [[ "$(cat "$VAULT_SECRET")" == Az9!* ]]
+  [ "$(cat "$AI_VAULT_SECRET")" = fixture-model-api-key ]
   ! grep -Fq "$(cat "$VAULT_SECRET")" "$TOOL_LOG" "$AZD_STATE"
+  ! grep -Fq "$(cat "$AI_VAULT_SECRET")" "$TOOL_LOG" "$AZD_STATE"
+  [[ "$output" != *"$(cat "$AI_VAULT_SECRET")"* ]]
   [[ "$output" != *"$(cat "$VAULT_SECRET")"* ]]
   secret_file=$(sed -n 's/.*--file \([^ ]*\).*/\1/p' "$TOOL_LOG")
   [ ! -e "$secret_file" ]
@@ -603,11 +734,115 @@ STUB
   [[ "$output" != *'Infrastructure provisioning completed'* ]]
 }
 
+@test "provision retries transient Azure conflicts without repeating secret preparation" {
+  cat >"$TOOLS/sleep" <<'STUB'
+#!/usr/bin/env bash
+printf 'retry wait %s\n' "$1" >>"$TOOL_LOG"
+STUB
+  chmod +x "$TOOLS/sleep"
+  export TRANSIENT_PROVISION_FAILURES=1
+  export PROVISION_STDOUT="Foundry account provisioning state is Accepted"
+  run "$CLI" provision --yes --no-progress
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'retrying provisioning in 30s (attempt 2/4)'* ]]
+  [[ "$output" == *'Infrastructure provisioning completed.'* ]]
+  [ "$(grep -c '^provision phase=false$' "$TOOL_LOG")" -eq 2 ]
+  [ "$(grep -c '^provision phase=true$' "$TOOL_LOG")" -eq 1 ]
+  [ "$(grep -c '^az keyvault secret set .*--name postgres-admin-password ' "$TOOL_LOG")" -eq 1 ]
+
+  cp "$VAULT_SECRET" "$TEST_ROOT/original-secret"
+  rm "$TEST_ROOT/provision-attempts"
+  : >"$TOOL_LOG"
+  export PROVISION_STDERR="AccountProvisioningStateNotSucceeded: provisioning state is Updating"
+  run "$CLI" provision --yes --no-progress
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^provision phase=true$' "$TOOL_LOG")" -eq 2 ]
+  ! grep -q '^provision phase=false$\|keyvault secret set .*--name postgres-admin-password ' "$TOOL_LOG"
+  cmp "$VAULT_SECRET" "$TEST_ROOT/original-secret"
+}
+
+@test "provision bounds conflict retries and preserves final diagnostics" {
+  cat >"$TOOLS/sleep" <<'STUB'
+#!/usr/bin/env bash
+printf 'retry wait %s\n' "$1" >>"$TOOL_LOG"
+STUB
+  chmod +x "$TOOLS/sleep"
+  export TRANSIENT_PROVISION_FAILURES=10
+  run "$CLI" provision --yes --no-progress --skip-postgres
+  [ "$status" -eq 1 ]
+  [ "$(grep -c '^azd provision ' "$TOOL_LOG")" -eq 4 ]
+  [ "$(grep '^retry wait ' "$TOOL_LOG")" = $'retry wait 30\nretry wait 60\nretry wait 120' ]
+  [[ "$output" == *'RequestConflict: another operation is in progress'* ]]
+  [[ "$output" == *'No further lifecycle steps were attempted'* ]]
+  ! grep -q 'deployment group show\|keyvault secret' "$TOOL_LOG"
+}
+
+@test "provision retry budget includes command and backoff time" {
+  run bash -s <<'SCRIPT'
+set -euo pipefail
+source "$TEST_ROOT/scripts/runtime.sh"
+source "$TEST_ROOT/scripts/commands/provision.sh"
+work="$TEST_ROOT/retry"
+mkdir "$work"
+command_name=provision verbose=false rich=false
+calls=0
+run_capture() {
+  printf 'capture %s %s\n' "$2" "$3"
+  : >"$work/command.err"
+  if [[ "$3" == sleep ]]; then
+    SECONDS=$((SECONDS + $4))
+    return 0
+  fi
+  calls=$((calls + 1))
+  (( calls < 2 )) || return 0
+  SECONDS=$((SECONDS + 20))
+  printf 'RequestConflict\n' >"$1"
+  RUN_ERROR='azd failed'
+  return 7
+}
+provision_run 100 testing azd provision --no-prompt
+SCRIPT
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'capture 100 azd'*'capture 35 sleep'*'capture 50 azd'* ]]
+}
+
+@test "provision does not retry permanent errors timeouts or insufficient remaining budget" {
+  for failure in AuthorizationFailed Forbidden BadRequest InvalidTemplate InvalidParameter MissingRequiredParameter QuotaExceeded InsufficientQuota RequestDisallowedByPolicy timeout killed missing budget; do
+    run env FAILURE="$failure" bash -s <<'SCRIPT'
+set -euo pipefail
+source "$TEST_ROOT/scripts/runtime.sh"
+source "$TEST_ROOT/scripts/commands/provision.sh"
+work="$TEST_ROOT/retry-$FAILURE"
+mkdir "$work"
+command_name=provision verbose=false rich=false
+run_capture() {
+  printf 'capture %s\n' "$3"
+  [[ "$3" != sleep ]] || exit 99
+  printf 'RequestConflict\n' >"$1"
+  printf '%s\n' "$FAILURE" >"$work/command.err"
+  RUN_ERROR='azd failed'
+  case "$FAILURE" in
+    timeout) return 124 ;;
+    killed) return 137 ;;
+    missing) return 127 ;;
+    budget) SECONDS=$((SECONDS + 80)) ;;
+  esac
+  return 7
+}
+provision_run 100 testing azd provision --no-prompt
+SCRIPT
+    [ "$status" -eq 1 ]
+    [[ "$output" != *'retrying provisioning'* ]]
+    [ "$(printf '%s\n' "$output" | grep -c '^capture azd$')" -eq 1 ]
+  done
+}
+
 @test "provision omits PostgreSQL without a CLI progress list" {
   run "$CLI" provision --yes --no-progress --skip-postgres --verbose
   [ "$status" -eq 0 ]
   [[ "$output" == *'Provisioning infrastructure without PostgreSQL'* && "$output" != *'|  - '* && "$output" != *'|  + '* ]]
-  ! grep -q 'keyvault secret\|phase=true' "$TOOL_LOG"
+  [ "$(cat "$AI_VAULT_SECRET")" = fixture-model-api-key ]
+  ! grep -q 'postgres-admin-password\|phase=true' "$TOOL_LOG"
 }
 
 @test "interactive provisioning uses validate-style task output and keeps no-color support" {
@@ -758,7 +993,7 @@ STUB
   [ "${lines[0]}" = 'Deployed infrastructure checks passed.' ]
   [ "${lines[1]}" = 'Infrastructure validation passed.' ]
   [[ "${lines[2]}" =~ ^Total\ time:\ [0-9]+:[0-5][0-9]$ ]]
-  [ "$(grep -c '^az resource show' "$TOOL_LOG")" -eq 12 ]
+  [ "$(grep -c '^az resource show' "$TOOL_LOG")" -eq 18 ]
   ! grep -q '^az deployment group show --name postgres\|^azd env set\|^azd provision' "$TOOL_LOG"
   export RESOURCE_STATE=Failed
   run "$CLI" validate --deployed
@@ -883,7 +1118,7 @@ STUB
   cmp "$AZD_STATE" "$TEST_ROOT/before.json"
 }
 
-@test "skip-postgres provisions only core without generating a secret" {
+@test "skip-postgres omits the database secret but still syncs the Foundry key" {
   jq '.POSTGRES_VERSION="bad" | .POSTGRES_SKU_NAME="bad/sku" | .POSTGRES_SKU_TIER="bad" |
     .POSTGRES_ADMIN_PASSWORD="akvs://11111111-1111-1111-1111-111111111111/vault/key"' "$AZD_STATE" >"$AZD_STATE.next"
   mv "$AZD_STATE.next" "$AZD_STATE"
@@ -893,8 +1128,10 @@ STUB
   grep -q '^postgres params=16,Standard_D2s_v3,GeneralPurpose secret=$' "$TOOL_LOG"
   jq -e '.POSTGRES_VERSION == "bad" and .POSTGRES_SKU_NAME == "bad/sku" and .POSTGRES_SKU_TIER == "bad" and
     .POSTGRES_ADMIN_PASSWORD == "akvs://11111111-1111-1111-1111-111111111111/vault/key"' "$AZD_STATE"
-  ! grep -q 'keyvault secret' "$TOOL_LOG"
+  grep -q '^az keyvault secret set .*--name ai-provider-api-key' "$TOOL_LOG"
+  ! grep -q '^az keyvault secret set .*--name postgres-admin-password' "$TOOL_LOG"
   [ ! -e "$VAULT_SECRET" ]
+  [ "$(cat "$AI_VAULT_SECRET")" = fixture-model-api-key ]
 }
 
 @test "provision requires confirmation and rejects unsafe configuration before mutations" {
@@ -1148,5 +1385,6 @@ STUB
   run "$CLI" provision --yes
   [ "$status" -eq 0 ]
   cmp "$VAULT_SECRET" "$TEST_ROOT/original-secret"
-  ! grep -q 'keyvault secret set\|phase=false' "$TOOL_LOG"
+  ! grep -q 'keyvault secret set .*--name postgres-admin-password \|phase=false' "$TOOL_LOG"
+  [ "$(cat "$AI_VAULT_SECRET")" = fixture-model-api-key ]
 }

@@ -8,10 +8,13 @@ param environmentName string
 @description('Application and data region explicitly selected in the azd environment.')
 param location string
 
+@description('Independent Foundry and model deployment region.')
+param aiLocation string
+
 @description('Explicit currently supported Kubernetes major.minor selected by the operator.')
 param kubernetesVersion string
 
-@description('Object ID of the current deployment identity, granted cluster-scoped Kubernetes administration.')
+@description('Object ID of the current deployment identity, granted Foundry access and, by default, cluster-scoped Kubernetes administration.')
 @minLength(36)
 @maxLength(36)
 param clusterAdminPrincipalId string
@@ -29,6 +32,18 @@ param postgresSkuName string
   'MemoryOptimized'
 ])
 param postgresSkuTier string
+
+@description('Foundry model deployment names, versions, SKUs and capacities.')
+param embeddingDeploymentName string
+param embeddingModelName string
+param embeddingModelVersion string
+param embeddingSkuName string
+param embeddingCapacity int
+param inferenceDeploymentName string
+param inferenceModelName string
+param inferenceModelVersion string
+param inferenceSkuName string
+param inferenceCapacity int
 
 @description('Internal provisioning switch managed by azethel provision; use --skip-postgres to omit the server.')
 @allowed([
@@ -54,6 +69,7 @@ module network 'modules/network.bicep' = {
   params: {
     location: location
     nameToken: nameToken
+    provisionPostgres: provisionPostgres == 'true'
     tags: tags
   }
 }
@@ -75,6 +91,29 @@ module identities 'modules/identities.bicep' = {
     vaultId: shared.outputs.vaultId
     storageId: shared.outputs.storageId
     registryId: shared.outputs.registryId
+  }
+}
+
+module foundry 'modules/foundry.bicep' = {
+  name: 'foundry'
+  params: {
+    aiLocation: aiLocation
+    networkLocation: location
+    nameToken: nameToken
+    adminPrincipalId: toLower(clusterAdminPrincipalId)
+    vnetId: network.outputs.vnetId
+    privateEndpointSubnetId: network.outputs.userSubnetId
+    embeddingDeploymentName: embeddingDeploymentName
+    embeddingModelName: embeddingModelName
+    embeddingModelVersion: embeddingModelVersion
+    embeddingSkuName: embeddingSkuName
+    embeddingCapacity: embeddingCapacity
+    inferenceDeploymentName: inferenceDeploymentName
+    inferenceModelName: inferenceModelName
+    inferenceModelVersion: inferenceModelVersion
+    inferenceSkuName: inferenceSkuName
+    inferenceCapacity: inferenceCapacity
+    tags: tags
   }
 }
 
@@ -156,3 +195,11 @@ output POSTGRES_SERVER_NAME string = provisionPostgres == 'true' ? 'pg-${nameTok
 output POSTGRES_FQDN string = provisionPostgres == 'true' ? 'pg-${nameToken}.postgres.database.azure.com' : ''
 output RUNTIME_IDENTITY_CLIENT_ID string = identities.outputs.runtimeIdentityClientId
 output BOOTSTRAP_IDENTITY_CLIENT_ID string = identities.outputs.bootstrapIdentityClientId
+output AI_ACCOUNT_ID string = foundry.outputs.foundryAccountId
+output AI_ACCOUNT_NAME string = foundry.outputs.foundryAccountName
+output AI_ACCOUNT_ENDPOINT string = foundry.outputs.foundryAccountEndpoint
+output AI_PROJECT_ID string = foundry.outputs.foundryProjectId
+output AI_PROJECT_NAME string = foundry.outputs.foundryProjectName
+output AI_EMBEDDING_DEPLOYMENT_NAME string = foundry.outputs.embeddingDeploymentName
+output AI_INFERENCE_DEPLOYMENT_NAME string = foundry.outputs.inferenceDeploymentName
+output AI_PRIVATE_ENDPOINT_ID string = foundry.outputs.privateEndpointId

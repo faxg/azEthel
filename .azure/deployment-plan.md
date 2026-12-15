@@ -5,10 +5,11 @@
 > post-create setup builds/tests the Bubble Tea UI and validates the Bash/Gum CLI.
 > Source checks, azd/Bicep
 > foundation, staged PostgreSQL secret parameter, Kustomize namespace/static
-> app-node pool, and read-only infrastructure preflight exist. Foundry,
-> application workloads, application/database-role bootstrap, and full deployment
-> gates remain incomplete. No complete successful Azure infrastructure lifecycle
-> has been verified.
+> app-node pool, Foundry Bicep/provision integration, secure Key Vault key
+> synchronization, and a scoped Kubernetes runtime renderer exist. No live
+> Foundry deployment, model/API compatibility test, in-cluster AI call, complete
+> application workload, database-role bootstrap, or successful end-to-end
+> infrastructure lifecycle has been verified.
 >
 > **Target:** Development/demonstrator, not production HA  
 > **Lifecycle:** Bash + Gum CLI, `azd` and clean Bicep, with Kustomize for workloads
@@ -299,8 +300,9 @@ confirmation or grant permissions.
 - **Kubernetes:** only the namespace and static app-node pool are present.
   Rendering the overlay is safe; applying it is not an application rollout
   and can allocate a billable `Standard_D2as_v6` node.
-- **Not implemented:** Foundry provisioning and compatible model selection,
-  App/Flow workload manifests, secure database/application bootstrap,
+- **Not implemented:** live Foundry deployment and model/API compatibility
+  verification, App/Flow workload manifests and their CSI mounts/secret
+  references, secure database/application bootstrap,
   source-image build/deploy hooks, `azethel up`, a Deploy to Azure button,
   and successful end-to-end application smoke tests.
 
@@ -434,9 +436,10 @@ remain blockers. Raw passthrough commands do not enforce deployment gates.
    hostname/TLS and observed request timeouts, and measured per-process
    requests/limits. Keep unknowns explicit; do not synthesize workload
    manifests from guessed values.
-3. Implement the missing Foundry/existing-model validation, secure bootstrap
-   and workloads, then connect guarded image-build/deployment orchestration
-   to the shared preflight and staged secret setup.
+3. Verify model/API availability, quota, private DNS and credential delivery;
+   implement secure bootstrap and application workloads, then connect guarded
+   image-build/deployment orchestration to the shared preflight and staged
+   secret setup.
 4. Only after the remaining static/live gates and explicit operator approval,
    attempt chargeable Azure provisioning and the application acceptance tests.
 
@@ -494,9 +497,10 @@ remain blockers. Raw passthrough commands do not enforce deployment gates.
   configuration, separate migration/runtime roles and secure key handoff.
   Presence of build and process markers is not proof of compatibility,
   successful builds or an operational application.
-- Foundry account/deployment provisioning and the selected model catalog are
-  not implemented. Existing-model endpoint/deployment names and provider keys
-  are also unverified.
+- Managed Foundry account/project/model/private-network provisioning and the
+  nonsecret model catalog are implemented. Model quota, allocation, exact
+  pinned-Flow API/file compatibility and successful private AKS calls remain
+  unverified. `existing`/`disabled` modes are not supported by provision.
 - The pinned App and Flow source contracts require password-based PostgreSQL
   connection strings. The initial Entra-only PostgreSQL draft could not run
   these sources. The current module enables password and Entra authentication,
@@ -714,16 +718,16 @@ flowchart LR
     end
 
     Flow -->|HTTPS + managed identity| Blob[Blob Storage]
-    Flow -->|HTTPS + Key Vault reference| AI[Foundry endpoint]
+    Flow -->|Private Link HTTPS + API key| AI[Foundry endpoint]
     Pods[Authorized pods] -->|CSI + workload identity| KV[Key Vault]
 
 ```
 
-Storage, Key Vault, and Foundry use public service endpoints protected by
-identity and the cluster's known egress path in the demonstrator. PostgreSQL is
-private because it carries the primary application data and private VNet access
-is straightforward. Private endpoints for every PaaS service are deferred;
-adding them initially would multiply DNS zones and failure modes.
+Storage and Key Vault use public service endpoints protected by identity and
+the cluster's known egress path in the demonstrator. Foundry uses a private
+endpoint and VNet-linked private DNS; PostgreSQL is private because it carries
+the primary application data. Private endpoints for other PaaS services are
+deferred to avoid multiplying DNS zones and failure modes.
 
 ### 4.4 Identity architecture
 
@@ -811,7 +815,7 @@ node resource group:
 | User-assigned managed identities | Bootstrap and workload access | By responsibility |
 | Private DNS zone | PostgreSQL name resolution | Yes |
 | Log Analytics workspace | Container and control-plane logs | Yes |
-| Azure OpenAI account or existing endpoint | Embedding and reasoning deployments | Yes |
+| Managed Foundry account and project | Embedding and inference deployments | Yes |
 | Public IP/load balancer | Managed Gateway frontend | Yes |
 
 Application Insights is not created initially because neither reviewed
@@ -829,9 +833,10 @@ the region with the best compatible model catalog and quota.
 `AZURE_LOCATION` and `AZURE_AI_LOCATION` are selected once during
 `azethel configure`. The CLI limits choices to the checked-in EU Data Boundary
 allowlist and validates the chosen application region for AKS, PostgreSQL,
-Storage, Key Vault, ACR, and Monitor. It validates the AI region independently
-for required model/API support, EU data-zone or regional deployment type, and
-quota.
+Storage, Key Vault, ACR, and Monitor. The AI region is checked against the same
+allowlist, but model version, API support, quota and allocation are not queried
+by the current provision path; Azure deployment validation and live acceptance
+remain gates.
 
 The CLI may show compatible alternatives, but it does not score or silently
 select a region. The operator's choices are persisted in the `azd` environment
@@ -867,13 +872,17 @@ The operator identity is not copied into application configuration.
 Use two user-assigned managed identities and matching Kubernetes service
 accounts:
 
-- `ethel-runtime`: Blob data access and Key Vault secret read for EthelApp and
-  EthelFlow;
+- `ethel-runtime`: Blob data access and Key Vault secret read for application
+  workloads. Only opted-in EthelFlow pod templates mount the Foundry
+  SecretProviderClass, which is scoped to namespace `ethel`;
 - `ethel-bootstrap`: PostgreSQL bootstrap and Key Vault secret write.
 
-Foundry keys remain in Key Vault because the reviewed application contract
-expects API-key configuration. Keyless model access can replace that later only
-after application support is verified.
+The account key is synchronized to the `ai-provider-api-key` Key Vault secret
+after `azd provision`; the Bicep outputs and azd environment contain no key.
+Keyless model access can replace API-key configuration only after application
+support is verified. The runtime identity's existing Key Vault role is
+vault-scoped, so Kubernetes authorization and workload opt-in must remain
+restricted; this is not per-secret Azure RBAC isolation.
 
 Role assignments are scoped to the individual resources, not the resource
 group, except where an Azure service requires broader scope.
@@ -933,8 +942,12 @@ Vault client, PostgreSQL client, and bootstrap code needed by Jobs. It prevents
 secrets from passing through local process arguments, command output, Bicep
 outputs, or `azd` environment files.
 
-If a managed Foundry account is deployed, Bicep writes any required account key
-directly into Key Vault. Keys are never emitted as deployment outputs.
+After managed Foundry deployment, `azethel provision` retrieves the account
+selected by `AZURE_AI_ACTIVE_KEY` (`key1` by default) into a mode-700
+temporary workspace, compares it with the existing `ai-provider-api-key`
+secret, and writes it through a private file only when missing or changed.
+The selector is nonsecret azd state; keys are never emitted as deployment
+outputs or saved in azd settings.
 
 Kubernetes Secrets are materialized only when an application cannot consume a
 CSI-mounted file. They remain derived runtime state; Key Vault is the source of
@@ -942,42 +955,43 @@ truth.
 
 ---
 
-## 7. Foundry Deployment Modes
+## 7. Foundry Provisioning and Runtime
 
-The [Foundry implementation plan](../docs/foundry-deployment-plan.md) adds source-backed
-model/API contracts, a 2026-12-15 read-only Azure snapshot, private AKS
-connectivity, credential delivery, lifecycle integration and acceptance gates.
-It is a proposal, not an implemented deployment or authorization to provision.
+The [Foundry implementation plan](../docs/foundry-deployment-plan.md) records
+the source-backed model contract, implemented Bicep/provision integration,
+private AKS connectivity, Key Vault key synchronization, runtime renderer and
+remaining acceptance gates. No live Azure deployment or model call has been
+performed.
 
 `AZURE_AI_MODE`:
 
 | Mode | Behavior |
 |---|---|
-| `managed` | Provision an Azure OpenAI account and compatible deployments |
-| `existing` | Validate user-supplied Azure OpenAI-compatible endpoints and deployment names |
-| `disabled` | Allowed only when the selected Ethel configuration does not require model calls |
+| `managed` | Implemented; provisions the configured account and deployments |
+| `existing` | Not supported by `provision` |
+| `disabled` | Not supported by `provision`; selected Flow sources require model calls |
 
-Default managed deployments:
+Default managed deployments in `config/settings.json`:
 
 - embedding: `text-embedding-3-large`, 3072 dimensions;
-- reasoning: validate available compatible models, then require an explicit
-  selection and persist it; never silently substitute a different model;
+- inference: `gpt-5.4-mini`, version `2026-03-17`, `DataZoneStandard`;
+- initial capacity: 10 units per deployment, subject to Azure's live capacity
+  range, quota and availability;
+- account key selection: `AZURE_AI_ACTIVE_KEY=key1` by default; `key2` is
+  available for staged rotation;
 - low latency: optional and disabled by default.
 
-Preflight queries current model versions, APIs, deployment SKUs, regional
-support, processing scope, and quota across eligible Foundry regions. The
-default accepts an EU Data Zone deployment such as `DataZoneStandard`, or a
-regional `Standard` deployment whose Azure geography meets the residency
-requirement. Standard processing can span regions within that geography. It
-rejects `GlobalStandard` for the EU Data Boundary profile even when that SKU
-offers more capacity. Existing-endpoint mode applies the same
-validation rather than assuming an endpoint's Azure region determines its
-processing scope.
+Current `diagnose` checks do not query model versions, deployment SKUs or
+quota. Verify the configured versions, API/file behavior and capacity in the
+selected AI region before provisioning; an ARM validate pass is not proof of
+model compatibility or successful allocation. The inference SKU uses EU Data
+Zone processing, not a single-region guarantee. No global deployment is
+configured.
 
-The selected Foundry region may differ from the application/data region. The
-resolved account region, model, version, API, SKU, processing scope, and quota
-are recorded in `azd` non-secret state. No model version is hard-coded merely
-because it is available during planning.
+The selected Foundry region may differ from the application/data region.
+Configured account region, model, version, SKU, capacity and aliases are saved
+as nonsecret azd settings; API compatibility and quota results are not
+currently recorded because they are not checked automatically.
 
 If the selected reasoning workflow requires Responses/file-input behavior, the
 compatibility smoke test must exercise that exact API path; a successful simple
@@ -1101,8 +1115,8 @@ Before creating chargeable resources, the shared preflight must:
    headroom; marks uncertain capacity as unknown and handles allocation
    errors without silent SKU/region changes;
 9. validates PostgreSQL SKU/version and `pgvector` availability;
-10. validates the selected Foundry region, model/API support, EU-boundary
-    deployment scope, and quota;
+10. checks the AI region against the EU allowlist; model/API support, deployment
+    scope and quota still require a live preflight and acceptance test;
 11. rejects global model-processing SKUs in the default profile;
 12. fetches both refs from their canonical GitLab repositories; rejects missing
    commits, ambiguous short names and incompatible source layout, and verifies
@@ -1335,7 +1349,8 @@ azEthel/
 │       ├── aks.bicep
 │       ├── identities.bicep
 │       ├── network.bicep
-│       ├── postgres.bicep
+│       ├── foundry.bicep
+├── postgres.bicep
 │       └── shared.bicep
 ├── k8s/
 │   ├── base/
@@ -1344,8 +1359,9 @@ azEthel/
 └── tests/ (Bats CLI/domain/real-terminal regression tests)
 ```
 
-Still planned: model/derivation configuration, Foundry provisioning,
-bootstrap image/package and Jobs, application workloads, and deployment hooks.
+Still planned: ETHEL-owned derivation configuration, bootstrap image/package
+and Jobs, application workloads and deployment hooks. Foundry model/API
+compatibility and private in-cluster access remain unverified.
 Shared ACR, Key Vault, monitoring, and Storage are currently grouped in
 `shared.bicep`, not separate modules.
 
@@ -1468,8 +1484,12 @@ ARM64 and hosted Codespaces results remain unverified until actually run.
   PostgreSQL administrator-secret parameters.
 - [ ] Confirm an Azure target, access, regional compatibility, quotas and
   consent; complete the remaining preflight gates.
-- [ ] Resolve ETHEL-owned inputs, implement Foundry/model validation,
-  Kustomize application workloads and secure bootstrap Jobs.
+- [x] Add managed Foundry account/project/model/private-network resources,
+  selected-environment settings and secure Key Vault account-key sync.
+- [x] Add a nonsecret runtime ConfigMap/ServiceAccount/CSI template and an
+  environment-scoped renderer.
+- [ ] Resolve ETHEL-owned inputs, verify Foundry model/API compatibility,
+  wire Kustomize application workloads and secure bootstrap Jobs.
 - [ ] Implement and prove one guarded service deployment path, Gateway/HTTPS,
   image builds, and independent App/Flow deployment.
 

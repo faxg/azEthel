@@ -27,9 +27,10 @@ keyvault|Check Key Vault access
 validate|Validate infrastructure
 providers|Register required Azure resource providers
 settings|Save deployment settings
-dependencies|Deploy network, shared services, identities and AKS
+dependencies|Deploy network, Foundry, shared services, identities and AKS
 secret|Prepare PostgreSQL secret
 deploy|Provision infrastructure
+ai-key|Sync Foundry API key to Key Vault
 verify|Verify deployed resources
 STEPS
 }
@@ -58,26 +59,54 @@ provision_timeline_exit() {
 }
 
 provision_run() {
-  local seconds=$1 title=$2 stream
+  local seconds=$1 title=$2 stream status attempt=1 delay=30 started=$SECONDS remaining
   shift 2
   if [[ "$command_name" == provision && -n "${AZETHEL_TUI_SOCKET:-}" ]]; then
     provision_timeline_event detail "${timeline_id:-}" "$title"
   elif [[ "$verbose" == true ]]; then
     printf '%s\n' "$title"
   fi
-  if ! RUN_TITLE="$title" run_capture "$work/provision.out" "$seconds" "$@"; then
-    # Do not replay other calls: their output can contain credentials.
-    if [[ "$1" == azd && "${2:-}" == provision && ( -s "$work/provision.out" || -s "$work/command.err" ) ]]; then
-      printf 'azd provision diagnostics (stdout, then stderr):\n' >&2
-      for stream in "$work/provision.out" "$work/command.err"; do
-        [[ -s "$stream" ]] || continue
-        cat -- "$stream" >&2
-        printf '\n' >&2
-      done
-      RUN_ERROR=${RUN_ERROR/; run it directly for details./.}
+  while true; do
+    remaining=$((seconds - SECONDS + started))
+    if (( remaining <= 0 )); then
+      RUN_ERROR="$1 exceeded its ${seconds}s total time limit."
+      break
     fi
-    die 1 "$title failed: $RUN_ERROR No further lifecycle steps were attempted; inspect the native tool and retry ./azethel $command_name."
+    if RUN_TITLE="$title" run_capture "$work/provision.out" "$remaining" "$@"; then
+      return 0
+    else
+      status=$?
+    fi
+    if [[ "$1" == azd && "${2:-}" == provision && "$status" != 124 && "$status" != 137 &&
+      "$status" != 126 && "$status" != 127 && "$status" != 130 && "$status" != 143 ]] &&
+      (( attempt < 4 && seconds - SECONDS + started > delay )) &&
+      ! grep -Eiq 'AuthorizationFailed|Forbidden|BadRequest|InvalidTemplate|InvalidParameter|MissingRequiredParameter|QuotaExceeded|InsufficientQuota|RequestDisallowedByPolicy' "$work/provision.out" "$work/command.err" &&
+      grep -Eiq 'RequestConflict|AnotherOperationInProgress|AccountOperationInProgress|AccountProvisioningStateNotSucceeded|another operation.*(in progress|ongoing)|provisioning state.*(Accepted|Creating|Updating)' "$work/provision.out" "$work/command.err"; then
+      printf 'Azure operation still in progress; retrying provisioning in %ss (attempt %s/4).\n' "$delay" "$((attempt + 1))" >&2
+      if [[ -n "${AZETHEL_TUI_SOCKET:-}" ]]; then
+        provision_timeline_event detail "${timeline_id:-}" "Waiting ${delay}s before provisioning retry $((attempt + 1))/4"
+      fi
+      mv "$work/command.err" "$work/provision-retry.err"
+      RUN_TITLE="Waiting for Azure operations to settle" run_capture "$work/provision-retry.out" "$((delay + 5))" sleep "$delay" ||
+        die 1 "Could not wait for the provisioning retry: $RUN_ERROR"
+      mv "$work/provision-retry.err" "$work/command.err"
+      attempt=$((attempt + 1))
+      delay=$((delay * 2))
+      continue
+    fi
+    break
+  done
+  # Do not replay other calls: their output can contain credentials.
+  if [[ "$1" == azd && "${2:-}" == provision && ( -s "$work/provision.out" || -s "$work/command.err" ) ]]; then
+    printf 'azd provision diagnostics (stdout, then stderr):\n' >&2
+    for stream in "$work/provision.out" "$work/command.err"; do
+      [[ -s "$stream" ]] || continue
+      cat -- "$stream" >&2
+      printf '\n' >&2
+    done
+    RUN_ERROR=${RUN_ERROR/; run it directly for details./.}
   fi
+  die 1 "$title failed: $RUN_ERROR No further lifecycle steps were attempted; inspect the native tool and retry ./azethel $command_name."
 }
 
 provision_set() {
@@ -118,7 +147,9 @@ provision_clear_outputs() {
   local key
   for key in AKS_CLUSTER_NAME AKS_CLUSTER_ID ACR_NAME ACR_LOGIN_SERVER KEY_VAULT_NAME KEY_VAULT_ID \
     STORAGE_ACCOUNT_NAME DOCUMENT_CONTAINER_NAME POSTGRES_SERVER_NAME POSTGRES_FQDN \
-    RUNTIME_IDENTITY_CLIENT_ID BOOTSTRAP_IDENTITY_CLIENT_ID POSTGRES_ADMIN_PASSWORD PROVISION_POSTGRES; do
+    RUNTIME_IDENTITY_CLIENT_ID BOOTSTRAP_IDENTITY_CLIENT_ID POSTGRES_ADMIN_PASSWORD PROVISION_POSTGRES \
+    AI_ACCOUNT_ID AI_ACCOUNT_NAME AI_ACCOUNT_ENDPOINT AI_PROJECT_ID AI_PROJECT_NAME \
+    AI_EMBEDDING_DEPLOYMENT_NAME AI_INFERENCE_DEPLOYMENT_NAME AI_PRIVATE_ENDPOINT_ID; do
     provision_set "$key" ""
     env_values[$key]=''
     unset "$key"
@@ -158,7 +189,7 @@ provision_confirm_vault_access_repair() {
 }
 
 provision_try_fix_vault_access() {
-  local vault=$1 failure_kind=$2 principal_id mode role_scope
+  local vault=$1 failure_kind=$2 subject=${3:-'PostgreSQL password'} principal_id mode role_scope
   local RUN_TITLE='Repairing Key Vault secret access'
   [[ "$fix_key_vault_access" == true && "$failure_kind" == authorization ]] || return 1
   provision_load_vault_details "$vault" ||
@@ -176,14 +207,14 @@ provision_try_fix_vault_access() {
       --assignee-object-id "$principal_id" --assignee-principal-type "$provisioning_principal_type" \
       --role 'Key Vault Secrets Officer' --scope "$role_scope" \
       --subscription "$subscription" --output json --only-show-errors; then
-      die 1 "Could not assign Key Vault Secrets Officer to provisioning identity $principal_id. An administrator must grant role-assignment write permission at $role_scope and apply the vault-scoped role; no password was generated or replaced."
+      die 1 "Could not assign Key Vault Secrets Officer to provisioning identity $principal_id. An administrator must grant role-assignment write permission at $role_scope and apply the vault-scoped role; no $subject was generated or replaced."
     fi
   else
     mode='Key Vault access policy; grants secret get, list, and set at this vault only'
     provision_confirm_vault_access_repair "$vault" "$mode"
     if ! run_capture "$work/provision-access-policy.json" 90 az keyvault set-policy --subscription "$subscription" \
       --name "$vault" --object-id "$principal_id" --secret-permissions get list set --output none --only-show-errors; then
-      die 1 "Could not update the Key Vault access policy for provisioning identity $principal_id. An administrator must be allowed to update this vault's access policies; no password was generated or replaced."
+      die 1 "Could not update the Key Vault access policy for provisioning identity $principal_id. An administrator must be allowed to update this vault's access policies; no $subject was generated or replaced."
     fi
   fi
   if ! run_capture "$work/provision-secrets.json" 60 az keyvault secret list \
@@ -197,11 +228,11 @@ provision_try_fix_vault_access() {
 }
 
 provision_vault_access_failure() {
-  local vault=$1 failure_kind=$2 principal_id guidance
+  local vault=$1 failure_kind=$2 subject=${3:-'PostgreSQL password'} principal_id guidance
   principal_id=$(jq -r '.oid // "the verified provisioning identity"' "$work/diagnose-az-principal.json")
   case "$failure_kind" in
     network)
-      die 1 "Key Vault $vault rejected this machine's network path. Check the vault firewall, public-network setting, private endpoint, and DNS; retry from an allowed network. RBAC changes will not fix a network denial. No password was generated or replaced."
+      die 1 "Key Vault $vault rejected this machine's network path. Check the vault firewall, public-network setting, private endpoint, and DNS; retry from an allowed network. RBAC changes will not fix a network denial. No $subject was generated or replaced."
       ;;
     authorization)
       if provision_load_vault_details "$vault"; then
@@ -213,39 +244,120 @@ provision_vault_access_failure() {
       else
         guidance="Have an administrator verify this identity has secret list/get/set access on the vault and can read the vault's authorization settings."
       fi
-      die 1 "Key Vault $vault denied secret-metadata access for provisioning identity $principal_id. $guidance To let azethel apply the vault-scoped repair, rerun with --fix-key-vault-access (and --yes in non-interactive use). No password was generated or replaced."
+      die 1 "Key Vault $vault denied secret-metadata access for provisioning identity $principal_id. $guidance To let azethel apply the vault-scoped repair, rerun with --fix-key-vault-access (and --yes in non-interactive use). No $subject was generated or replaced."
       ;;
     missing)
-      die 1 "Key Vault $vault was not found in the selected subscription. Verify the selected target; to start fresh, review and finish this lifetime with ./azethel deprovision, then use ./azethel provision --create-resource-group. No password was generated or replaced."
+      die 1 "Key Vault $vault was not found in the selected subscription. Verify the selected target; to start fresh, review and finish this lifetime with ./azethel deprovision, then use ./azethel provision --create-resource-group. No $subject was generated or replaced."
       ;;
     authentication)
-      die 1 "Azure authentication was rejected while checking Key Vault $vault. Sign in again with az and azd using the same provisioning identity, then retry; no password was generated or replaced."
+      die 1 "Azure authentication was rejected while checking Key Vault $vault. Sign in again with az and azd using the same provisioning identity, then retry; no $subject was generated or replaced."
       ;;
     *)
-      die 1 "Could not list secret metadata from Key Vault $vault. Check the vault name and subscription, then run 'az keyvault secret list --subscription $subscription --vault-name $vault --output table' for the Azure error. If it reports ForbiddenByRbac, grant secret access; if it reports ForbiddenByFirewall, fix vault networking. No password was generated or replaced."
+      die 1 "Could not list secret metadata from Key Vault $vault. Check the vault name and subscription, then run 'az keyvault secret list --subscription $subscription --vault-name $vault --output table' for the Azure error. If it reports ForbiddenByRbac, grant secret access; if it reports ForbiddenByFirewall, fix vault networking. No $subject was generated or replaced."
       ;;
   esac
 }
 
 provision_read_vault_secret_metadata() {
-  local vault=$1 failure_kind
+  local vault=$1 subject=${2:-'PostgreSQL password'} failure_kind secret
+  if (( $# >= 2 )); then shift 2; else shift; fi
+  local -a required_secrets=("$@")
+  (( ${#required_secrets[@]} > 0 )) || required_secrets=(postgres-admin-password)
   local RUN_TITLE='Checking Key Vault secret access'
   [[ "$vault" =~ ^[a-zA-Z][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]$ ]] ||
     die 1 "The selected environment has no valid KEY_VAULT_NAME; no password was generated or replaced."
   if ! run_capture "$work/provision-secrets.json" 60 az keyvault secret list \
     --subscription "$subscription" --vault-name "$vault" --output json --only-show-errors; then
     failure_kind=$(provision_vault_failure_kind)
-    if ! provision_try_fix_vault_access "$vault" "$failure_kind"; then
-      provision_vault_access_failure "$vault" "$failure_kind"
+    if ! provision_try_fix_vault_access "$vault" "$failure_kind" "$subject"; then
+      provision_vault_access_failure "$vault" "$failure_kind" "$subject"
     fi
   fi
   jq -e 'type == "array" and all(.[]; (.name | type == "string") and (.attributes.enabled | type == "boolean"))' \
-    "$work/provision-secrets.json" >/dev/null || die 1 "Invalid Key Vault secret metadata; no password was generated or replaced."
-  if jq -e 'any(.[]; .name == "postgres-admin-password")' "$work/provision-secrets.json" >/dev/null; then
-    jq -e '[.[] | select(.name == "postgres-admin-password")] | length == 1 and .[0].attributes.enabled == true' \
-      "$work/provision-secrets.json" >/dev/null ||
-      die 1 "The existing PostgreSQL secret is disabled or ambiguous; inspect Key Vault before retrying. It was not replaced."
+    "$work/provision-secrets.json" >/dev/null || die 1 "Invalid Key Vault secret metadata; no $subject was generated or replaced."
+  for secret in "${required_secrets[@]}"; do
+    if jq -e --arg secret "$secret" 'any(.[]; .name == $secret)' "$work/provision-secrets.json" >/dev/null; then
+      jq -e --arg secret "$secret" \
+        '[.[] | select(.name == $secret)] | length == 1 and .[0].attributes.enabled == true' \
+        "$work/provision-secrets.json" >/dev/null ||
+        die 1 "The existing Key Vault secret $secret is disabled or ambiguous; inspect Key Vault before retrying. It was not replaced."
+    fi
+  done
+}
+
+provision_sync_ai_provider_key() {
+  local vault=$1 account_name failure_kind
+  if [[ -z "$vault" ]]; then
+    local RUN_TITLE='Reading the provisioned Key Vault name'
+    run_capture "$work/ai-vault-name" 30 azd env get-value KEY_VAULT_NAME ||
+      die 1 "Cannot read KEY_VAULT_NAME from the selected azd environment; the Foundry account key was not retrieved."
+    vault=$(<"$work/ai-vault-name")
   fi
+  local RUN_TITLE='Reading the provisioned Foundry account name'
+  run_capture "$work/ai-account-name" 30 azd env get-value AI_ACCOUNT_NAME ||
+    die 1 "Cannot read AI_ACCOUNT_NAME from the selected azd environment; the Foundry account key was not retrieved."
+  account_name=$(<"$work/ai-account-name")
+  [[ "$account_name" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]{1,62}[a-zA-Z0-9]$ ]] ||
+    die 1 "The selected environment has no valid AI_ACCOUNT_NAME; the Foundry account key was not retrieved."
+  [[ -n "$vault" ]] ||
+    die 1 "The selected environment has no KEY_VAULT_NAME; the Foundry account key was not retrieved."
+  if [[ "${secret_metadata_checked:-false}" != true ]]; then
+    provision_read_vault_secret_metadata "$vault" 'AI provider key' ai-provider-api-key
+    secret_metadata_checked=true
+  fi
+
+  local RUN_TITLE='Retrieving the Foundry API key securely'
+  run_capture "$work/ai-account-keys.json" 60 az cognitiveservices account keys list \
+    --name "$account_name" --resource-group "${env_values[AZURE_RESOURCE_GROUP]}" \
+    --subscription "$subscription" --output json --only-show-errors ||
+    die 1 "Could not retrieve the Foundry API key; no key was written to Key Vault or application settings."
+  jq -ej --arg key "${settings[AZURE_AI_ACTIVE_KEY]}" '.[$key] | strings | select(length > 0)' \
+    "$work/ai-account-keys.json" >"$work/ai-provider-key" ||
+    die 1 "Azure returned no usable ${settings[AZURE_AI_ACTIVE_KEY]} Foundry account key; no key was written to Key Vault or application settings."
+  chmod 600 "$work/ai-provider-key"
+  rm -f -- "$work/ai-account-keys.json"
+
+  if jq -e 'any(.[]; .name == "ai-provider-api-key")' "$work/provision-secrets.json" >/dev/null; then
+    local RUN_TITLE='Comparing the current Foundry key with Key Vault'
+    if ! run_capture "$work/ai-current-secret.json" 60 az keyvault secret show \
+      --subscription "$subscription" --vault-name "$vault" --name ai-provider-api-key \
+      --output json --only-show-errors; then
+      failure_kind=$(provision_vault_failure_kind)
+      if ! provision_try_fix_vault_access "$vault" "$failure_kind" 'AI provider key'; then
+        provision_vault_access_failure "$vault" "$failure_kind" 'AI provider key'
+      fi
+      run_capture "$work/ai-current-secret.json" 60 az keyvault secret show \
+        --subscription "$subscription" --vault-name "$vault" --name ai-provider-api-key \
+        --output json --only-show-errors ||
+        die 1 "Key Vault access was repaired but the Foundry secret could not be read; no secret value was changed."
+    fi
+    jq -ej '.value | strings | select(length > 0)' "$work/ai-current-secret.json" >"$work/ai-existing-key" ||
+      die 1 "Key Vault returned no usable Foundry secret; inspect it before retrying. It was not replaced."
+    chmod 600 "$work/ai-existing-key"
+    rm -f -- "$work/ai-current-secret.json"
+    if cmp -s "$work/ai-provider-key" "$work/ai-existing-key"; then
+      rm -f -- "$work/ai-provider-key" "$work/ai-existing-key"
+      return 0
+    fi
+    rm -f -- "$work/ai-existing-key"
+  fi
+
+  local RUN_TITLE='Storing the Foundry API key in Key Vault'
+  if ! run_capture "$work/ai-secret-set.json" 60 az keyvault secret set \
+    --subscription "$subscription" --vault-name "$vault" --name ai-provider-api-key \
+    --file "$work/ai-provider-key" --output none --only-show-errors; then
+    failure_kind=$(provision_vault_failure_kind)
+    if [[ "$failure_kind" != authorization ]] ||
+      ! provision_try_fix_vault_access "$vault" "$failure_kind" 'AI provider key'; then
+      die 1 "Could not store the Foundry API key in Key Vault. Confirm this identity has secret set permission or rerun with --fix-key-vault-access; the key was not written to azd settings or logs."
+    fi
+    run_capture "$work/ai-secret-set.json" 60 az keyvault secret set \
+      --subscription "$subscription" --vault-name "$vault" --name ai-provider-api-key \
+      --file "$work/ai-provider-key" --output none --only-show-errors ||
+      die 1 "Key Vault access was repaired but the Foundry API key could not be stored. The key was not written to azd settings or logs."
+  fi
+  rm -f -- "$work/ai-provider-key" "$work/ai-secret-set.json"
+  printf '%s\n' 'Stored the Foundry API key in Key Vault.'
 }
 
 provision_context() {
@@ -277,7 +389,7 @@ provision_context() {
 provision_confirm() {
   local action='Create billable infrastructure'
   [[ "$1" != true ]] || action='Create the resource group and billable infrastructure'
-  local prompt="$action in ${env_values[AZURE_RESOURCE_GROUP]} (${env_values[AZURE_SUBSCRIPTION_ID]}, ${settings[AZURE_LOCATION]}; grant AKS cluster-admin access to $cluster_admin_id ($cluster_admin_source); applications are not deployed)?"
+  local prompt="$action in ${env_values[AZURE_RESOURCE_GROUP]} (${env_values[AZURE_SUBSCRIPTION_ID]}; app: ${settings[AZURE_LOCATION]}, AI: ${settings[AZURE_AI_LOCATION]}, models: ${settings[AZURE_AI_EMBEDDING_MODEL_NAME]} (${settings[AZURE_AI_EMBEDDING_SKU_NAME]}/${settings[AZURE_AI_EMBEDDING_CAPACITY]}) and ${settings[AZURE_AI_INFERENCE_MODEL_NAME]} (${settings[AZURE_AI_INFERENCE_SKU_NAME]}/${settings[AZURE_AI_INFERENCE_CAPACITY]}); model usage is metered separately; grant AKS cluster-admin access to $cluster_admin_id ($cluster_admin_source); applications are not deployed)?"
   [[ "$yes" != true ]] || return 0
   [[ "$rich" == true && -t 0 ]] ||
     die 2 "$prompt Run interactively or rerun with --yes to confirm."
@@ -389,8 +501,8 @@ provision_register_providers() {
 }
 
 provision_deployed() {
-  local module key id
-  local -a modules=(network shared identities aks) keys=()
+  local module key id suffix
+  local -a modules=(network shared identities aks foundry) keys=()
   [[ "$skip_postgres" == true ]] || modules+=(postgres)
   for module in "${modules[@]}"; do
     provision_run 60 "Checking the completed $module deployment" \
@@ -401,7 +513,9 @@ provision_deployed() {
       die 1 "The $module deployment has not succeeded; inspect its Azure deployment operations."
     cp "$work/provision.out" "$work/deployed-module.json"
     case "$module" in
-      network) keys=(vnetId postgresDnsZoneId postgresDnsLinkId) ;;
+      network)
+        keys=(vnetId)
+        [[ "$skip_postgres" == true ]] || keys+=(postgresDnsZoneId postgresDnsLinkId) ;;
       shared) keys=(registryId vaultId storageId workspaceId) ;;
       identities) keys=(clusterIdentityId kubeletIdentityId runtimeIdentityId bootstrapIdentityId) ;;
       aks)
@@ -411,6 +525,8 @@ provision_deployed() {
             "$work/deployed-module.json" >/dev/null ||
             die 1 "The AKS deployment did not confirm the expected RBAC Cluster Admin recipient $cluster_admin_id."
         fi ;;
+      foundry) keys=(foundryAccountId foundryProjectId embeddingDeploymentId inferenceDeploymentId
+        privateEndpointId privateDnsZoneGroupId) ;;
       postgres) keys=(serverId bootstrapAdministratorId) ;;
     esac
     for key in "${keys[@]}"; do
@@ -427,19 +543,51 @@ provision_deployed() {
         changes_record observed 'Verified deployed resource' azure "$id"
       fi
     done
+    if [[ "$module" == foundry ]]; then
+      for key in privateDnsZoneIds privateDnsLinkIds; do
+        suffix='/privatednszones/privatelink.openai.azure.com'
+        [[ "$key" != privateDnsLinkIds ]] || suffix+='/virtualnetworklinks/aks-network'
+        jq -e --arg key "$key" --arg suffix "$suffix" \
+          '(.properties.outputs[$key].value | type == "array" and
+            all(.[]; type == "string" and startswith("/subscriptions/")) and
+            any(.[]; ascii_downcase | endswith($suffix)))' \
+          "$work/deployed-module.json" >/dev/null ||
+          die 1 "The Foundry deployment is missing the expected $key resources."
+        jq -r --arg key "$key" '.properties.outputs[$key].value[]' \
+          "$work/deployed-module.json" >"$work/foundry-resource-ids"
+        while IFS= read -r id; do
+          provision_run 60 "Checking deployed resource foundry/$key" \
+            az resource show --ids "$id" --subscription "${env_values[AZURE_SUBSCRIPTION_ID]}" --output json --only-show-errors
+          jq -e --arg id "$id" '(.id | ascii_downcase) == ($id | ascii_downcase) and
+            (.properties.provisioningState == null or .properties.provisioningState == "Succeeded")' \
+            "$work/provision.out" >/dev/null ||
+            die 1 "A Foundry private DNS resource is missing or not successfully provisioned."
+          if [[ "$command_name" == provision ]]; then
+            changes_record observed 'Verified deployed resource' azure "$id"
+          fi
+        done <"$work/foundry-resource-ids"
+      done
+    fi
   done
   printf '%s\n' 'Deployed infrastructure checks passed.'
   if [[ "$verbose" == true ]]; then printf '%s\n' 'Application health and configuration drift were not checked.'; fi
 }
 
 command_provision() {
-  local key line region_ok=false reference vault subscription group group_missing=false postgres=true
+  local key line region_ok=false ai_region_ok=false reference vault=''
+  local subscription group group_missing=false postgres=true
   local secret_metadata_checked=false provisioning_principal_type=''
+  local -a required_vault_secrets=()
   local deployer_id cluster_admin_id cluster_admin_source='deployment identity'
   local timeline_id='' timeline_label=''
   provision_timeline_init
   provision_timeline_start target 'Check Azure target and settings'
   provision_context
+  vault=${env_values[KEY_VAULT_NAME]:-}
+  [[ "${settings[AZURE_AI_MODE]}" == managed ]] ||
+    die 2 "Infrastructure provisioning currently supports only AZURE_AI_MODE=managed; choose it explicitly or use diagnose for non-managed AI targets."
+  [[ "${settings[AZURE_AI_ACTIVE_KEY]}" == key1 || "${settings[AZURE_AI_ACTIVE_KEY]}" == key2 ]] ||
+    die 2 "AZURE_AI_ACTIVE_KEY must be key1 or key2; no Azure changes were made."
   settings_check_cluster_admin_override ||
     die 2 "AKS_CLUSTER_ADMIN_PRINCIPAL_ID must be an Entra object ID (UUID), or empty to use the deployment identity."
   case "$(jq -r '.user.type // empty' "$work/provision.out")" in
@@ -495,8 +643,10 @@ command_provision() {
   [[ -r "$root/config/eu-data-boundary-regions.txt" ]] || die 1 "Cannot read the EU region policy."
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ "$line" != "${settings[AZURE_LOCATION]}" || -z "$line" || "$line" == \#* ]] || region_ok=true
+    [[ "$line" != "${settings[AZURE_AI_LOCATION]}" || -z "$line" || "$line" == \#* ]] || ai_region_ok=true
   done <"$root/config/eu-data-boundary-regions.txt"
   [[ "$region_ok" == true ]] || die 2 "Select a permitted EU application region with --location."
+  [[ "$ai_region_ok" == true ]] || die 2 "Select a permitted EU AI region with --ai-location."
   jq -n -L "$root/scripts/filters" \
     --arg aks "${settings[AKS_KUBERNETES_VERSION]}" --arg pg_version "${settings[POSTGRES_VERSION]}" \
     --arg pg_sku "${settings[POSTGRES_SKU_NAME]}" --arg pg_tier "${settings[POSTGRES_SKU_TIER]}" \
@@ -534,9 +684,13 @@ command_provision() {
   fi
   provision_timeline_done
   provision_timeline_start keyvault 'Check Key Vault access'
-  if [[ "$command_name" == provision && "$skip_postgres" != true && -z "$reference" && -n "${env_values[KEY_VAULT_NAME]:-}" ]]; then
+  if [[ "$command_name" == provision && -n "${env_values[KEY_VAULT_NAME]:-}" ]]; then
     vault=${env_values[KEY_VAULT_NAME]}
-    provision_read_vault_secret_metadata "$vault"
+    required_vault_secrets=(ai-provider-api-key)
+    if [[ "$skip_postgres" != true && -z "$reference" ]]; then
+      required_vault_secrets+=(postgres-admin-password)
+    fi
+    provision_read_vault_secret_metadata "$vault" 'AI provider key' "${required_vault_secrets[@]}"
     secret_metadata_checked=true
     provision_timeline_done
   else
@@ -592,7 +746,13 @@ command_provision() {
 
   [[ "$group_missing" == true ]] || provision_confirm false
   provision_timeline_start settings 'Save deployment settings'
-  local -a keys=(AZURE_LOCATION AKS_KUBERNETES_VERSION)
+  local -a keys=(
+    AZURE_LOCATION AZURE_AI_LOCATION AZURE_AI_ACTIVE_KEY AKS_KUBERNETES_VERSION
+    AZURE_AI_EMBEDDING_DEPLOYMENT_NAME AZURE_AI_EMBEDDING_MODEL_NAME AZURE_AI_EMBEDDING_MODEL_VERSION
+    AZURE_AI_EMBEDDING_SKU_NAME AZURE_AI_EMBEDDING_CAPACITY
+    AZURE_AI_INFERENCE_DEPLOYMENT_NAME AZURE_AI_INFERENCE_MODEL_NAME AZURE_AI_INFERENCE_MODEL_VERSION
+    AZURE_AI_INFERENCE_SKU_NAME AZURE_AI_INFERENCE_CAPACITY
+  )
   [[ $skip_postgres == true ]] || keys+=(POSTGRES_VERSION POSTGRES_SKU_NAME POSTGRES_SKU_TIER)
   export AZURE_SUBSCRIPTION_ID="$subscription" AZURE_TENANT_ID="${env_values[AZURE_TENANT_ID]}"
   export AZURE_ENV_NAME="${env_values[AZURE_ENV_NAME]}" AZURE_RESOURCE_GROUP="${env_values[AZURE_RESOURCE_GROUP]}"
@@ -620,10 +780,11 @@ command_provision() {
       vault=${env_values[KEY_VAULT_NAME]-}
       if [[ -z "$vault" ]]; then
         provision_timeline_start dependencies 'Deploy network, shared services, identities and AKS'
-        provision_set PROVISION_POSTGRES true
+        provision_set PROVISION_POSTGRES false
         provision_set POSTGRES_ADMIN_PASSWORD ""
         export PROVISION_POSTGRES=false POSTGRES_ADMIN_PASSWORD=''
         provision_run 3600 "Deploying network, shared services, identities and AKS (without PostgreSQL)" azd provision --no-prompt
+        provision_set PROVISION_POSTGRES true
         provision_run 30 "Reading the provisioned Key Vault name" azd env get-value KEY_VAULT_NAME
         vault=$(cat "$work/provision.out")
         provision_timeline_done
@@ -633,7 +794,7 @@ command_provision() {
       provision_timeline_start secret 'Prepare PostgreSQL secret'
       if [[ "$secret_metadata_checked" != true ]]; then
         # New environments cannot check effective vault access until dependencies create the vault.
-        provision_read_vault_secret_metadata "$vault"
+        provision_read_vault_secret_metadata "$vault" 'AI provider key' ai-provider-api-key
       fi
       if jq -e 'any(.[]; .name == "postgres-admin-password")' "$work/provision-secrets.json" >/dev/null; then
         jq -e '[.[] | select(.name == "postgres-admin-password")] | length == 1 and .[0].attributes.enabled == true' \
@@ -663,6 +824,9 @@ command_provision() {
     provision_timeline_start deploy 'Provision infrastructure'
     provision_run 3600 "Provisioning infrastructure including PostgreSQL" azd provision --no-prompt
   fi
+  provision_timeline_done
+  provision_timeline_start ai-key 'Sync Foundry API key to Key Vault'
+  provision_sync_ai_provider_key "$vault"
   provision_timeline_done
   provision_timeline_start verify 'Verify deployed resources'
   provision_deployed

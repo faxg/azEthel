@@ -37,6 +37,7 @@ HELP
       cat <<'HELP'
     Repository defaults and node sizing: config/settings.json
     --location REGION               Application region
+    --ai-location REGION            Independent Foundry/model region
     --postgres-sku-name SKU          PostgreSQL compute SKU
     --postgres-sku-tier TIER         PostgreSQL compute tier
 HELP
@@ -54,7 +55,7 @@ HELP
           printf '    --yes                           Confirm billable infrastructure and the AKS cluster-admin grant\n'
           printf '    --fix-key-vault-access          Repair this identity\x27s vault-scoped secret permissions after an authorization denial\n'
           printf '\nWithout --create-resource-group, provision requires an existing selected resource group.\n'
-          printf '\nProvision saves settings, validates Bicep against Azure, creates dependencies and stores/reuses a Key Vault secret before PostgreSQL. Applications are not deployed.\n'
+          printf '\nProvision saves settings, validates and deploys Foundry, models, private DNS/endpoint, AKS and optional PostgreSQL. It syncs the account key to Key Vault; application workloads are not deployed.\n'
         else
           printf '    --deployed                      Also check deployed resource existence/provisioning state\n\nValidation requires an existing group and changes no Azure resources. In a terminal, missing targets can be selected and saved with confirmation. Secret access and application health are not checked.\n'
         fi

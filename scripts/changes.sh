@@ -15,7 +15,7 @@ changes_classify() {
     az:provider:register) change_action='Register resource provider' ;;
     az:role:assignment) [[ "${3:-}" != create ]] || change_action='Grant vault-scoped role' ;;
     az:keyvault:set-policy) change_action='Update vault secret access policy' ;;
-    az:keyvault:secret) [[ "${3:-}" != set ]] || change_action='Store PostgreSQL secret (value omitted)' ;;
+    az:keyvault:secret) [[ "${3:-}" != set ]] || change_action='Store Key Vault secret (value omitted)' ;;
     az:keyvault:purge) change_action='Permanently purge deleted vault' ;;
     az:account:set) change_action='Select Azure CLI subscription'; change_scope=local ;;
     azd:provision:*) change_action='Apply Bicep infrastructure through azd' ;;
