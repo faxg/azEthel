@@ -48,6 +48,9 @@ resource account 'Microsoft.CognitiveServices/accounts@2026-09-01' = {
     name: 'S0'
   }
   tags: tags
+  identity: {
+    type: 'SystemAssigned'
+  }
   properties: {
     customSubDomainName: accountName
     allowProjectManagement: true
@@ -78,6 +81,9 @@ resource project 'Microsoft.CognitiveServices/accounts/projects@2026-09-01' = {
     privateEndpoint
   ]
   tags: tags
+  identity: {
+    type: 'SystemAssigned'
+  }
   properties: {
     displayName: 'azEthel'
     description: 'Development project for the azEthel model deployments.'
