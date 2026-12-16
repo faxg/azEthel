@@ -3,8 +3,29 @@
 azEthel is an isolated dev/test installation, not a production or
 high-availability deployment. It uses AKS Automatic because the pinned
 EthelApp and EthelFlow releases ship Kubernetes-oriented build, migration,
-service discovery, and worker contracts. See [ETHEL alignment](ethel-alignment.md)
-for the differences from the upstream demonstrator.
+service discovery, and worker contracts.
+
+## Relationship to the upstream demonstrator
+
+The upstream demonstrator was reported as AKS Automatic with a dedicated
+`Standard_D8as_v5` node, one App and 13 Flow deployments, Kustomize,
+digest-pinned images and migration Jobs. It uses private PostgreSQL, ACR,
+Azure OpenAI, Blob, Key Vault, Workload Identity/CSI and Azure Monitor. These
+are comparison inputs, not verified upstream deployment state, sizing or
+availability evidence.
+
+| Upstream design | azEthel baseline |
+|---|---|
+| Terraform and private manifests | Self-contained azd/Bicep foundation and Kustomize-based shell rollout |
+| Dedicated `Standard_D8as_v5` node | Smaller app node from [shared settings](../config/settings.json), separate from AKS-managed system/surge nodes |
+| Managed Gateway with cert-manager | Managed `aksapp.io` DNS and TLS with explicit preview approval; no HTTP or customer-domain fallback in the CLI |
+| Published images and internal promotion process | ACR builds from [reviewed source pins](../config/sources.json), verified digests, no GitOps or promotion controller |
+| PostgreSQL auth details unconfirmed | Entra bootstrap plus password DSNs required by the pinned applications |
+| Separate staging/production planned | One isolated dev/test environment, no production or HA claims |
+
+Capacity, compatibility and browser behavior remain unverified; follow the
+[workload runbook](workload-runbook.md#acceptance) before treating the
+deployment as accepted or repeatable.
 
 ## Runtime and trust boundaries
 
@@ -56,7 +77,7 @@ flowchart LR
   Blob and reads vault secrets; the bootstrap identity prepares database and
   workload credentials. Both use AKS OIDC federation with explicit service
   accounts. No Azure client secret is needed in pods. Flow still needs a
-  [Foundry account key](../docs/foundry-deployment-plan.md#runtime-credentials).
+  [Foundry account key](foundry-deployment-plan.md#runtime-credentials).
 - App and Flow start at one replica per process on the static application
   NodePool. [Shared settings](../config/settings.json) define size, nodes and
   replacement headroom; AKS manages its own system and surge capacity
@@ -82,7 +103,7 @@ flowchart LR
 | Commands and checks | [Bash dispatcher](../azethel), Gum, jq and native tools |
 | Full-screen setup | [Bubble Tea](../cmd/azethel-ui/), delegating to [Bash tasks](../scripts/tui-task.sh) through a local Unix-socket prompt bridge |
 | Foundation | [azd](../azure.yaml), [Bicep](../infra/main.bicep) and the guarded [provisioning commands](../scripts/commands/provision.sh) |
-| Workload release | [Static Kustomize overlay](../k8s/overlays/azure-demo/) plus [release rendering and orchestration](../scripts/deploy-release.sh), separate from azd |
+| Workload release | [Kustomize base](../k8s/base/) plus [release rendering and orchestration](../scripts/deploy-release.sh), separate from azd |
 | Nonsecret configuration | [Shared defaults/sizing](../config/settings.json), [EU region policy](../config/eu-data-boundary-regions.txt), and [pinned source contracts](../config/sources.json) |
 
 `provision` builds the foundation before creating optional PostgreSQL. Bicep
@@ -110,7 +131,7 @@ changing the default cannot disable protection on existing vaults.
 The pinned App waits for a Flow response at `/api/chat/send`. Its default
 upstream send timeout is 780 seconds; Flow allows 660 seconds for the turn plus
 45 seconds for persistence. The public Gateway or client may time out first.
-Measure this with the [browser checklist](../docs/workload-deployment-plan.md#acceptance).
+Measure this with the [browser checklist](workload-runbook.md#acceptance).
 A timed-out browser does not prove that the turn failed. Do not mask it with
 automatic retries. A durable asynchronous protocol would be an upstream change;
 Front Door's [240-second origin limit](https://learn.microsoft.com/azure/frontdoor/how-to-configure-origin#origin-response-timeout)

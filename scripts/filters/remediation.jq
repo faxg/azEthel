@@ -30,10 +30,10 @@ def remediation:
     {owner:"Operator + Project", action:"Select embedding and reasoning deployments compatible with App/Flow, verify regional quota, and implement endpoint/model configuration and a real model-call smoke test.",
      url:"https://learn.microsoft.com/azure/ai-foundry/how-to/deploy-models-openai"}
   elif .name == "source refs" or (.name | test("Ethel(App|Flow)"; "i")) then
-    {owner:"Operator", action:"Run ./azethel diagnose --check-refs; fix source access or select a ref with --app-ref / --flow-ref if verification fails.",
+    {owner:"Operator", action:"Run ./azethel diagnose; fix source access or select a ref with --app-ref / --flow-ref if verification fails.",
      url:"https://github.com/faxg/azEthel#start-here"}
   elif .name == "Azure readiness" or .name == "Azure prerequisite scope" or .name == "Azure regional prerequisites" or .name == "AKS Automatic and capacity" then
-    {owner:"Operator", action:"Sign in with az login and azd auth login; select matching azd subscription/tenant targets, then run ./azethel diagnose --check-azure --check-refs. Review permissions, regional support and all remaining capacity checks before provisioning.",
+    {owner:"Operator", action:"Sign in with az login and azd auth login; select matching azd subscription/tenant targets, then run ./azethel diagnose. Review permissions, regional support and all remaining capacity checks before provisioning.",
      url:"https://learn.microsoft.com/azure/aks/quotas-skus-regions"}
   elif (.name | test("PostgreSQL (administrator secret|provisioning)")) then
     {owner:"Operator", action:"Use ./azethel provision to generate/reuse the Key Vault secret and order infrastructure automatically, or --skip-postgres to omit the server. Remove any plaintext password from the azd environment.",
@@ -42,7 +42,7 @@ def remediation:
     {owner:"Operator", action:"Verify the selected PostgreSQL version, SKU/tier, pgvector support and regional quota; adjust --postgres-version / --postgres-sku-name / --postgres-sku-tier and rerun checks.",
      url:"https://learn.microsoft.com/azure/postgresql/flexible-server/concepts-compute"}
   elif (.name | test("region")) then
-    {owner:"Operator", action:"Select an allowed EU region with --location / --ai-location and rerun ./azethel diagnose --check-azure.",
+    {owner:"Operator", action:"Select an allowed EU region with --location / --ai-location and rerun ./azethel diagnose.",
      url:"https://github.com/faxg/azEthel#start-here"}
   elif (.name | test("^Microsoft\\.")) or .name == "providers" then
     {owner:"Operator", action:"Run ./azethel provision to register required providers after confirmation, or ask a subscription administrator to register the provider; rerun preflight.",
@@ -63,7 +63,7 @@ def remediation:
     {owner:"Operator", action:"Run az login and azd auth login, select an azd environment, and align AZURE_SUBSCRIPTION_ID / AZURE_TENANT_ID with the active Azure CLI context before rerunning checks.",
      url:"https://learn.microsoft.com/azure/developer/azure-developer-cli/manage-environment-variables"}
   elif (.name | test("Bicep|project|Kustomize")) then
-    {owner:"Operator + Project", action:"Install the required build tool, run az bicep build --file infra/main.bicep and kubectl kustomize k8s/overlays/azure-demo directly, and fix any reported template/manifest errors.",
+    {owner:"Operator + Project", action:"Install the required build tool, run az bicep build --file infra/main.bicep and kubectl kustomize k8s/base directly, and fix any reported template/manifest errors.",
      url:"https://github.com/faxg/azEthel#start-here"}
   elif (.name | test("AKS Kubernetes|kubectl")) then
     {owner:"Operator", action:"Select a supported AKS version (1.36 or later) and install kubectl within one minor version; rerun diagnose.",

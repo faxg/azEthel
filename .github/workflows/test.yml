@@ -1,0 +1,28 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fast-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bats curl gettext-base jq python3 shellcheck util-linux
+          curl -fsSL https://github.com/charmbracelet/gum/releases/download/v2.0.2/gum_2.0.2_Linux_x86_64.tar.gz -o /tmp/gum.tar.gz
+          echo 'd842e06d93dbed90af48cb8dd10698db6f22e331fc40346bb37bbc753109edc2  /tmp/gum.tar.gz' | sha256sum --check
+          tar -xzf /tmp/gum.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/gum_2.0.2_Linux_x86_64/gum /usr/local/bin/gum
+      - name: Run fast tests
+        run: bash tests/run.sh

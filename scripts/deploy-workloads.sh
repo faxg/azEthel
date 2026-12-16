@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# shellcheck source=scripts/foundry-runtime.sh
+source "$root/scripts/foundry-runtime.sh"
+
 deploy_managed_domain_valid() {
   [[ "$1" =~ ^[0-9a-f]{24}\.[a-z0-9-]+\.aksapp\.io$ ]]
 }
@@ -40,14 +43,11 @@ deploy_render_private() {
   jq 'del(.items[] | select(.kind == "Deployment"))' "$rendered/workloads.json" >"$rendered/support.json" ||
     die 1 'Cannot assemble private workload support resources.'
 
-  (
-    local key
-    for key in AI_ACCOUNT_ENDPOINT AI_EMBEDDING_DEPLOYMENT_NAME AI_INFERENCE_DEPLOYMENT_NAME \
-      RUNTIME_IDENTITY_CLIENT_ID KEY_VAULT_NAME AZURE_TENANT_ID; do
-      export "$key=${env_values[$key]}"
-    done
-    envsubst <"$root/k8s/templates/foundry-runtime.yaml.in"
-  ) >"$rendered/foundry.yaml" || die 1 'Cannot render the Foundry catalog and CSI bindings.'
+  foundry_runtime_render "${env_values[AZURE_TENANT_ID]}" "${env_values[AI_ACCOUNT_ENDPOINT]}" \
+    "${env_values[AI_EMBEDDING_DEPLOYMENT_NAME]}" "${env_values[AI_INFERENCE_DEPLOYMENT_NAME]}" \
+    "${env_values[RUNTIME_IDENTITY_CLIENT_ID]}" "${env_values[KEY_VAULT_NAME]}" \
+    >"$rendered/foundry.yaml" ||
+    die 1 "Cannot render the Foundry catalog and CSI bindings: ${FOUNDRY_RUNTIME_ERROR:-template rendering failed}."
   cp "$work/build-ethelflow/k8s/derivation_registry.yaml" "$rendered/derivations.yaml" ||
     die 1 'The verified Flow build export is missing its derivation registry.'
   jq -n '{

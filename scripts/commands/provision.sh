@@ -412,19 +412,6 @@ provision_confirm() {
   gum confirm "$prompt" || exit 130
 }
 
-provision_check_nodes() {
-  local name status detail failure=''
-  diagnose_node_prerequisites "$1" "${settings[AZURE_LOCATION]}"
-  while IFS= read -r -d '' name && IFS= read -r -d '' status && IFS= read -r -d '' detail; do
-    case "$status:$name" in
-      PASS:*) ;;
-      UNKNOWN:*'vCPU quota') printf 'Warning: %s: %s Azure will enforce quota during provisioning.\n' "$name" "$detail" >&2 ;;
-      *) failure+=" $name: $detail" ;;
-    esac
-  done <"$work/checks.records"
-  [[ -z "$failure" ]] || die 2 "Node prerequisites blocked provisioning in ${settings[AZURE_LOCATION]}.$failure Run ./azethel diagnose --location ${settings[AZURE_LOCATION]} for details, or select a suitable region with --location."
-}
-
 provision_preflight_issues() {
   local name status detail blocked=false
   while IFS= read -r -d '' name && IFS= read -r -d '' status && IFS= read -r -d '' detail; do
@@ -434,7 +421,7 @@ provision_preflight_issues() {
       *) blocked=true ;;
     esac
     printf '  - %s %s: %s\n' "$status" "$name" "$detail"
-  done <"$work/checks.records"
+  done <"$work/preflight-checks.records"
   [[ "$blocked" == false ]]
 }
 
@@ -614,15 +601,10 @@ command_provision() {
   if [[ "$command_name" == validate && "$skip_postgres_set" == false && "${env_values[PROVISION_POSTGRES]-}" == false ]]; then
     skip_postgres=true
   fi
-  # Reuse the preflight identity guard; az and azd authenticate independently.
-  # shellcheck source=scripts/report.sh
-  source "$root/scripts/report.sh"
-  # shellcheck source=scripts/commands/diagnose.sh
-  source "$root/scripts/commands/diagnose.sh"
-  report_init
-  diagnose_identity "${env_values[AZURE_SUBSCRIPTION_ID]}" "${env_values[AZURE_TENANT_ID]}" ||
+  if ! preflight_identity "${env_values[AZURE_SUBSCRIPTION_ID]}" "${env_values[AZURE_TENANT_ID]}"; then
     die 2 "Cannot verify matching Azure CLI and azd deployment identities. Sign in to both with the same account/tenant and run diagnose."
-  deployer_id=$(jq -er '.oid' "$work/diagnose-az-principal.json") ||
+  fi
+  deployer_id=$(jq -er '.oid' "$work/preflight-az-principal.json") ||
     die 1 "Cannot read the verified deployment identity."
   cluster_admin_id=${env_values[AKS_CLUSTER_ADMIN_PRINCIPAL_ID]:-$deployer_id}
   cluster_admin_id=${cluster_admin_id,,}
@@ -687,14 +669,14 @@ command_provision() {
   fi
   if [[ "$command_name" == provision ]]; then
     provision_permissions "/subscriptions/$subscription"
-    diagnose_node_prerequisites "$subscription" "${settings[AZURE_LOCATION]}"
+    preflight_node_prerequisites "$subscription" "${settings[AZURE_LOCATION]}"
     if [[ "$skip_postgres" != true ]]; then
       if run_capture "$work/preflight-postgres.json" 90 az postgres flexible-server list-skus \
         --location "${settings[AZURE_LOCATION]}" --subscription "$subscription" --output json --only-show-errors; then
-        diagnose_checks 'PostgreSQL regional SKU' 'postgres_sku_check($sku; $tier)' \
+        preflight_checks 'PostgreSQL regional SKU' 'postgres_sku_check($sku; $tier)' \
           --arg sku "${settings[POSTGRES_SKU_NAME]}" --arg tier "${settings[POSTGRES_SKU_TIER]}" "$work/preflight-postgres.json"
       else
-        report_add 'PostgreSQL regional SKU' UNKNOWN 'The regional SKU query failed; retry or select --skip-postgres.'
+        preflight_add 'PostgreSQL regional SKU' UNKNOWN 'The regional SKU query failed; retry or select --skip-postgres.'
       fi
     fi
     provision_preflight_issues || die 2 "Node prerequisites blocked provisioning in ${settings[AZURE_LOCATION]}. Subscription preflight found unrepaired prerequisites. Run ./azethel diagnose --location ${settings[AZURE_LOCATION]} for details. No resource group was created."

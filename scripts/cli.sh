@@ -42,6 +42,7 @@ HELP
     --postgres-sku-tier TIER         PostgreSQL compute tier
 HELP
       if [[ "$command_name" == provision || "$command_name" == validate ]]; then
+        printf '    --ai-location REGION            Independent Foundry/model region\n'
         cat <<'HELP'
     --kubernetes-version VERSION    AKS Kubernetes version
     --postgres-version VERSION      PostgreSQL major version
@@ -67,8 +68,8 @@ HELP
     --postgres-version VERSION      PostgreSQL major version
     --ai-mode MODE                  Report an AI mode override (provision supports managed only)
     --skip-postgres                 Check prerequisites without PostgreSQL
-    --check-refs                    Verify source contracts (on by default)
-    --check-azure                   Check Azure prerequisites (on by default)
+    --check-refs                    Compatibility flag; source verification always runs
+    --check-azure                   Compatibility flag; Azure checks run when applicable
     --managed-domain                Also inspect managed domain preview registration
 HELP
       fi
@@ -113,6 +114,26 @@ HELP
       printf '%s\n' '    --app-ref REF                   App branch, tag or full commit SHA' \
         '    --flow-ref REF                  Flow branch, tag or full commit SHA' ;;
   esac
+}
+
+cli_command_options() {
+  case "$1" in
+    diagnose) printf '%s\n' '--location --ai-location --kubernetes-version --postgres-version --postgres-sku-name --postgres-sku-tier --ai-mode --skip-postgres --check-refs --check-azure --managed-domain --app-ref --flow-ref' ;;
+    refs) printf '%s\n' '--app-ref --flow-ref' ;;
+    estimate) printf '%s\n' '--location --postgres-sku-name --postgres-sku-tier' ;;
+    create-or-use) printf '%s\n' '--location --yes' ;;
+    provision) printf '%s\n' '--location --ai-location --kubernetes-version --postgres-version --postgres-sku-name --postgres-sku-tier --skip-postgres --yes --create-resource-group --project-prefix --fix-key-vault-access' ;;
+    validate) printf '%s\n' '--location --ai-location --kubernetes-version --postgres-version --postgres-sku-name --postgres-sku-tier --skip-postgres --deployed' ;;
+    deploy) printf '%s\n' '--check --reset-admin-password --admin-password-file --app-ref --flow-ref --yes' ;;
+    deprovision) printf '%s\n' '--yes --purge' ;;
+  esac
+}
+
+cli_all_command_options() {
+  local command
+  for command in diagnose refs estimate create-or-use provision validate deploy deprovision; do
+    cli_command_options "$command"
+  done
 }
 
 cli_parse() {
@@ -206,17 +227,12 @@ cli_parse() {
     die 2 "Unexpected argument. Run ./azethel --help."
   fi
   for flag in "${domain_flags[@]}"; do
-    case "$command_name:$flag" in
-      provision:--location|provision:--kubernetes-version|provision:--postgres-version|provision:--postgres-sku-name|provision:--postgres-sku-tier|provision:--skip-postgres|provision:--yes|provision:--create-resource-group|provision:--fix-key-vault-access) ;;
-      provision:--project-prefix) [[ "$create_resource_group" == true ]] || die 2 "--project-prefix requires --create-resource-group." ;;
-      create-or-use:--location|create-or-use:--yes) ;;
-      validate:--location|validate:--kubernetes-version|validate:--postgres-version|validate:--postgres-sku-name|validate:--postgres-sku-tier|validate:--skip-postgres|validate:--deployed|deprovision:--yes|deprovision:--purge) ;;
-      deploy:--check|deploy:--reset-admin-password|deploy:--admin-password-file|deploy:--app-ref|deploy:--flow-ref|deploy:--yes) ;;
-      diagnose:--skip-postgres) ;;
-      *:--skip-postgres|*:--yes|*:--deployed|*:--purge|*:--create-resource-group|*:--project-prefix|*:--fix-key-vault-access|*:--reset-admin-password|*:--admin-password-file) die 2 "$flag is not supported by this command." ;;
-      diagnose:*|refs:--app-ref|refs:--flow-ref|estimate:--location|estimate:--postgres-sku-name|estimate:--postgres-sku-tier) ;;
-      *) die 2 "$flag is not supported by this command." ;;
-    esac
+    cli_option_supported=false
+    case " $(cli_command_options "$command_name") " in *" $flag "*) cli_option_supported=true ;; esac
+    [[ "$cli_option_supported" == true ]] || die 2 "$flag is not supported by this command."
+    if [[ "$command_name:$flag" == provision:--project-prefix ]]; then
+      [[ "$create_resource_group" == true ]] || die 2 "--project-prefix requires --create-resource-group."
+    fi
   done
   if [[ "$reset_admin" == true && ( "$check_deploy" == true ||
                                    "$app_ref_set" == true || "$flow_ref_set" == true ) ]]; then

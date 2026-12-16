@@ -197,7 +197,7 @@ deploy_release() {
   deploy_render_setup
   deploy_render_https
   deploy_run 'Rendering the application node pool' 45 "$work/platform.yaml" \
-    kubectl kustomize "$root/k8s/overlays/azure-demo" || die 1 "Cannot render the platform: $RUN_ERROR"
+    kubectl kustomize "$root/k8s/base" || die 1 "Cannot render the platform: $RUN_ERROR"
   deploy_apply 'Applying workload node pool settings' "$work/platform.yaml"
   deploy_wait_nodes
 

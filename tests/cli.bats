@@ -22,7 +22,7 @@ setup() { setup_cli; }
     [ "$status" -eq 0 ]
     [[ "$output" == *diagnose* && "$output" == *ui* && "$output" == *create-or-use* && "$output" == *--verbose* && "$output" != *--recover-key-vault* ]]
   done
-  for args in 'diagnoes' 'diagnose --output=yaml' 'refs --location=x' 'diagnose --location' 'diagnose --check-refs=maybe' 'diagnose --yes' 'estimate --skip-postgres' 'create-or-use' 'create-or-use rg-one rg-two' 'provision --output=json' 'provision --check-azure' 'validate --yes' 'validate --output=json' 'deprovision --location=x' 'diagnose --deployed' 'menu' 'ui'; do
+  for args in 'diagnoes' 'diagnose --output=yaml' 'refs --location=x' 'diagnose --location' 'diagnose --check' 'diagnose --check-refs=maybe' 'diagnose --yes' 'estimate --skip-postgres' 'create-or-use' 'create-or-use rg-one rg-two' 'provision --output=json' 'provision --check-azure' 'validate --yes' 'validate --output=json' 'deprovision --location=x' 'diagnose --deployed' 'menu' 'ui'; do
     read -r -a words <<<"$args"
     run "$CLI" "${words[@]}"
     [ "$status" -eq 2 ]
@@ -35,21 +35,35 @@ setup() { setup_cli; }
   [ "$status" -eq 0 ]
   [[ "$output" == *'rg-<prefix>-<unique>'* && "$output" == *'existing targets unchanged'* ]]
   [[ "$output" == *'--fix-key-vault-access=false'*'Disable automatic Key Vault RBAC repair'* ]]
+  [[ "$output" == *'--ai-location REGION'* ]]
   run "$CLI" provision --recover-key-vault
   [ "$status" -eq 2 ]
   [[ "$output" == *'Unknown option'* ]]
   [ ! -e "$TOOL_LOG" ]
 }
 
-@test "only diagnose help advertises the AI region option" {
+@test "AI region overrides are available to diagnose, provision and validate" {
   run "$CLI" diagnose --help
   [ "$status" -eq 0 ]
   [ "$(grep -c -- '--ai-location' <<<"$output")" -eq 1 ]
-  for command in estimate provision validate; do
+  for command in provision validate; do
     run "$CLI" "$command" --help
     [ "$status" -eq 0 ]
-    [[ "$output" != *--ai-location* ]]
+    [ "$(grep -c -- '--ai-location' <<<"$output")" -eq 1 ]
+    run "$CLI" "$command" --ai-location=westeurope --help
+    [ "$status" -eq 0 ]
   done
+  run "$CLI" estimate --help
+  [ "$status" -eq 0 ]
+  [[ "$output" != *--ai-location* ]]
+  for shell in bash zsh fish powershell; do
+    run "$CLI" completion "$shell"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *--ai-location* && "$output" == *--check-refs* && "$output" == *--check-azure* ]]
+  done
+  run "$CLI" diagnose --check
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'--check is not supported'* ]]
   [ ! -e "$TOOL_LOG" ]
 }
 

@@ -14,15 +14,22 @@ deploy_block() {
 }
 
 deploy_require_target() {
-  local key=${1:?} pattern=${2:?} value=${env_values[$1]-}
+  local key=${1:?} pattern=${2:-} value=${env_values[$1]-}
   [[ -n "$value" ]] || {
     deploy_block "Selected azd environment is missing $key."
     return 1
   }
-  [[ "$value" =~ $pattern ]] || {
+  if [[ -n "$pattern" ]]; then
+    [[ "$value" =~ $pattern ]] || {
+      deploy_block "Selected azd environment has an invalid $key."
+      return 1
+    }
+  elif foundry_runtime_value_valid "$key" "$value"; then
+    return 0
+  else
     deploy_block "Selected azd environment has an invalid $key."
     return 1
-  }
+  fi
 }
 
 deploy_run() {
@@ -36,7 +43,7 @@ deploy_check_scope() {
   local uuid='[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}'
   [[ -n "${env_values[AZURE_ENV_NAME]-}" ]] || deploy_block 'Select a saved azd environment.'
   deploy_require_target AZURE_SUBSCRIPTION_ID "^$uuid$" || true
-  deploy_require_target AZURE_TENANT_ID "^$uuid$" || true
+  deploy_require_target AZURE_TENANT_ID || true
   [[ "${env_values[AZURE_RESOURCE_GROUP]-}" =~ ^[A-Za-z0-9._()-]{1,90}$ ]] ||
     deploy_block 'The saved azd environment has no valid resource-group target.'
   [[ ${#deploy_blockers[@]} == 0 ]]
@@ -183,17 +190,17 @@ deploy_check_target() {
   deploy_require_target AKS_CLUSTER_NAME '^[A-Za-z0-9-]{1,63}$' || true
   deploy_require_target ACR_NAME '^[a-zA-Z0-9]{5,50}$' || true
   deploy_require_target ACR_LOGIN_SERVER '^[A-Za-z0-9-]+\.azurecr\.io$' || true
-  deploy_require_target KEY_VAULT_NAME '^[A-Za-z][A-Za-z0-9-]{1,22}[A-Za-z0-9]$' || true
+  deploy_require_target KEY_VAULT_NAME || true
   deploy_require_target POSTGRES_SERVER_NAME '^[a-zA-Z0-9-]{3,63}$' || true
   deploy_require_target POSTGRES_FQDN '^[A-Za-z0-9.-]+\.postgres\.database\.azure\.com$' || true
   deploy_require_target STORAGE_ACCOUNT_NAME '^[a-z0-9]{3,24}$' || true
   deploy_require_target DOCUMENT_CONTAINER_NAME '^[a-z0-9-]{3,63}$' || true
   deploy_require_target BOOTSTRAP_IDENTITY_CLIENT_ID "^$uuid$" || true
-  deploy_require_target RUNTIME_IDENTITY_CLIENT_ID "^$uuid$" || true
+  deploy_require_target RUNTIME_IDENTITY_CLIENT_ID || true
   deploy_require_target AI_ACCOUNT_NAME '^[A-Za-z0-9][A-Za-z0-9.-]{1,62}[A-Za-z0-9]$' || true
-  deploy_require_target AI_ACCOUNT_ENDPOINT '^https://[A-Za-z0-9.-]+\.openai\.azure\.com/$' || true
-  deploy_require_target AI_EMBEDDING_DEPLOYMENT_NAME '^[A-Za-z0-9][A-Za-z0-9-]{0,63}$' || true
-  deploy_require_target AI_INFERENCE_DEPLOYMENT_NAME '^[A-Za-z0-9][A-Za-z0-9-]{0,63}$' || true
+  deploy_require_target AI_ACCOUNT_ENDPOINT || true
+  deploy_require_target AI_EMBEDDING_DEPLOYMENT_NAME || true
+  deploy_require_target AI_INFERENCE_DEPLOYMENT_NAME || true
   [[ ${#deploy_blockers[@]} == 0 ]] || return 1
 
   if deploy_check_admin_reference; then

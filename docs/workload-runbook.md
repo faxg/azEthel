@@ -6,7 +6,7 @@ readiness on 2026-12-16. Check the current target independently; that result did
 not establish repeatability, browser acceptance, or steady-state capacity.
 
 See the [CLI walkthrough](../README.md#cli-walkthrough) for infrastructure and
-the [architecture](../.azure/deployment-plan.md) for runtime boundaries.
+the [architecture](architecture.md) for runtime boundaries.
 
 ## Prerequisites
 

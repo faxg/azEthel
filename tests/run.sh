@@ -34,13 +34,26 @@ for arg in "$@"; do
 done
 if (( ${#files[@]} == 0 )); then files=(tests/*.bats); fi
 
+run_bootstrap_tests=false
+for test_file in "${files[@]}"; do
+  if [[ "$test_file" == tests/deploy.bats || "$test_file" == ./tests/deploy.bats ]]; then
+    run_bootstrap_tests=true
+    break
+  fi
+done
 for tool in bash gum jq timeout shellcheck bats script envsubst; do
   command -v "$tool" >/dev/null || { printf 'Missing test dependency: %s\n' "$tool" >&2; exit 127; }
 done
+if [[ "$run_bootstrap_tests" == true ]]; then
+  command -v python3 >/dev/null || { printf 'Missing test dependency: python3\n' >&2; exit 127; }
+fi
 mapfile -t scripts < <(find scripts .devcontainer -type f -name '*.sh' -print | sort)
 for script_file in "${scripts[@]}"; do bash -n "$script_file"; done
 # Analyze sourced modules together so their shared state is checked in context.
 shellcheck -x azethel tests/run.sh .devcontainer/setup.sh scripts/tui-task.sh scripts/build-tui.sh
+if [[ "$run_bootstrap_tests" == true ]]; then
+  python3 -B tests/bootstrap_databases_test.py
+fi
 for test_file in "${files[@]}"; do
   if [[ "$test_file" == tests/terminal.bats || "$test_file" == ./tests/terminal.bats ]]; then
     command -v go >/dev/null || { printf 'Missing test dependency: Go 1.26+\n' >&2; exit 127; }

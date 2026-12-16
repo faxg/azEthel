@@ -132,7 +132,7 @@ settings_write_infrastructure_parameters() {
   local postgres=$1 destination=$2
   local principal_id
   principal_id=$(jq -er '.oid | strings | select(test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))' \
-    "$work/diagnose-az-principal.json") || return 1
+    "$work/preflight-az-principal.json") || return 1
   local pg_version=${settings[POSTGRES_VERSION]} sku=${settings[POSTGRES_SKU_NAME]} tier=${settings[POSTGRES_SKU_TIER]}
   if [[ "$postgres" == false ]]; then
     pg_version=${setting_defaults[POSTGRES_VERSION]}

@@ -36,7 +36,7 @@ The [dependency Job](../scripts/smoke-workload.py) checks private DNS, a
 3072-element embedding, and a completed Responses request before the workload
 rollout. That is not proof of streaming, structured output, or attachment
 compatibility through the pinned App and Flow adapters. Check those paths with
-the [browser acceptance checklist](workload-deployment-plan.md#acceptance)
+the [browser acceptance checklist](workload-runbook.md#acceptance)
 before calling the model integration accepted. Do not silently substitute a
 model or global SKU.
 
@@ -45,11 +45,12 @@ model or global SKU.
 1. Provision synchronizes the selected account key to `ai-provider-api-key`
    in Key Vault through a private file. The value is not a deployment output,
    an azd setting, or a CLI argument. An unchanged value is reused.
-2. The [runtime renderer](../scripts/render-foundry-runtime.sh) reads nonsecret
+2. The [read-only runtime renderer](../scripts/render-foundry-runtime.sh) reads nonsecret
    outputs from the explicitly named environment. It renders a catalog,
    `ethel-runtime` ServiceAccount and `ethelflow-ai-provider`
    SecretProviderClass. Rendering does not apply manifests or materialize a
-   Kubernetes Secret; `deploy` applies the configured bindings.
+   Kubernetes Secret. It is an optional inspection helper; `deploy` renders
+   and applies its bindings as part of the workload release.
 3. Opted-in Flow pods use Workload Identity and mount the CSI class, which
    synchronizes `ethel-ai-provider` / `api-key`. They read it through
    `secretKeyRef` as `ETHELFLOW_PROVIDER_AZETHEL_API_KEY` (derived from catalog

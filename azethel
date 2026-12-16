@@ -25,6 +25,8 @@ source "$root/scripts/runtime.sh"
 source "$root/scripts/cli.sh"
 # shellcheck source=scripts/ui.sh
 source "$root/scripts/ui.sh"
+# shellcheck source=scripts/preflight.sh
+source "$root/scripts/preflight.sh"
 cli_version=0.9.0
 cli_parse "$@"
 ui_init
@@ -50,7 +52,7 @@ esac
 
 require jq
 require timeout
-if [[ "$rich" == true && "${AZETHEL_MENU_CHILD:-false}" != true && -z "${AZETHEL_TUI_SOCKET:-}" ]]; then logo; fi
+if [[ "$rich" == true && -z "${AZETHEL_TUI_SOCKET:-}" ]]; then logo; fi
 if [[ "$verbose" == true ]]; then ui_portal_link; fi
 runtime_init
 # shellcheck source=scripts/settings.sh

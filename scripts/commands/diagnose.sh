@@ -41,41 +41,12 @@ diagnose_has_blockers() {
 }
 
 diagnose_identity() {
-  local subscription=$1 tenant=$2 source token_file
-  local RUN_TITLE='Verifying Azure CLI and azd identity'
-  for source in az azd; do
-    token_file="$work/diagnose-$source-token.json"
-    if [[ $source == az ]]; then
-      if ! run_capture "$token_file" 30 env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no \
-        az account get-access-token --resource https://management.azure.com/ --subscription "$subscription" \
-        --output json --only-show-errors; then
-        report_add "deployment identity" UNKNOWN "Cannot obtain an Azure CLI management token for the selected subscription."
-        return 1
-      fi
-    elif ! run_capture "$token_file" 30 env AZD_NON_INTERACTIVE=true \
-      azd auth token --scope https://management.azure.com/.default --tenant-id "$tenant" --output json --no-prompt; then
-      report_add "deployment identity" UNKNOWN "Cannot obtain an azd management token for the selected tenant."
-      return 1
-    fi
-    if ! jq -Sc '
-      (.accessToken // .token) | strings | split(".") |
-      select(length == 3) | .[1] | gsub("-"; "+") | gsub("_"; "/") |
-      . + ("=" * ((4 - (length % 4)) % 4)) | @base64d | fromjson |
-      {oid, tid} | select(all(.[]; type == "string" and
-        test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))) |
-      with_entries(.value |= ascii_downcase)' "$token_file" >"$work/diagnose-$source-principal.json" 2>/dev/null ||
-      [[ ! -s "$work/diagnose-$source-principal.json" ]]; then
-      report_add "deployment identity" UNKNOWN "Cannot verify the Azure CLI and azd identity from their management tokens."
-      rm -f -- "$token_file"
-      return 1
-    fi
-    rm -f -- "$token_file"
-  done
-  if ! cmp -s "$work/diagnose-az-principal.json" "$work/diagnose-azd-principal.json"; then
-    report_add "deployment identity" FAIL "Azure CLI and azd use different principals or tenants; sign in to both with the same deployment identity."
+  if preflight_identity "$1" "$2"; then
+    report_add "deployment identity" "$PREFLIGHT_STATUS" "$PREFLIGHT_DETAIL"
+  else
+    report_add "deployment identity" "$PREFLIGHT_STATUS" "$PREFLIGHT_DETAIL"
     return 1
   fi
-  report_add "deployment identity" PASS "Azure CLI and azd use the same deployment principal and tenant."
 }
 
 diagnose_preview() {
@@ -219,36 +190,11 @@ diagnose_live() {
 }
 
 diagnose_node_prerequisites() {
-  local subscription=$1 location=$2 family=""
-  local RUN_TITLE='Checking AKS regional version'
-  if run_capture "$work/diagnose-aks.json" 90 \
-    env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_CORE_COLLECT_TELEMETRY=no \
-    az aks get-versions --location "$location" --subscription "$subscription" --output json --only-show-errors; then
-    diagnose_checks "AKS regional version" 'aks_version_check($version)' --arg version "${settings[AKS_KUBERNETES_VERSION]}" "$work/diagnose-aks.json"
-  else
-    report_add "AKS regional version" UNKNOWN "The regional AKS version query failed or timed out."
-  fi
-  RUN_TITLE='Checking app node availability'
-  if run_capture "$work/diagnose-skus.json" 90 \
-    env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_CORE_COLLECT_TELEMETRY=no \
-    az vm list-skus --location "$location" --size "${platform_settings[APP_NODE_VM_SKU]}" \
-    --resource-type virtualMachines --all --subscription "$subscription" --output json --only-show-errors; then
-    diagnose_checks "app node SKU" app_node_sku_check "$work/diagnose-skus.json"
-    family=$(jq -rs -L "$root/scripts/filters" \
-      'include "checks"; (if length == 1 then .[0] else null end) | app_vm_family' \
-      "$work/diagnose-skus.json" 2>/dev/null) || family=""
-  else
-    report_add "app node SKU" UNKNOWN "The node SKU query failed or timed out."
-  fi
-  RUN_TITLE='Checking compute quota'
-  if run_capture "$work/diagnose-usage.json" 90 \
-    env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_CORE_COLLECT_TELEMETRY=no \
-    az vm list-usage --location "$location" --subscription "$subscription" --output json --only-show-errors; then
-    diagnose_checks "compute quota" 'compute_quota_checks($family)' --arg family "$family" "$work/diagnose-usage.json"
-  else
-    report_add "regional vCPU quota" UNKNOWN "The compute usage query failed or timed out."
-    report_add "app VM family vCPU quota" UNKNOWN "The compute usage query failed or timed out."
-  fi
+  local name status detail
+  preflight_node_prerequisites "$1" "$2"
+  while IFS= read -r -d '' name && IFS= read -r -d '' status && IFS= read -r -d '' detail; do
+    report_add "$name" "$status" "$detail"
+  done <"$work/preflight-checks.records"
 }
 
 command_diagnose() {
@@ -309,7 +255,7 @@ command_diagnose() {
       report_add "Bicep CLI" FAIL "An installed Bicep CLI is required; no installation was attempted."
     fi
   fi
-  for tool in azure.yaml infra/main.bicep infra/main.parameters.json k8s/base/kustomization.yaml k8s/overlays/azure-demo/kustomization.yaml; do
+  for tool in azure.yaml infra/main.bicep infra/main.parameters.json k8s/base/kustomization.yaml; do
     [[ -f $root/$tool && -r $root/$tool ]] || missing=true
   done
   if [[ $missing == false ]]; then
@@ -348,11 +294,11 @@ command_diagnose() {
   fi
   if [[ -z ${render[0]-} ]]; then
     report_add Kustomize FAIL "Install kustomize or kubectl to render the overlay."
-  elif run_capture "$work/diagnose-render.yaml" 30 "${render[@]}" "$root/k8s/overlays/azure-demo" \
+  elif run_capture "$work/diagnose-render.yaml" 30 "${render[@]}" "$root/k8s/base" \
     && [[ -s $work/diagnose-render.yaml ]]; then
-    report_add Kustomize PASS "The Azure demo overlay renders; no manifests were applied."
+    report_add Kustomize PASS "The workload Kustomize base renders; no manifests were applied."
   else
-    report_add Kustomize FAIL "The Azure demo overlay did not render or returned no output."
+    report_add Kustomize FAIL "The workload Kustomize base did not render or returned no output."
   fi
   if [[ ${available[kubectl]} == true ]]; then
     if run_capture "$work/diagnose-kubectl.json" 20 kubectl version --client -o json; then

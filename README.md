@@ -8,11 +8,10 @@ A first deployment reached trusted HTTPS readiness on 2026-12-16. That is
 historical evidence, not a live health check or proof of browser acceptance,
 repeat rollout, capacity, or teardown/recreation.
 
-- [Architecture](.azure/deployment-plan.md): components, boundaries, and lifecycle
-- [Workload runbook](docs/workload-deployment-plan.md): prerequisites, rollout,
+- [Architecture](docs/architecture.md): components, boundaries, and lifecycle
+- [Workload runbook](docs/workload-runbook.md): prerequisites, rollout,
   failure recovery, and browser acceptance
 - [Foundry integration](docs/foundry-deployment-plan.md): model, network, and key contracts
-- [ETHEL alignment](.azure/ethel-alignment.md): upstream differences and open questions
 
 ## Get started
 
@@ -155,8 +154,8 @@ retain the same pending target.
 ## Deploy workloads
 
 Select an already provisioned environment **with private PostgreSQL** and
-review the [one-time prerequisites](docs/workload-deployment-plan.md#prerequisites).
-Do not apply the static Kustomize overlay directly; it is not an application
+review the [one-time prerequisites](docs/workload-runbook.md#prerequisites).
+Do not apply the static Kustomize base directly; it is not an application
 release and can create a billable node.
 
 ```bash
@@ -173,9 +172,9 @@ confirming the rollout:
 The CLI builds the [reviewed source pins](config/sources.json) in ACR, bootstraps
 databases and credentials, runs migrations and dependency checks, and deploys
 App and Flow by digest. It reports the public URL after trusted HTTPS readiness.
-Complete the [browser checklist](docs/workload-deployment-plan.md#acceptance)
+Complete the [browser checklist](docs/workload-runbook.md#acceptance)
 separately. If the rollout fails, follow the
-[release-lock recovery](docs/workload-deployment-plan.md#recovery); don't
+[release-lock recovery](docs/workload-runbook.md#recovery); don't
 rerun infrastructure provisioning to clear an application failure.
 
 ### Initial EthelApp administrator
@@ -191,7 +190,7 @@ Reruns do not silently rotate existing credentials. To change the password
 without rebuilding workloads, run `./azethel deploy --reset-admin-password`
 interactively; the same file option is supported. Reset requires Key Vault
 secret set/delete access, uses the deployed App image, and may leave existing
-sessions valid. See the [reset recovery steps](docs/workload-deployment-plan.md#recovery).
+sessions valid. See the [reset recovery steps](docs/workload-runbook.md#recovery).
 The CLI does not configure OIDC or promote an OIDC user.
 
 ### Try document retrieval
@@ -214,7 +213,7 @@ calls can incur costs. Remove the assets and bundle when finished.
 
 [Shared settings](config/settings.json) supply nonsecret defaults and sizing
 to Bash, jq, Bicep, and Kustomize. Application (`--location`) and AI
-(`AZURE_AI_LOCATION`) regions both default to `swedencentral` independently.
+(`--ai-location`) regions both default to `swedencentral` independently.
 Supported options override shell settings, then saved sizing/regions, then
 repository defaults. Targets and deployment outputs come from the selected azd
 environment. `provision` persists effective infrastructure settings; read-only
@@ -239,15 +238,17 @@ bump `cli_version` in [`azethel`](azethel) when releasing. The `0.x` API is not 
 ## Local validation
 
 See [AGENTS.md](AGENTS.md) for the stopping rule and scoped validation commands.
+The GitHub Actions workflow runs the same fast suite as `bash tests/run.sh`.
 The runner also needs ShellCheck, Bats-core 1.5+, util-linux `script`, and
-`envsubst`. Use Go 1.26+ when the terminal suite is selected. Deploy fixture
-checks are local; none of these commands provisions or applies resources:
+`envsubst`; deploy tests additionally need Python 3, and the terminal suite
+needs Go 1.26+. Deploy fixture checks are local; none of these commands
+provisions or applies resources:
 
 ```bash
 bash tests/run.sh                       # lint and fast tests
+bash tests/run.sh tests/deploy.bats      # deploy checks, including bootstrap unit tests
 bash tests/run.sh tests/terminal.bats    # focused Go build/tests and terminal checks
 bash tests/run.sh --all                 # explicit full validation or merge/release gate
-python3 -B tests/bootstrap_databases_test.py
 bicep build infra/main.bicep --stdout >/dev/null
-kubectl kustomize k8s/overlays/azure-demo >/dev/null
+kubectl kustomize k8s/base >/dev/null
 ```

@@ -9,7 +9,7 @@ ENV AZURE_BICEP_USE_BINARY_FROM_PATH=true
 
 RUN set -eu; \
     apt-get update; \
-    apt-get install -y --no-install-recommends unzip jq shellcheck bats curl coreutils util-linux gettext-base; \
+    apt-get install -y --no-install-recommends unzip jq shellcheck bats curl coreutils util-linux gettext-base python3; \
     rm -rf /var/lib/apt/lists; \
     architecture="$(dpkg --print-architecture)"; \
     case "$architecture" in \
