@@ -154,7 +154,8 @@ STUB
   [ "$status" -eq 0 ]
   [[ "$output" == *"azEthel $version"* ]]
   [[ "$output" == *$'\033[?1049h'* && "$output" == *$'\033[?1049l'* ]]
-  [[ "$output" == *'Guided setup'* && "$output" == *'Workload deployment (shell CLI)'* ]]
+  [[ "$output" == *'Guided setup'* && "$output" == *'Check workload deployment (read-only)'* &&
+     "$output" == *'Deploy workloads (optional; billable)'* ]]
   ! grep -Eq '^az |^azd (auth|env (set|new|select))' "$TOOL_LOG"
 }
 
@@ -164,6 +165,39 @@ STUB
   [ "$status" -eq 0 ]
   [[ "$output" == *'Save & exit'* && "$output" == *$'\033[?1049l'* ]]
   ! grep -Eq '^az |^azd (auth|env (set|new|select))' "$TOOL_LOG"
+}
+
+@test "[heavy] workload menu runs read-only checks and requires explicit rollout confirmation" {
+  export AZD_VALUES=$'AZURE_ENV_NAME="fixture"\nAZURE_RESOURCE_GROUP="rg-fixture"\nAKS_CLUSTER_NAME="aks-fixture"'
+  cat >>"$TEST_ROOT/scripts/commands/deploy.sh" <<'STUB'
+deploy_check_target() { return 0; }
+deploy_release() { touch "$TEST_ROOT/release-started"; printf 'Fixture rollout completed.\n'; }
+STUB
+  cat >"$TEST_ROOT/scripts/commands/refs.sh" <<'STUB'
+source_manifest_validate() { :; }
+source_resolve() { SOURCE_COMMIT=0123456789012345678901234567890123456789; }
+STUB
+  run bash -o pipefail -c '{
+    sleep 0.4; printf "jjjjjjjjj\r"
+    sleep 1.5; printf "\rq"
+  } | TERM=xterm-256color timeout 8 script -qec '\''stty cols 100 rows 30; "$CLI" ui --no-progress --no-color'\'' /dev/null'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Read-only preflight completed'* ]]
+  [ ! -e "$TEST_ROOT/release-started" ]
+
+  run bash -o pipefail -c '{
+    sleep 0.4; printf "jjjjjjjjjj\r"
+    sleep 1.5; printf "\r"
+    sleep 0.6
+    [[ ! -e "$TEST_ROOT/release-started" ]] || exit 1
+    printf "r"
+    sleep 1.5; printf "\033[B\r"
+    sleep 0.7; printf "q"
+  } | TERM=xterm-256color timeout 10 script -qec '\''stty cols 100 rows 30; "$CLI" ui --no-progress --no-color'\'' /dev/null'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Deploy to aks-fixture in rg-fixture (fixture)'* &&
+     "$output" == *'public HTTPS'* && "$output" == *'Fixture rollout completed.'* ]]
+  [ -e "$TEST_ROOT/release-started" ]
 }
 
 @test "[heavy] Bubble Tea teardown requires matching typed group consent before deletion" {
@@ -178,7 +212,7 @@ case "$*" in
 esac
 STUB
   run bash -o pipefail -c '{
-    sleep 0.4; printf "jjjjjjjjj\r"
+    sleep 0.4; printf "jjjjjjjjjjj\r"
     sleep 0.7; printf "wrong-group\r"
     sleep 0.4; printf "q"
   } | TERM=xterm-256color timeout 8 script -qec '\''stty cols 100 rows 30; "$CLI" ui --no-progress --no-color'\'' /dev/null'

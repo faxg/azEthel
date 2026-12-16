@@ -86,10 +86,14 @@ func TestLifecycleRunnerPreservesShellConsentAndTextOutput(t *testing.T) {
 	path := filepath.Join(root, "azethel")
 	body := `#!/bin/sh
 case "$1" in
-  validate|deprovision)
+  validate|deprovision|deploy)
     for arg in "$@"; do
       case "$arg" in --yes|--output|json) exit 9 ;; esac
     done
+    if [ "$1" = deploy ]; then
+      case "$2" in --check|--no-color) ;; *) exit 10 ;; esac
+      printf 'deploy mode: %s\n' "$2"
+    fi
     printf 'lifecycle output\n' ;;
   *) exit 8 ;;
 esac
@@ -97,7 +101,7 @@ esac
 	if err := os.WriteFile(path, []byte(body), 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"validate", "deprovision"} {
+	for _, id := range []string{"validate", "deprovision", "deploy-check", "deploy"} {
 		var lines []string
 		result := runTask(context.Background(), root, "", "", id, func(msg tea.Msg) {
 			if line, ok := msg.(logMsg); ok {
@@ -106,6 +110,12 @@ esac
 		})
 		if result.err != nil || !strings.Contains(strings.Join(lines, "\n"), "lifecycle output") {
 			t.Fatalf("%s lost shell consent or text output: %+v", id, result)
+		}
+		if id == "deploy-check" && !strings.Contains(strings.Join(lines, "\n"), "deploy mode: --check") {
+			t.Fatal("workload check did not run in read-only mode")
+		}
+		if id == "deploy" && !strings.Contains(strings.Join(lines, "\n"), "deploy mode: --no-color") {
+			t.Fatal("workload rollout did not invoke deploy without --check")
 		}
 	}
 }

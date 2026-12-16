@@ -39,9 +39,10 @@ bash scripts/build-tui.sh  # Go 1.26+; skip if the UI is already built
 
 `menu` (alias `ui`) opens the Bubble Tea UI. **Guided setup** walks through
 native sign-in, target and region selection, source refs, readiness, and optional
-estimates and infrastructure provisioning. Provisioning in the menu requires
-readiness to pass in the same session and still asks for confirmation. Workload
-deployment runs from the shell.
+estimates, infrastructure provisioning, and workload deployment. Provisioning
+in the menu requires readiness to pass in the same session and asks for
+confirmation. The read-only workload check and billable rollout are separate
+menu steps; rollout repeats preflight and asks for confirmation.
 
 Use arrows and Enter to navigate, Esc to cancel or go back, and `q` to quit when
 idle. Results are session-local; confirmed settings persist. Cancellation does

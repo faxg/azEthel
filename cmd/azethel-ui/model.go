@@ -27,6 +27,8 @@ var tasks = []task{
 	{"estimate", "Estimate monthly costs (optional)"},
 	{"provision", "Provision infrastructure (optional)"},
 	{"validate", "Validate deployed infrastructure (optional)"},
+	{"deploy-check", "Check workload deployment (read-only)"},
+	{"deploy", "Deploy workloads (optional; billable)"},
 }
 
 type tickMsg time.Time
@@ -159,6 +161,10 @@ func (m *model) executeTask(id string) tea.Cmd {
 		delete(m.statuses, "diagnose")
 		delete(m.statuses, "provision")
 	}
+	if id == "provision" || id == "deploy" {
+		delete(m.statuses, "deploy-check")
+		delete(m.statuses, "deploy")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
 	m.busy, m.started = true, time.Now()
@@ -205,7 +211,7 @@ func (m *model) beginLogin() tea.Cmd {
 
 func (m *model) invalidatePreflight() {
 	m.ready = false
-	for _, id := range []string{"diagnose", "estimate", "validate", "provision"} {
+	for _, id := range []string{"diagnose", "estimate", "validate", "provision", "deploy-check", "deploy"} {
 		delete(m.statuses, id)
 	}
 }
@@ -368,7 +374,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		case "pgup":
 			m.scroll = max(0, m.scroll-max(1, m.height-10))
 		case "r":
-			if m.screen == "task" && m.active != "application" {
+			if m.screen == "task" {
 				return m, m.startTask(m.active)
 			}
 		case "enter":
@@ -389,12 +395,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				if m.cursor < len(tasks) {
 					return m, m.startTask(tasks[m.cursor].id)
 				}
-				if m.cursor == len(tasks)+1 {
+				if m.cursor == len(tasks) {
 					return m, tea.Quit
 				}
-				m.screen, m.active, m.outcome = "task", "application", "Shell workflow"
-				m.content = "Run ./azethel deploy --check for read-only workload preflight. If it passes, run ./azethel deploy and review the billable rollout and public HTTPS confirmation."
-				m.logs, m.scroll = nil, 0
 			case "task":
 				if m.guided {
 					m.screen = "workflow"
@@ -445,7 +448,7 @@ func (m *model) updateForm(msg tea.KeyPressMsg) tea.Cmd {
 
 func (m *model) menuLength() int {
 	if m.screen == "workflow" {
-		return len(tasks) + 2
+		return len(tasks) + 1
 	}
 	return len(tasks) + 4
 }
@@ -489,22 +492,21 @@ func (m *model) View() tea.View {
 			body.WriteString(m.menuRow(index, label) + "\n")
 		}
 		if m.screen == "workflow" {
-			body.WriteString(m.menuRow(len(tasks), "Workload deployment (shell CLI)") + "\n")
-			body.WriteString(m.menuRow(len(tasks)+1, "Save & exit") + "\n")
+			body.WriteString(m.menuRow(len(tasks), "Save & exit") + "\n")
 		} else {
 			body.WriteString(m.menuRow(len(tasks)+1, "Deprovision infrastructure - DELETE resource group") + "\n")
 			body.WriteString(m.menuRow(len(tasks)+2, "Help and limitations") + "\n")
 			body.WriteString(m.menuRow(len(tasks)+3, "Save & exit") + "\n")
 		}
 		if (m.screen == "home" && m.cursor == len(tasks)+3) ||
-			(m.screen == "workflow" && m.cursor == len(tasks)+1) {
+			(m.screen == "workflow" && m.cursor == len(tasks)) {
 			footer = "Confirmed settings are saved; session results are not"
 		}
 	} else if m.screen == "help" {
 		title = "Help and limitations"
-		body.WriteString("Guided setup covers sign-in, targets, regions, refs, readiness and optional estimates/provisioning. Native sign-in returns here without saving device codes in UI logs.\n\n" +
+		body.WriteString("Guided setup covers sign-in, targets, regions, refs, readiness, optional estimates/provisioning, and workload deployment. Native sign-in returns here without saving device codes in UI logs.\n\n" +
 			"Provisioning requires a successful readiness check in this session and explicit confirmation. Changes to login, targets or regions invalidate readiness.\n\n" +
-			"Infrastructure provisioning does not deploy App or Flow. Start the shell workflow with ./azethel deploy --check.\n\n" +
+			"Infrastructure provisioning does not deploy App or Flow. Run the read-only workload check before deployment; deployment repeats preflight and asks for confirmation before billable changes and public exposure.\n\n" +
 			"Esc cancels or returns home; it does not undo Azure changes. Review partial state before retrying. Confirmed settings and native logins persist; UI results do not.\n\n" +
 			"Use ./azethel --help for commands and raw az/azd passthrough.")
 		footer = "Up/Down scroll  Esc home  q quit"
@@ -622,7 +624,10 @@ func (m *model) View() tea.View {
 		}
 	}
 	header = append(header, m.color("1;95", ansi.Truncate(title, width, "")))
-	status := fmt.Sprintf("App deployment: not ready | %d/%d", m.completed(), len(tasks))
+	status := fmt.Sprintf("Workload status: not verified | %d/%d", m.completed(), len(tasks))
+	if m.statuses["deploy"] == "Completed" {
+		status = fmt.Sprintf("Workload: rollout completed; browser acceptance pending | %d/%d", m.completed(), len(tasks))
+	}
 	if strings.HasPrefix(m.settingsStatus, "settings unavailable") {
 		status = m.settingsStatus
 	}
@@ -743,8 +748,8 @@ func (m *model) menuRow(index int, label string) string {
 
 func (m *model) completed() int {
 	count := 0
-	for _, status := range m.statuses {
-		if status == "Completed" {
+	for _, step := range tasks {
+		if m.statuses[step.id] == "Completed" {
 			count++
 		}
 	}

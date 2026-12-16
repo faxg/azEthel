@@ -437,9 +437,9 @@ command_deploy() {
   fi
   local prompt="Deploy to ${env_values[AKS_CLUSTER_NAME]} in ${env_values[AZURE_RESOURCE_GROUP]} ($environment)? This bills ACR builds, model checks and the ${platform_settings[APP_NODE_VM_SKU]} app node, writes database/Key Vault state, and exposes App over public HTTPS."
   if [[ "$yes" != true ]]; then
-    [[ -t 0 ]] || die 2 "$prompt Run interactively or use --yes to confirm."
-    require gum
-    gum confirm "$prompt" || exit 130
+    [[ -n "${AZETHEL_TUI_SOCKET:-}" || -t 0 ]] || die 2 "$prompt Run interactively or use --yes to confirm."
+    [[ -n "${AZETHEL_TUI_SOCKET:-}" ]] || require gum
+    ui_prompt confirm "$prompt" || exit 130
   else
     printf '%s\n' "$prompt"
   fi

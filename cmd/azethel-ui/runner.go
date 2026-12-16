@@ -157,6 +157,10 @@ func taskCommand(root, task string) (*exec.Cmd, bool) {
 		return exec.Command(filepath.Join(root, "azethel"), task, "--yes", "--no-color", "--no-progress"), false
 	case "validate":
 		return exec.Command(filepath.Join(root, "azethel"), task, "--deployed", "--no-color", "--no-progress"), false
+	case "deploy-check":
+		return exec.Command(filepath.Join(root, "azethel"), "deploy", "--check", "--no-color", "--no-progress"), false
+	case "deploy":
+		return exec.Command(filepath.Join(root, "azethel"), "deploy", "--no-color", "--no-progress"), false
 	case "deprovision":
 		return exec.Command(filepath.Join(root, "azethel"), task, "--no-color", "--no-progress"), false
 	default:

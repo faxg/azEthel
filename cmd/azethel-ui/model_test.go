@@ -174,6 +174,68 @@ func TestGuidedFlowAdvancesOnlyAfterReviewingSuccess(t *testing.T) {
 	}
 }
 
+func TestWorkloadTasksAreAvailableInHomeAndGuidedSetup(t *testing.T) {
+	for _, id := range []string{"deploy-check", "deploy"} {
+		index := -1
+		for i, step := range tasks {
+			if step.id == id {
+				index = i
+			}
+		}
+		if index < 0 {
+			t.Fatalf("%s missing from menu tasks", id)
+		}
+		for _, guided := range []bool{false, true} {
+			m := newModel(t.TempDir(), "", "", true)
+			m.guided = guided
+			if guided {
+				m.screen, m.cursor = "workflow", index
+			} else {
+				m.cursor = index + 1
+			}
+			_, cmd := m.Update(key(tea.KeyEnter))
+			if cmd == nil || !m.busy || m.active != id {
+				t.Fatalf("%s was not started from guided=%v", id, guided)
+			}
+			m.cancel()
+		}
+	}
+}
+
+func TestWorkloadResultsAreInvalidatedWithTargetChanges(t *testing.T) {
+	m := newModel("", "", "", true)
+	m.statuses["deploy-check"], m.statuses["deploy"] = "Completed", "Completed"
+	m.invalidatePreflight()
+	if m.statuses["deploy-check"] != "" || m.statuses["deploy"] != "" {
+		t.Fatal("target changes retained workload results")
+	}
+	for _, id := range []string{"provision", "deploy"} {
+		m.statuses["deploy-check"], m.statuses["deploy"] = "Completed", "Completed"
+		m.executeTask(id)
+		if m.statuses["deploy-check"] != "" || m.statuses["deploy"] != "" {
+			t.Fatalf("%s retained stale workload results", id)
+		}
+		m.cancel()
+	}
+}
+
+func TestGuidedWorkloadCheckAdvancesToDeployment(t *testing.T) {
+	m := newModel("", "", "", true)
+	m.guided, m.screen = true, "task"
+	for i, step := range tasks {
+		if step.id == "deploy-check" {
+			m.cursor = i
+			break
+		}
+	}
+	m.active = "deploy-check"
+	m.finish(doneMsg{})
+	m.Update(key(tea.KeyEnter))
+	if m.screen != "workflow" || tasks[m.cursor].id != "deploy" {
+		t.Fatal("successful workload check did not advance to rollout")
+	}
+}
+
 func TestSaveAndExitFromMenus(t *testing.T) {
 	for _, screen := range []string{"home", "workflow"} {
 		t.Run(screen, func(t *testing.T) {
