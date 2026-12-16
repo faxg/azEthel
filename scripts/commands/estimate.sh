@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Shared CLI state: root, work, settings, COST_FILE and report/run helpers.
 # shellcheck disable=SC2154
 
 # Only absolute HTTPS URLs on the exact retail API host are followed. Relative

@@ -74,7 +74,7 @@ ui_menu() {
   [[ "$rich" == true && -t 0 && -t 2 ]] || die 2 "The menu needs an interactive terminal. Use ./azethel --help."
   local binary="$root/.build/azethel-ui"
   [[ -x "$binary" ]] || die 127 "Build the terminal UI first: bash scripts/build-tui.sh"
-  local -a args=(--root "$root")
+  local -a args=(--root "$root" --cli-version "$cli_version")
   [[ "$no_progress" != true ]] || args+=(--no-progress)
   exec "$binary" "${args[@]}"
 }

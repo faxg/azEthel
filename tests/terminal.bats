@@ -147,11 +147,14 @@ STUB
 }
 
 @test "Bubble Tea menu opens guided setup in the alternate screen and restores the terminal" {
+  local version
+  version=$("$CLI" version --output json | jq -er .version)
   run bash -o pipefail -c '{ sleep 0.3; printf "\r"; sleep 0.2; printf "q"; } |
     TERM=xterm-256color timeout 8 script -qec '\''stty cols 100 rows 30; "$CLI" ui --no-progress --no-color'\'' /dev/null'
   [ "$status" -eq 0 ]
+  [[ "$output" == *"azEthel $version"* ]]
   [[ "$output" == *$'\033[?1049h'* && "$output" == *$'\033[?1049l'* ]]
-  [[ "$output" == *'Guided setup'* && "$output" == *'Application deployment - NOT IMPLEMENTED'* ]]
+  [[ "$output" == *'Guided setup'* && "$output" == *'Workload deployment (shell CLI)'* ]]
   ! grep -Eq '^az |^azd (auth|env (set|new|select))' "$TOOL_LOG"
 }
 
@@ -415,7 +418,7 @@ STUB
   printf '%s\n' 'northeurope' 'francecentral' >"$MENU_CHOICES"
   run bash -c 'cd /tmp; bash "$TEST_ROOT/scripts/tui-task.sh" locations'
   [ "$status" -eq 0 ]
-  [[ "$output" == *'Locations saved.'* && "$output" != *'AI deployment is not implemented.'* ]]
+  [[ "$output" == *'Locations saved.'* ]]
   jq -e '.targets.AZURE_LOCATION=="northeurope" and .targets.AZURE_AI_LOCATION=="francecentral"' "$MENU_STATE"
   [ "$(grep -c '^region suggestion=swedencentral$' "$TOOL_LOG")" -eq 2 ]
   ! grep -Eq '^az group create|^az account set|provision' "$TOOL_LOG"

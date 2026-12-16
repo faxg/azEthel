@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Shared CLI state is supplied by the dispatcher.
 # shellcheck disable=SC2154
 
 ui_azure_command() {
@@ -87,7 +86,7 @@ ui_azure_locations() (
   fi
   if ! app=$(ui_choose_region 'Application region (EU policy)' "${settings[AZURE_LOCATION]}"); then return 1; fi
   [[ "$app" != Back ]] || return 130
-  if ! ai=$(ui_choose_region 'AI region (EU policy; future configuration)' "${settings[AZURE_AI_LOCATION]}"); then return 1; fi
+  if ! ai=$(ui_choose_region 'AI region (EU policy)' "${settings[AZURE_AI_LOCATION]}"); then return 1; fi
   [[ "$ai" != Back ]] || return 130
   printf 'azd environment: %s\nApplication region: %s\nAI region: %s\n' "${env_values[AZURE_ENV_NAME]}" "$app" "$ai"
   if ! ui_prompt confirm 'Save these regions in the selected azd environment? No Azure resources will be changed.'; then
@@ -97,7 +96,6 @@ ui_azure_locations() (
   ui_azure_command azd --cwd "$root" env set "AZURE_LOCATION=$app" "AZURE_AI_LOCATION=$ai" \
     --environment "${env_values[AZURE_ENV_NAME]}" --no-prompt || return
   printf 'Locations saved.\n'
-  if [[ "$verbose" == true ]]; then printf 'AI deployment is not implemented.\n'; fi
 )
 
 ui_azure_subscription() {

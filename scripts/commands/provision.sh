@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Shared CLI state is supplied by the dispatcher.
 # shellcheck disable=SC2154
 
 provision_timeline_event() {
@@ -851,7 +850,9 @@ command_provision() {
   provision_timeline_done
   printf 'Assigned AKS RBAC Cluster Admin to %s (%s).\n' "$cluster_admin_id" "$cluster_admin_source"
   printf '%s\n' 'Infrastructure provisioning completed. Applications were not deployed.'
-  if [[ "$verbose" == true ]]; then printf '%s\n' 'Bootstrap jobs, image builds and HTTPS rollout are not implemented.'; fi
+  if [[ "$verbose" == true ]]; then
+    printf '%s\n' 'Workload preflight is separate: run ./azethel deploy --check on an environment with PostgreSQL.'
+  fi
 }
 
 deprovision_purge_vaults() {

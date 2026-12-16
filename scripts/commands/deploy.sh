@@ -408,8 +408,7 @@ command_deploy() {
     deploy_reset_admin
     return
   fi
-  # Resolve both reviewed source revisions only after the saved Azure target is
-  # coherent, so incomplete local targets can be diagnosed without networking.
+  # Resolve source refs only after the Azure target passes preflight.
   # shellcheck source=scripts/commands/refs.sh
   source "$root/scripts/commands/refs.sh"
   source_manifest_validate

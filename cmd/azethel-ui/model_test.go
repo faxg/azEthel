@@ -13,6 +13,17 @@ import (
 
 func key(code rune) tea.KeyPressMsg { return tea.KeyPressMsg{Code: code} }
 
+func TestHeaderShowsVersionWithinTerminalWidth(t *testing.T) {
+	m := newModel("", "", "", true)
+	m.noColor, m.version = true, "0.9.0"
+	for _, width := range []int{20, 45, 80} {
+		header := m.header(width, 24)[0]
+		if !strings.Contains(header, "azEthel 0.9.0") || ansi.StringWidth(header) > width {
+			t.Fatalf("unexpected header at width %d: %q", width, header)
+		}
+	}
+}
+
 func TestProvisionNeedsPreflightAndExplicitConsent(t *testing.T) {
 	m := newModel(t.TempDir(), "", "", true)
 	if cmd := m.startTask("provision"); cmd != nil || m.busy || m.form != nil {

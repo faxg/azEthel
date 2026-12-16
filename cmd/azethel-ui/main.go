@@ -158,19 +158,20 @@ func main() {
 		os.Exit(requestPrompt(os.Args[2:]))
 	}
 	root := flag.String("root", "", "azEthel checkout")
+	version := flag.String("cli-version", "", "azEthel CLI version")
 	noProgress := flag.Bool("no-progress", false, "disable animated progress")
 	flag.Parse()
 	if *root == "" || !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stdout.Fd()) {
 		fmt.Fprintln(os.Stderr, "Error: run ./azethel menu in an interactive terminal.")
 		os.Exit(2)
 	}
-	if err := runUI(*root, *noProgress); err != nil {
+	if err := runUI(*root, *version, *noProgress); err != nil {
 		fmt.Fprintln(os.Stderr, "Error:", err)
 		os.Exit(1)
 	}
 }
 
-func runUI(root string, noProgress bool) error {
+func runUI(root, version string, noProgress bool) error {
 	directory, err := os.MkdirTemp("", "azethel-ui-")
 	if err != nil {
 		return err
@@ -189,6 +190,7 @@ func runUI(root string, noProgress bool) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	m := newModel(root, socket, binary, noProgress)
+	m.version = version
 	defer m.stopTask()
 	program := tea.NewProgram(m, tea.WithFPS(15))
 	m.send = program.Send

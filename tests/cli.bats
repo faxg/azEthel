@@ -5,11 +5,15 @@ setup() { setup_cli; }
 @test "help, version, completion and validation do not need a worker or report tools" {
   run "$CLI"
   [ "$status" -eq 0 ]
+  [[ "$output" == azEthel\ 0.9.0* ]]
   [[ "$output" == *'menu, ui'* ]]
   [[ "$output" == *'Diagnose never looks up prices'* ]]
   run "$CLI" version --output json
   [ "$status" -eq 0 ]
-  printf '%s' "$output" | jq -e '.version == "dev" and .ux == "gum" and (has("go") | not)'
+  printf '%s' "$output" | jq -e '.version == "0.9.0" and .ux == "gum" and (has("go") | not)'
+  run "$CLI" --version
+  [ "$status" -eq 0 ]
+  [[ "$output" == azEthel\ 0.9.0$'\n'* ]]
   run "$CLI" validate --purge
   [ "$status" -eq 2 ]
   [[ "$output" == *'--purge is not supported'* ]]
@@ -34,6 +38,18 @@ setup() { setup_cli; }
   run "$CLI" provision --recover-key-vault
   [ "$status" -eq 2 ]
   [[ "$output" == *'Unknown option'* ]]
+  [ ! -e "$TOOL_LOG" ]
+}
+
+@test "only diagnose help advertises the AI region option" {
+  run "$CLI" diagnose --help
+  [ "$status" -eq 0 ]
+  [ "$(grep -c -- '--ai-location' <<<"$output")" -eq 1 ]
+  for command in estimate provision validate; do
+    run "$CLI" "$command" --help
+    [ "$status" -eq 0 ]
+    [[ "$output" != *--ai-location* ]]
+  done
   [ ! -e "$TOOL_LOG" ]
 }
 

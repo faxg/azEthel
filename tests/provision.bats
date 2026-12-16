@@ -655,7 +655,7 @@ STUB
   export FAIL_METADATA=true
   run "$CLI" provision --yes --no-progress --verbose
   [ "$status" -eq 0 ]
-  [[ "$output" == *'Applications were not deployed.'* ]]
+  [[ "$output" == *'Applications were not deployed.'*'./azethel deploy --check'* ]]
   [[ "$output" == *'Validating infrastructure parameters'*'Deploying network, shared services, identities and AKS'*'Provisioning infrastructure including PostgreSQL'*'Checking the completed postgres deployment'* ]]
   [[ "$output" != *'|  + '* && "$output" != *'|  > '* ]]
   [[ "$output" == *'Azure portal: https://portal.azure.com/#browse/resourcegroups'* ]]

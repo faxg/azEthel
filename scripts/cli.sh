@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 usage() {
-  if [[ "${rich:-false}" == false ]]; then printf 'azEthel\n\n'; fi
+  if [[ "${rich:-false}" == false ]]; then printf 'azEthel %s\n\n' "$cli_version"; fi
   cat <<'HELP'
 ## Usage
     ./azethel [command] [options]
@@ -22,7 +22,7 @@ usage() {
 
 ## Global options
     -h, --help            Show help without running checks
-    -o, --output FORMAT   text (default) or json
+    -o, --output FORMAT   text (default); json for reports and version
     --no-color           Disable color; also honors NO_COLOR
     --no-progress        Disable Gum animation
     --verbose            Show detailed progress, reports, and managed change summaries
@@ -33,12 +33,11 @@ HELP
   case "$command_name" in
     diagnose|estimate|provision|validate)
       if [[ "$command_name" == provision ]]; then
-        printf '\n## Settings (options > environment > defaults; saved to azd)\n'
-      else printf '\n## Settings (options > environment > defaults; never saved to azd)\n'; fi
+        printf '\n## Settings (options > shell > saved azd > defaults; provision saves effective settings)\n'
+      else printf '\n## Settings (options > shell > saved azd > defaults)\n'; fi
       cat <<'HELP'
     Repository defaults and node sizing: config/settings.json
     --location REGION               Application region
-    --ai-location REGION            Independent Foundry/model region
     --postgres-sku-name SKU          PostgreSQL compute SKU
     --postgres-sku-tier TIER         PostgreSQL compute tier
 HELP
@@ -63,17 +62,17 @@ HELP
         fi
       elif [[ "$command_name" == diagnose ]]; then
         cat <<'HELP'
-    --ai-location REGION            AI region
+    --ai-location REGION            Independent Foundry/model region
     --kubernetes-version VERSION    AKS Kubernetes version
     --postgres-version VERSION      PostgreSQL major version
-    --ai-mode MODE                  managed, existing or disabled
+    --ai-mode MODE                  Report an AI mode override (provision supports managed only)
     --skip-postgres                 Check prerequisites without PostgreSQL
-    --check-refs                    Verify complete source contracts (default)
-    --check-azure                   Check Azure prerequisites (default)
-    --managed-domain                Inspect preview registration with --check-azure
+    --check-refs                    Verify source contracts (on by default)
+    --check-azure                   Check Azure prerequisites (on by default)
+    --managed-domain                Also inspect managed domain preview registration
 HELP
       fi
-      if [[ "$command_name" != estimate && "$command_name" != deploy ]]; then
+      if [[ "$command_name" != estimate ]]; then
         printf '\nAKS_CLUSTER_ADMIN_PRINCIPAL_ID overrides the default AKS admin (deployer). Set an Entra object ID in azd, or in the process if not saved.\n'
       fi ;;
     create-or-use)
@@ -95,7 +94,7 @@ HELP
     --reset-admin-password       Reset the deployed App login without redeploying
     --app-ref REF   Verify an alternate App ref with --check
     --flow-ref REF  Verify an alternate Flow ref with --check
-    --yes           Confirm billable workload deployment without prompting
+    --yes           Confirm billable workload deployment or App password reset without prompting
 
 Missing App admin credentials are generated on the first rollout and stored in
 Key Vault. Run ./azethel deploy --check before the billable rollout. With no mode flag,
@@ -118,7 +117,7 @@ HELP
 
 cli_parse() {
   command_name='' output=text help=false no_progress=false verbose=false
-  check_refs=false check_azure=false managed_domain=false check_deploy=false reset_admin=false
+  managed_domain=false check_deploy=false reset_admin=false
   admin_password_file=''
   skip_postgres=false skip_postgres_set=false yes=false deployed=false purge=false fix_key_vault_access=auto
   create_resource_group=false
@@ -146,8 +145,9 @@ cli_parse() {
           --no-progress) no_progress=$value ;;
           --verbose) verbose=$value ;;
           --check) check_deploy=$value; domain_flags+=("$flag") ;;
-          --check-refs) [[ $value == true ]] || die 2 "--check-refs cannot be disabled."; check_refs=$value; domain_flags+=("$flag") ;;
-          --check-azure) [[ $value == true ]] || die 2 "--check-azure cannot be disabled."; check_azure=$value; domain_flags+=("$flag") ;;
+          --check-refs|--check-azure)
+            [[ "$value" == true ]] || die 2 "$flag cannot be disabled."
+            domain_flags+=("$flag") ;;
           --managed-domain) managed_domain=$value; domain_flags+=("$flag") ;;
           --skip-postgres) skip_postgres=$value; skip_postgres_set=true; domain_flags+=("$flag") ;;
           --yes) yes=$value; domain_flags+=("$flag") ;;
@@ -212,7 +212,6 @@ cli_parse() {
       create-or-use:--location|create-or-use:--yes) ;;
       validate:--location|validate:--kubernetes-version|validate:--postgres-version|validate:--postgres-sku-name|validate:--postgres-sku-tier|validate:--skip-postgres|validate:--deployed|deprovision:--yes|deprovision:--purge) ;;
       deploy:--check|deploy:--reset-admin-password|deploy:--admin-password-file|deploy:--app-ref|deploy:--flow-ref|deploy:--yes) ;;
-      deploy:--verbose|deploy:--no-progress|deploy:--no-color) ;;
       diagnose:--skip-postgres) ;;
       *:--skip-postgres|*:--yes|*:--deployed|*:--purge|*:--create-resource-group|*:--project-prefix|*:--fix-key-vault-access|*:--reset-admin-password|*:--admin-password-file) die 2 "$flag is not supported by this command." ;;
       diagnose:*|refs:--app-ref|refs:--flow-ref|estimate:--location|estimate:--postgres-sku-name|estimate:--postgres-sku-tier) ;;

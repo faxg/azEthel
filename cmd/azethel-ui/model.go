@@ -37,6 +37,7 @@ type timelineStep struct {
 
 type model struct {
 	root, socket, binary string
+	version              string
 	send                 func(tea.Msg)
 	width, height        int
 	screen               string
@@ -391,8 +392,8 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				if m.cursor == len(tasks)+1 {
 					return m, tea.Quit
 				}
-				m.screen, m.active, m.outcome = "task", "application", "Not implemented"
-				m.content = "Application image builds, model configuration, database/application bootstrap, Kubernetes workloads and HTTPS rollout are not implemented.\nInfrastructure provisioning does not deploy a working application. See README.md for the remaining gates."
+				m.screen, m.active, m.outcome = "task", "application", "Shell workflow"
+				m.content = "Run ./azethel deploy --check for read-only workload preflight. If it passes, run ./azethel deploy and review the billable rollout and public HTTPS confirmation."
 				m.logs, m.scroll = nil, 0
 			case "task":
 				if m.guided {
@@ -488,7 +489,7 @@ func (m *model) View() tea.View {
 			body.WriteString(m.menuRow(index, label) + "\n")
 		}
 		if m.screen == "workflow" {
-			body.WriteString(m.menuRow(len(tasks), "Application deployment - NOT IMPLEMENTED") + "\n")
+			body.WriteString(m.menuRow(len(tasks), "Workload deployment (shell CLI)") + "\n")
 			body.WriteString(m.menuRow(len(tasks)+1, "Save & exit") + "\n")
 		} else {
 			body.WriteString(m.menuRow(len(tasks)+1, "Deprovision infrastructure - DELETE resource group") + "\n")
@@ -501,7 +502,11 @@ func (m *model) View() tea.View {
 		}
 	} else if m.screen == "help" {
 		title = "Help and limitations"
-		body.WriteString("Guided setup walks through sign-in, target/environment selection, EU regions, source refs, readiness, optional costs and optional infrastructure provisioning.\n\nEach step requires Enter. Azure mutations require explicit confirmation. Sign-in temporarily uses the native terminal and then returns here; device codes are never retained in UI logs.\n\nRun readiness successfully in this session before provisioning. Changes to login, targets or locations invalidate it. Defaults and selected environment settings are shared with the CLI.\n\nApplication builds, Foundry, bootstrap, workload rollout and HTTPS acceptance are NOT IMPLEMENTED. Infrastructure preflight/provisioning are not application readiness.\n\nEsc cancels a form/current task or returns home. Cancellation cannot undo already completed Azure operations. Review partial state before retrying. Results are session-local; saved azd targets and native login caches persist.\n\nUse ./azethel --help for scriptable CLI commands and raw az/azd passthrough.")
+		body.WriteString("Guided setup covers sign-in, targets, regions, refs, readiness and optional estimates/provisioning. Native sign-in returns here without saving device codes in UI logs.\n\n" +
+			"Provisioning requires a successful readiness check in this session and explicit confirmation. Changes to login, targets or regions invalidate readiness.\n\n" +
+			"Infrastructure provisioning does not deploy App or Flow. Start the shell workflow with ./azethel deploy --check.\n\n" +
+			"Esc cancels or returns home; it does not undo Azure changes. Review partial state before retrying. Confirmed settings and native logins persist; UI results do not.\n\n" +
+			"Use ./azethel --help for commands and raw az/azd passthrough.")
 		footer = "Up/Down scroll  Esc home  q quit"
 	} else {
 		title = m.active
@@ -609,7 +614,7 @@ func (m *model) View() tea.View {
 			visible[i] = m.color("1;92", line)
 		case strings.HasPrefix(line, "FAIL"), strings.HasPrefix(line, "Needs attention"), strings.Contains(line, "[Needs attention]"):
 			visible[i] = m.color("1;91", line)
-		case strings.HasPrefix(line, "UNKNOWN"), strings.HasPrefix(line, "Blocked"), strings.Contains(line, "NOT IMPLEMENTED"):
+		case strings.HasPrefix(line, "UNKNOWN"), strings.HasPrefix(line, "Blocked"):
 			visible[i] = m.color("1;93", line)
 		case strings.HasPrefix(line, "Running"), strings.HasPrefix(line, "| Running"),
 			strings.HasPrefix(line, "/ Running"), strings.HasPrefix(line, "- Running"), strings.HasPrefix(line, "\\ Running"):
@@ -699,10 +704,14 @@ func (m *model) timelineActiveMarker() string {
 
 func (m *model) header(width, height int) []string {
 	var lines []string
-	if width >= 45 {
-		lines = append(lines, m.color("1;96", "azEthel")+m.color("2", "  /  AZURE WORKSPACE"))
+	title := "azEthel"
+	if m.version != "" {
+		title += " " + m.version
+	}
+	if width >= 45 && ansi.StringWidth(title+"  /  AZURE WORKSPACE") <= width {
+		lines = append(lines, m.color("1;96", title)+m.color("2", "  /  AZURE WORKSPACE"))
 	} else {
-		lines = append(lines, m.color("1;96", ansi.Truncate("azEthel", width, "")))
+		lines = append(lines, m.color("1;96", ansi.Truncate(title, width, "")))
 	}
 	cell := func(label, value string, n int) string {
 		switch {
