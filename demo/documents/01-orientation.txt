@@ -1,0 +1,23 @@
+Northstar Learning Lab: Autumn Open House
+
+This is a fictional document created for an EthelApp demonstration.
+
+The Northstar Learning Lab helps teachers and students explore practical
+approaches to accessible education. Its autumn open house will be held on
+Thursday, 14 October 2027, in the Cedar Hall of the fictional Lakeside
+Learning Centre. Doors open at 13:15 and the demonstrations begin at 13:30.
+The event is free, but visitors should register in advance.
+
+The event coordinator is Mira Solis. Questions about registration go to
+the fictional address registration@example.org. The entrance is step-free
+and a quiet room is available next to Cedar Hall. Visitors may request
+large-print materials when registering.
+
+The event has three demonstrations: a hands-on reading activity, an
+interactive data display, and a short session on inclusive course design.
+The reading activity is suitable for groups of up to 12 participants.
+For the data display, visitors can explore a fictional dataset showing how
+students travel to a campus.
+
+The internal event reference is NSL-OPEN-274. Use this reference when
+comparing the event information with the separate operations documents.

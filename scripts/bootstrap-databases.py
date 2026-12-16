@@ -122,15 +122,16 @@ def prepare_database(connect_admin, vault, host, database, runtime_secret, flow=
             connection.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(db, owner_id))
         connection.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(db))
         connection.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(db, runtime_id))
-    for role_dsn in (owner_dsn, runtime_dsn):
-        with connect(role_dsn, connect_timeout=10):
-            pass
     with connect_admin(database) as connection:
         if flow:
             connection.execute("CREATE EXTENSION IF NOT EXISTS vector")
             connection.execute('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"')
-        connection.execute(sql.SQL("SET ROLE {}").format(owner_id))
+        # The managed public schema need not be owned by the database owner.
+        connection.execute(sql.SQL("GRANT USAGE, CREATE ON SCHEMA public TO {}").format(owner_id))
         connection.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(runtime_id))
+        if flow:
+            connection.execute(sql.SQL("GRANT CREATE ON SCHEMA public TO {}").format(runtime_id))
+        connection.execute(sql.SQL("SET ROLE {}").format(owner_id))
         for objects, privileges in (
             ("TABLES", "SELECT, INSERT, UPDATE, DELETE"),
             ("SEQUENCES", "USAGE, SELECT"),
@@ -139,8 +140,17 @@ def prepare_database(connect_admin, vault, host, database, runtime_secret, flow=
             connection.execute(sql.SQL(
                 f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT {privileges} ON {objects} TO {{}}"
             ).format(runtime_id))
-        if flow:
-            connection.execute(sql.SQL("GRANT CREATE ON SCHEMA public TO {}").format(runtime_id))
+
+    for role, role_dsn, privileges in (
+        (owner, owner_dsn, ("USAGE", "CREATE")),
+        (runtime, runtime_dsn, ("USAGE", "CREATE") if flow else ("USAGE",)),
+    ):
+        with connect(role_dsn, connect_timeout=10) as connection:
+            for privilege in privileges:
+                if not connection.execute(
+                    "SELECT has_schema_privilege(current_user, 'public', %s)", (privilege,),
+                ).fetchone()[0]:
+                    raise BootstrapError(f"Role {role} lacks {privilege} on schema public.")
 
 
 def prepare_app_client(vault):

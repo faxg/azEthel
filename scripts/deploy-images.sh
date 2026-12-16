@@ -19,10 +19,17 @@ deploy_build_image() {
   [[ -f "$context/$dockerfile" && ! -L "$context/$dockerfile" ]] ||
     die 1 "The verified $name export is missing its Dockerfile."
 
+  # Azure rejects even redundant extension DDL from the restricted migration owner.
+  if [[ "$name:$commit" == ethelflow:ba14c73b38d3a4a7ced312b2894631cf7e8fd555 ]]; then
+    deploy_run 'Adapting the pinned Flow migrations for Azure PostgreSQL' 30 "$work/flow-patch.out" \
+      git -C "$context" apply "$root/scripts/patches/ethelflow-azure-extensions.patch" ||
+      die 1 "Cannot adapt the pinned Flow migrations: $RUN_ERROR"
+  fi
+
   deploy_run "Building $name in ACR" 1920 "$run" az acr build "${target[@]}" \
-    --image "$name:$commit-{{.Run.ID}}" --file "$dockerfile" --platform linux/amd64 \
+    --image "$name:$commit-{{.Run.ID}}" --file "$context/$dockerfile" --platform linux/amd64 \
     --timeout 1800 --no-logs --output json --only-show-errors "$@" "$context" ||
-    die 1 "Cannot verify the $name ACR build: $RUN_ERROR Check ACR Tasks before retrying; the run may still be active."
+    die 1 "Cannot verify the $name ACR build: $RUN_ERROR Check the Azure CLI command log and ACR Tasks before retrying; the run may still be active. Review logs for secrets before sharing."
 
   jq -e --arg registry "$registry" --arg repository "$name" --arg commit "$commit" '
     select(.status == "Succeeded" and (.runId | type == "string" and test("^[A-Za-z0-9-]+$")))

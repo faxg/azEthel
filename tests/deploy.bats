@@ -13,10 +13,182 @@ setup() {
   [[ "$output" == *'./azethel deploy --check'* ]]
   [[ "$output" == *'billable workload deployment'* ]]
   [[ "$output" == *'does not repair Azure infrastructure prerequisites'* ]]
+  [[ "$output" == *'--reset-admin-password'* && "$output" == *'--admin-password-file'* ]]
   run "$CLI" completion bash
   [ "$status" -eq 0 ]
-  [[ "$output" == *'deploy'* && "$output" == *'--check'* ]]
+  [[ "$output" == *'deploy'* && "$output" == *'--check'* && "$output" == *'--reset-admin-password'* ]]
   [ ! -e "$TOOL_LOG" ]
+}
+
+@test "deploy admin overrides reject insecure files and unsafe option combinations" {
+  run "$CLI" deploy --check --admin-password-file /tmp/admin
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'read-only --check'* ]]
+  run "$CLI" deploy --reset-admin-password --app-ref foo
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'without --check or source ref options'* ]]
+  run "$CLI" deploy --admin-password-file relative
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'absolute path'* ]]
+  [ ! -e "$TOOL_LOG" ]
+}
+
+@test "first release creates a random admin secret once and reuses it on retry" {
+  run bash -c '
+    set -euo pipefail
+    root=$TEST_ROOT work=$BATS_TEST_TMPDIR admin_password_file=""
+    source "$root/scripts/commands/deploy.sh"
+    die() { printf "%s\n" "$2" >&2; exit "$1"; }
+    require() { command -v "$1" >/dev/null; }
+    declare -A env_values=(
+      [AZURE_SUBSCRIPTION_ID]=22222222-2222-2222-2222-222222222222
+      [AZURE_ENV_NAME]=fixture [KEY_VAULT_NAME]=fixturevault
+    )
+    printf "ethelapp-admin-password\n" >"$work/deploy-app-admin-secret"
+    printf "[]\n" >"$work/deploy-secrets.json"
+    deploy_run() {
+      local arg previous=""
+      printf "%s\n" "$1 $4 $5 $6" >>"$work/actions"
+      if [[ "$1" == "Storing the initial App admin password" ]]; then
+        for arg in "$@"; do
+          if [[ "$previous" == "--file" ]]; then
+            [[ $(stat -c %a "$arg") == 600 && $(wc -c <"$arg") -ge 32 ]]
+          fi
+          previous=$arg
+        done
+      fi
+    }
+    deploy_save_admin_reference() {
+      printf "saved %s\n" "$1" >>"$work/actions"
+      env_values[ETHELAPP_ADMIN_PASSWORD]="akvs://22222222-2222-2222-2222-222222222222/fixturevault/$1"
+    }
+    deploy_prepare_admin
+    printf "[{\"name\":\"ethelapp-admin-password\",\"enabled\":true}]\n" >"$work/deploy-secrets.json"
+    deploy_prepare_admin
+    [[ $(grep -c "Storing the initial App admin password" "$work/actions") == 1 ]]
+    [[ $(grep -c "saved ethelapp-admin-password" "$work/actions") == 1 ]]
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'PASS - App admin password'* ]]
+}
+
+@test "operator override is read from a private file and never passed as a value" {
+  export ADMIN_FILE="$BATS_TEST_TMPDIR/operator-admin"
+  printf '%s' 'operator-only secret!' >"$ADMIN_FILE"
+  chmod 600 "$ADMIN_FILE"
+  run bash -c '
+    set -euo pipefail
+    root=$TEST_ROOT work=$BATS_TEST_TMPDIR admin_password_file=$ADMIN_FILE
+    source "$root/scripts/commands/deploy.sh"
+    die() { printf "%s\n" "$2" >&2; exit "$1"; }
+    copy=$(deploy_admin_password_file)
+    [[ "$copy" != "$ADMIN_FILE" && $(stat -c %a "$copy") == 600 ]]
+    cmp -s "$copy" "$ADMIN_FILE"
+    chmod 644 "$ADMIN_FILE"
+    deploy_admin_password_file
+  '
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'must not be accessible to group or other users'* ]]
+  [[ "$output" != *'operator-only secret!'* ]]
+}
+
+mock_admin_reset() {
+  FAIL_DURABLE=${1:-false} FAIL_JOB=${2:-false} bash -c '
+    set -euo pipefail
+    root=$TEST_ROOT work=$BATS_TEST_TMPDIR admin_password_file="" yes=true
+    source "$root/scripts/commands/deploy.sh"
+    die() { printf "%s\n" "$2" >&2; exit "$1"; }
+    require() { command -v "$1" >/dev/null; }
+    declare -A env_values=(
+      [AZURE_SUBSCRIPTION_ID]=22222222-2222-2222-2222-222222222222
+      [AZURE_ENV_NAME]=fixture [KEY_VAULT_NAME]=fixturevault
+      [AZURE_RESOURCE_GROUP]=rg-fixture [AKS_CLUSTER_NAME]=aks-fixture
+      [ACR_LOGIN_SERVER]=fixtureacr.azurecr.io
+      [ETHELAPP_ADMIN_PASSWORD]=akvs://22222222-2222-2222-2222-222222222222/fixturevault/ethelapp-admin-password
+      [BOOTSTRAP_IDENTITY_CLIENT_ID]=44444444-4444-4444-4444-444444444444
+      [AZURE_TENANT_ID]=33333333-3333-3333-3333-333333333333
+      [POSTGRES_FQDN]=fixture-postgres.postgres.database.azure.com
+      [AI_ACCOUNT_ENDPOINT]=https://fixture-ai.openai.azure.com/
+      [AI_EMBEDDING_DEPLOYMENT_NAME]=embedding [AI_INFERENCE_DEPLOYMENT_NAME]=chat
+    )
+    printf "ethelapp-admin-password\n" >"$work/deploy-app-admin-secret"
+    printf "principal\n" >"$work/deploy-bootstrap-identity"
+    deploy_kube() {
+      case "$1" in
+        "Checking the deployed App release")
+          jq -n --arg app "{\"image\":\"fixtureacr.azurecr.io/ethelapp@sha256:$(printf a%.0s {1..64})\"}" \
+            --arg flow "{\"image\":\"fixtureacr.azurecr.io/ethelflow@sha256:$(printf b%.0s {1..64})\"}" \
+            "{data:{\"ethelapp.json\":\$app,\"ethelflow.json\":\$flow}}" >"$3" ;;
+        "Checking deployed App readiness")
+          jq -n --arg image "fixtureacr.azurecr.io/ethelapp@sha256:$(printf a%.0s {1..64})" \
+            "{spec:{template:{spec:{containers:[{image:\$image}]}}},status:{readyReplicas:1}}" >"$3" ;;
+        "Verifying release lock ownership")
+          jq -n --arg owner "$(basename "$work")" \
+            "{data:{owner:\$owner},metadata:{uid:\"lock\",resourceVersion:\"2\"}}" >"$3" ;;
+      esac
+      printf "kube %s\n" "$1" >>"$work/actions"
+    }
+    deploy_run() {
+      local label=$1 dest=$3 previous="" arg
+      printf "run %s\n" "$label" >>"$work/actions"
+      if [[ "$label" == "Staging the new App admin password" ]]; then
+        for arg in "$@"; do
+          if [[ "$previous" == "--name" ]]; then
+            staging=$arg
+            printf "https://fixturevault.vault.azure.net/secrets/%s/%s\n" "$staging" "$(printf a%.0s {1..32})" >"$dest"
+            break
+          fi
+          previous=$arg
+        done
+      fi
+      if [[ "$label" == "Updating the durable App admin password" && "${FAIL_DURABLE:-false}" == true ]]; then
+        RUN_ERROR="mock failure"
+        return 1
+      fi
+    }
+    deploy_apply() {
+      if [[ "$1" == "Mounting the staged reset credential" ]]; then
+        jq -e --arg staging "$staging" \
+          ".spec.parameters.objects | contains(\"objectName: \" + \$staging + \"\\n    objectAlias: admin-password\")" "$2" >/dev/null
+      fi
+      printf "apply %s\n" "$1" >>"$work/actions"
+    }
+    deploy_job() {
+      jq -e ".app_admin.spec.template.spec.containers[0].command[-1] == \"--reset-password\" and
+        .app_admin.spec.template.spec.volumes[0].csi.volumeAttributes.secretProviderClass == \"ethelapp-admin-reset\"" \
+        "$work/setup-jobs.json" >/dev/null
+      printf "job %s\n" "$1" >>"$work/actions"
+      [[ "${FAIL_JOB:-false}" != true ]] || die 1 "mock reset Job failed"
+      printf "ethelapp-admin-reset-fixture\n" >"$work/admin-reset-job"
+    }
+    deploy_reset_admin
+  '
+}
+
+@test "reset runs pinned App password reset before updating the durable secret" {
+  run mock_admin_reset
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'App admin password reset.'* ]]
+  awk '/job app_admin/ {job=NR} /run Updating the durable/ {updated=NR}
+       /kube Releasing the workload lock/ {unlock=NR}
+       END {exit !(job < updated && updated < unlock)}' "$BATS_TEST_TMPDIR/actions"
+}
+
+@test "reset failure after the database Job retains the staged credential and release lock" {
+  run mock_admin_reset true
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'The App password changed, but updating ethelapp-admin-password in Key Vault failed.'* ]]
+  [[ "$output" == *'remains in ethelapp-admin-reset-'* ]]
+  grep -q '^job app_admin$' "$BATS_TEST_TMPDIR/actions"
+  ! grep -Eq '^run Removing the staged reset credential|^kube Releasing the workload lock' "$BATS_TEST_TMPDIR/actions"
+}
+
+@test "reset Job failure never changes the durable admin secret" {
+  run mock_admin_reset false true
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'mock reset Job failed'* ]]
+  grep -q '^run Staging the new App admin password$' "$BATS_TEST_TMPDIR/actions"
+  ! grep -Eq '^run Updating the durable|^kube Releasing the workload lock' "$BATS_TEST_TMPDIR/actions"
 }
 
 @test "deploy check fails closed on incomplete saved targets without Azure mutations" {
@@ -25,7 +197,7 @@ setup() {
   [[ "$output" == *'Workload preflight is blocked:'* ]]
   [[ "$output" == *'missing ACR_NAME'* ]]
   [[ "$output" != *'aks-from-shell'* ]]
-  ! grep -Eq '^az (acr build|aks update|postgres flexible-server parameter set|keyvault secret set)|^kubectl (apply|create|delete)' "$TOOL_LOG"
+  ! grep -Eq '^az (acr build|aks update|postgres flexible-server parameter set|keyvault secret set)|^azd .*env set |^kubectl (apply|create|delete)' "$TOOL_LOG"
   grep -q 'env get-values --environment fixture --no-prompt' "$TOOL_LOG"
   run "$CLI" deploy --yes
   [ "$status" -eq 1 ]
@@ -60,6 +232,7 @@ setup() {
       [ETHELAPP_ADMIN_PASSWORD]=akvs://22222222-2222-2222-2222-222222222222/fixturevault/ethelapp-admin-password
     )
     work=$BATS_TEST_TMPDIR
+    admin_password_file="" check_deploy=true reset_admin=false
     deploy_run() {
       local label=$1 destination=$3
       case "$label" in
@@ -154,7 +327,7 @@ setup() {
         *) exit 8 ;;
       esac
       [[ $(<"$context/$file") == "FROM scratch" && ! -e "$context/untracked" &&
-        " $* " == *" --file $file --platform linux/amd64 "* &&
+        -f "$context/$file" && " $* " == *" --file $context/$file --platform linux/amd64 "* &&
         " $* " == *" --image $repository:$commit-{{.Run.ID}} "* ]] || exit 8
       image=$commit-ca1
       if [[ "$repository" == ethelflow ]]; then image=wrong-tag; fi
@@ -215,6 +388,21 @@ setup() {
   [[ "$output" != *'name: ethelflow'* && "$output" != *'port: 80'$'\n'* ]]
   [[ "$output" == *'name: Link'*'title="EthelApp"'*'title="EthelFlow"'* ]]
   [ "$(grep -c 'kind: HTTPRoute' <<<"$output")" -eq 1 ]
+  gateway_policy=$(awk '/^  name: ethelapp-gateway-https$/ {capture=1} capture {print} capture && /^---$/ {exit}' <<<"$output")
+  [ "$gateway_policy" = "$(printf '%s\n' \
+    '  name: ethelapp-gateway-https' \
+    '  namespace: ethel' \
+    'spec:' \
+    '  podSelector:' \
+    '    matchLabels:' \
+    '      gateway.networking.k8s.io/gateway-name: ethelapp' \
+    '      gateway.networking.k8s.io/gateway-class-name: approuting-istio' \
+    '  policyTypes: [Ingress]' \
+    '  ingress:' \
+    '    - ports:' \
+    '        - port: 443' \
+    '          protocol: TCP' \
+    '---')" ]
 
   run bash -c '
     set -euo pipefail
@@ -270,6 +458,7 @@ mock_rollout() {
     printf "%s\n" "0123456789abcdef01234567.swedencentral.aksapp.io" >"$work/deploy-domain"
     deploy_run() { printf "%s\n" "$1"; }
     deploy_apply() { printf "%s\n" "$1"; }
+    deploy_prepare_admin() { printf "%s\n" "prepare admin"; }
     deploy_build_images() {
       printf "%s\n" "build"
       printf "%s\n" "{\"commit\":\"app\",\"image\":\"fixture/app\",\"runId\":\"a\"}" >"$work/image-ethelapp.json"

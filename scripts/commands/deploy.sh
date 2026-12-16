@@ -32,18 +32,153 @@ deploy_run() {
   run_capture "$destination" "$seconds" "$@"
 }
 
-deploy_check_target() {
-  local value subscription group environment app_admin_reference app_admin_secret=''
+deploy_check_scope() {
   local uuid='[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}'
-  deploy_blockers=()
-  environment=${env_values[AZURE_ENV_NAME]-}
-  subscription=${env_values[AZURE_SUBSCRIPTION_ID]-}
-  group=${env_values[AZURE_RESOURCE_GROUP]-}
-  [[ -n "$environment" ]] || deploy_block 'Select a saved azd environment.'
+  [[ -n "${env_values[AZURE_ENV_NAME]-}" ]] || deploy_block 'Select a saved azd environment.'
   deploy_require_target AZURE_SUBSCRIPTION_ID "^$uuid$" || true
   deploy_require_target AZURE_TENANT_ID "^$uuid$" || true
-  [[ "$group" =~ ^[A-Za-z0-9._()-]{1,90}$ ]] || deploy_block 'The saved azd environment has no valid resource-group target.'
-  [[ ${#deploy_blockers[@]} == 0 ]] || return 1
+  [[ "${env_values[AZURE_RESOURCE_GROUP]-}" =~ ^[A-Za-z0-9._()-]{1,90}$ ]] ||
+    deploy_block 'The saved azd environment has no valid resource-group target.'
+  [[ ${#deploy_blockers[@]} == 0 ]]
+}
+
+deploy_check_admin_reference() {
+  local reference=${env_values[ETHELAPP_ADMIN_PASSWORD]-} secret
+  if [[ -z "$reference" ]]; then
+    printf '%s\n' 'ethelapp-admin-password' >"$work/deploy-app-admin-secret" ||
+      { deploy_block 'Cannot stage the App admin secret name for deployment.'; return 1; }
+    return 0
+  fi
+  if [[ ! "$reference" =~ ^akvs://([[:xdigit:]-]{36})/([A-Za-z0-9-]{1,24})/([A-Za-z0-9-]{1,127})$ ]]; then
+    deploy_block 'ETHELAPP_ADMIN_PASSWORD must be a Key Vault reference, not a local password or invalid value.'
+    return 1
+  fi
+  if [[ "${BASH_REMATCH[1],,}" != "${env_values[AZURE_SUBSCRIPTION_ID],,}" ||
+    "${BASH_REMATCH[2],,}" != "${env_values[KEY_VAULT_NAME],,}" ]]; then
+    deploy_block 'ETHELAPP_ADMIN_PASSWORD must reference the selected subscription and Key Vault.'
+    return 1
+  fi
+  secret=${BASH_REMATCH[3]}
+  case "${secret,,}" in
+    ai-provider-api-key|postgres-admin-password|ethelapp-database-url|ethelapp-migration-dsn|\
+    ethelapp-session-secret|ethelapp-chatapi-api-key|ethelflow-postgres-dsn|ethelflow-migration-dsn|ethelflow-access-token-secret)
+      deploy_block 'ETHELAPP_ADMIN_PASSWORD must use its own Key Vault secret, not another deployment credential.'
+      return 1 ;;
+  esac
+  printf '%s\n' "$secret" >"$work/deploy-app-admin-secret" ||
+    { deploy_block 'Cannot stage the App admin secret name for deployment.'; return 1; }
+}
+
+deploy_check_account() {
+  local subscription=${env_values[AZURE_SUBSCRIPTION_ID]}
+  deploy_run 'Verifying Azure CLI target' 30 "$work/deploy-account.json" az account show \
+    --subscription "$subscription" --query '{id:id,tenantId:tenantId}' --output json --only-show-errors ||
+    { deploy_block "Cannot verify the Azure CLI target: $RUN_ERROR"; return 1; }
+  jq -e --arg sub "${subscription,,}" --arg tenant "${env_values[AZURE_TENANT_ID],,}" '
+    (.id | ascii_downcase) == $sub and (.tenantId | ascii_downcase) == $tenant
+  ' "$work/deploy-account.json" >/dev/null ||
+    { deploy_block 'Azure CLI subscription or tenant does not match the saved azd environment.'; return 1; }
+}
+
+deploy_read_vault_metadata() {
+  local subscription=${env_values[AZURE_SUBSCRIPTION_ID]} group=${env_values[AZURE_RESOURCE_GROUP]}
+  local vault=${env_values[KEY_VAULT_NAME]} id
+  deploy_run 'Checking the selected Key Vault' 60 "$work/deploy-vault.json" az keyvault show \
+    --name "$vault" --resource-group "$group" --subscription "$subscription" \
+    --query id --output json --only-show-errors ||
+    { deploy_block 'Cannot verify the selected Key Vault in the saved resource group.'; return 1; }
+  id=$(jq -r '. // empty' "$work/deploy-vault.json")
+  [[ "${id,,}" == "/subscriptions/${subscription,,}/resourcegroups/${group,,}/providers/microsoft.keyvault/vaults/${vault,,}" ]] ||
+    { deploy_block 'The saved Key Vault does not resolve inside the selected resource group.'; return 1; }
+  deploy_run 'Checking Key Vault metadata' 60 "$work/deploy-secrets.json" az keyvault secret list \
+    --vault-name "$vault" --subscription "$subscription" \
+    --query '[].{name:name,enabled:attributes.enabled}' --output json --only-show-errors ||
+    { deploy_block 'Cannot list selected Key Vault secret metadata.'; return 1; }
+}
+
+deploy_admin_state() {
+  local secret=$1
+  jq -ers --arg name "${secret,,}" '
+    if length != 1 or (.[0] | type) != "array" then error("invalid secret list") else .[0] end |
+    [.[] | select((.name | ascii_downcase) == $name)] |
+    if length == 0 then "missing"
+    elif length == 1 and .[0].enabled == true then "enabled"
+    else error("disabled or ambiguous secret") end
+  ' "$work/deploy-secrets.json" 2>/dev/null
+}
+
+deploy_validate_admin_file() {
+  local permissions size
+  [[ -f "$admin_password_file" && ! -L "$admin_password_file" && -r "$admin_password_file" ]] ||
+    die 2 'Admin password override must be a readable regular file (not a symlink).'
+  permissions=$(stat -c %a -- "$admin_password_file") ||
+    die 2 'Cannot verify admin password file permissions.'
+  (( (8#$permissions & 8#077) == 0 )) ||
+    die 2 'Admin password file must not be accessible to group or other users.'
+  size=$(wc -c <"$admin_password_file")
+  (( size >= 8 && size <= 256 )) ||
+    die 2 'Admin password must contain 8 to 256 bytes.'
+}
+
+deploy_admin_password_file() {
+  local target size
+  target=$(mktemp "$work/admin-password.XXXXXXXX") || die 1 'Cannot create a private password file.'
+  if [[ -n "$admin_password_file" ]]; then
+    deploy_validate_admin_file
+    cp -- "$admin_password_file" "$target" || die 1 'Cannot copy the admin password into the private workspace.'
+  else
+    if ! openssl rand -base64 48 | tr -d '\n' >"$target"; then
+      die 1 'Cannot generate a random App admin password.'
+    fi
+  fi
+  size=$(wc -c <"$target")
+  (( size >= 8 && size <= 256 )) ||
+    die 2 'Admin password must contain 8 to 256 bytes.'
+  printf '%s\n' "$target"
+}
+
+deploy_save_admin_reference() {
+  local secret=$1 reference
+  reference="akvs://${env_values[AZURE_SUBSCRIPTION_ID]}/${env_values[KEY_VAULT_NAME]}/$secret"
+  deploy_run 'Saving the App admin Key Vault reference' 30 "$work/deploy-admin-save.out" \
+    azd --cwd "$root" env set ETHELAPP_ADMIN_PASSWORD "$reference" \
+    --environment "${env_values[AZURE_ENV_NAME]}" --no-prompt ||
+    die 1 "Could not save the App admin reference. $RUN_ERROR Retry the rollout; the existing Key Vault secret will be reused."
+  settings_load "${env_values[AZURE_ENV_NAME]}"
+  [[ -z "$SETTINGS_ERROR" && "${env_values[ETHELAPP_ADMIN_PASSWORD]-}" == "$reference" ]] ||
+    die 1 'Cannot verify the saved App admin reference. Inspect the selected azd environment before retrying.'
+}
+
+deploy_prepare_admin() {
+  local secret state password_file
+  secret=$(<"$work/deploy-app-admin-secret")
+  state=$(deploy_admin_state "$secret") ||
+    die 1 'The App admin secret metadata is invalid; inspect Key Vault before retrying.'
+  [[ "$state" != missing || -z "${env_values[ETHELAPP_ADMIN_PASSWORD]-}" ]] ||
+    die 1 'The saved App admin reference points to a missing secret; restore it before retrying.'
+  if [[ "$state" == enabled && -n "$admin_password_file" ]]; then
+    die 2 'The App admin password already exists. Use --reset-admin-password to change it.'
+  fi
+  if [[ "$state" == missing ]]; then
+    require openssl
+    password_file=$(deploy_admin_password_file)
+    deploy_run 'Storing the initial App admin password' 60 "$work/deploy-admin-set.out" \
+      az keyvault secret set --subscription "${env_values[AZURE_SUBSCRIPTION_ID]}" \
+      --vault-name "${env_values[KEY_VAULT_NAME]}" --name "$secret" \
+      --file "$password_file" --output none --only-show-errors ||
+      die 1 "Could not store the App admin password. $RUN_ERROR Inspect Key Vault before retrying."
+    rm -- "$password_file"
+  fi
+  [[ -n "${env_values[ETHELAPP_ADMIN_PASSWORD]-}" ]] || deploy_save_admin_reference "$secret"
+  printf '%s\n' 'PASS - App admin password is stored in the selected Key Vault.'
+}
+
+deploy_check_target() {
+  local value subscription=${env_values[AZURE_SUBSCRIPTION_ID]-} group=${env_values[AZURE_RESOURCE_GROUP]-}
+  local app_admin_secret state
+  local uuid='[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}'
+  deploy_blockers=()
+  deploy_check_scope || return 1
 
   deploy_require_target AKS_CLUSTER_NAME '^[A-Za-z0-9-]{1,63}$' || true
   deploy_require_target ACR_NAME '^[a-zA-Z0-9]{5,50}$' || true
@@ -61,33 +196,11 @@ deploy_check_target() {
   deploy_require_target AI_INFERENCE_DEPLOYMENT_NAME '^[A-Za-z0-9][A-Za-z0-9-]{0,63}$' || true
   [[ ${#deploy_blockers[@]} == 0 ]] || return 1
 
-  app_admin_reference=${env_values[ETHELAPP_ADMIN_PASSWORD]-}
-  if [[ "$app_admin_reference" =~ ^akvs://($uuid)/([A-Za-z0-9-]{1,24})/([A-Za-z0-9-]{1,127})$ ]]; then
-    if [[ "${BASH_REMATCH[1],,}" == "${subscription,,}" &&
-      "${BASH_REMATCH[2],,}" == "${env_values[KEY_VAULT_NAME],,}" ]]; then
-      app_admin_secret=${BASH_REMATCH[3]}
-      case "${app_admin_secret,,}" in
-        ai-provider-api-key|postgres-admin-password|ethelapp-database-url|ethelapp-migration-dsn|\
-        ethelapp-session-secret|ethelapp-chatapi-api-key|ethelflow-postgres-dsn|ethelflow-migration-dsn|ethelflow-access-token-secret)
-          deploy_block 'ETHELAPP_ADMIN_PASSWORD must use its own Key Vault secret, not another deployment credential.'
-          app_admin_secret=''
-          ;;
-        *) printf '%s\n' "$app_admin_secret" >"$work/deploy-app-admin-secret" ;;
-      esac
-    else
-      deploy_block 'ETHELAPP_ADMIN_PASSWORD must reference the selected subscription and Key Vault.'
-    fi
-  else
-    deploy_block 'Save ETHELAPP_ADMIN_PASSWORD with azd env set-secret in the selected environment.'
+  if deploy_check_admin_reference; then
+    app_admin_secret=$(<"$work/deploy-app-admin-secret")
   fi
 
-  deploy_run 'Verifying Azure CLI target' 30 "$work/deploy-account.json" az account show \
-    --subscription "$subscription" --query '{id:id,tenantId:tenantId}' --output json --only-show-errors ||
-    { deploy_block "Cannot verify the Azure CLI target: $RUN_ERROR"; return 1; }
-  jq -e --arg sub "${subscription,,}" --arg tenant "${env_values[AZURE_TENANT_ID],,}" '
-    (.id | ascii_downcase) == $sub and (.tenantId | ascii_downcase) == $tenant
-  ' "$work/deploy-account.json" >/dev/null ||
-    { deploy_block 'Azure CLI subscription or tenant does not match the saved azd environment.'; return 1; }
+  deploy_check_account || return 1
 
   deploy_run 'Checking provisioned AKS cluster' 90 "$work/deploy-aks.json" az aks show \
     --name "${env_values[AKS_CLUSTER_NAME]}" --resource-group "$group" --subscription "$subscription" \
@@ -202,24 +315,24 @@ deploy_check_target() {
       deploy_block 'A configured Foundry model deployment is missing or not successful.'
   done
 
-  deploy_run 'Checking the selected Key Vault' 60 "$work/deploy-vault.json" az keyvault show \
-    --name "${env_values[KEY_VAULT_NAME]}" --resource-group "$group" --subscription "$subscription" \
-    --query id --output json --only-show-errors ||
-    { deploy_block 'Cannot verify the selected Key Vault in the saved resource group.'; return 1; }
-  value=$(jq -r '. // empty' "$work/deploy-vault.json")
-  [[ "${value,,}" == "/subscriptions/${subscription,,}/resourcegroups/${group,,}/providers/microsoft.keyvault/vaults/${env_values[KEY_VAULT_NAME],,}" ]] ||
-    { deploy_block 'The saved Key Vault does not resolve inside the selected resource group.'; return 1; }
-  deploy_run 'Checking Key Vault metadata' 60 "$work/deploy-secrets.json" az keyvault secret list \
-    --vault-name "${env_values[KEY_VAULT_NAME]}" --subscription "$subscription" \
-    --query '[].{name:name,enabled:attributes.enabled}' --output json --only-show-errors ||
-    { deploy_block 'Cannot list selected Key Vault secret metadata.'; return 1; }
+  deploy_read_vault_metadata || return 1
   local -a required_secrets=(ai-provider-api-key postgres-admin-password)
-  [[ -z "$app_admin_secret" ]] || required_secrets+=("$app_admin_secret")
   for value in "${required_secrets[@]}"; do
     jq -e --arg name "${value,,}" 'any(.[]; (.name | ascii_downcase) == $name and .enabled == true)' \
       "$work/deploy-secrets.json" >/dev/null ||
       deploy_block 'Key Vault is missing enabled secret metadata for a required deployment credential.'
   done
+  if [[ -n "$app_admin_secret" ]]; then
+    state=$(deploy_admin_state "$app_admin_secret") ||
+      { deploy_block 'App admin secret metadata is invalid or disabled.'; return 1; }
+    if [[ -n "${env_values[ETHELAPP_ADMIN_PASSWORD]-}" && "$state" == missing ]]; then
+      deploy_block 'The saved App admin reference points to a missing secret; restore it before deploying.'
+    fi
+    if [[ "$state" == enabled && -n "${admin_password_file:-}" && "${check_deploy:-false}" != true &&
+      "${reset_admin:-false}" != true ]]; then
+      deploy_block 'App admin password already exists; use --reset-admin-password to change it.'
+    fi
+  fi
 
   deploy_run 'Creating a private temporary AKS context' 90 "$work/get-credentials.json" az aks get-credentials \
     --name "${env_values[AKS_CLUSTER_NAME]}" --resource-group "$group" --subscription "$subscription" \
@@ -265,29 +378,35 @@ deploy_check_target() {
 
 command_deploy() {
   local environment
+  require az
+  require azd
+  [[ -z "$SETTINGS_ERROR" ]] || die 1 "$SETTINGS_ERROR"
+  environment=${env_values[AZURE_ENV_NAME]-}
+  [[ -n "$environment" ]] || die 2 'Select a saved azd environment before deploying workloads.'
   if [[ "$check_deploy" == true ]]; then
     [[ "$yes" != true ]] || die 2 'Use --check without --yes; no confirmation is needed for read-only preflight.'
-  else
+  elif [[ "$reset_admin" != true ]]; then
     [[ "$app_ref_set" == false && "$flow_ref_set" == false ]] ||
       die 2 'Use --check to verify alternate refs; rollout uses the reviewed pins only.'
     require tar
     require envsubst
     require curl
   fi
-  require az
-  require azd
+  [[ -z "$admin_password_file" ]] || deploy_validate_admin_file
   require git
   require kubectl
   require kubelogin
-  [[ -z "$SETTINGS_ERROR" ]] || die 1 "$SETTINGS_ERROR"
-  environment=${env_values[AZURE_ENV_NAME]-}
-  [[ -n "$environment" ]] || die 2 'Select a saved azd environment before deploying workloads.'
 
   printf 'Workload preflight for saved azd environment %s.\n' "$environment"
   if ! deploy_check_target; then
     printf '%s\n' 'Workload preflight is blocked:' >&2
     printf '  - %s\n' "${deploy_blockers[@]}" >&2
     return 1
+  fi
+  if [[ "$reset_admin" == true ]]; then
+    printf '%s\n' 'PASS - selected Azure target and public HTTPS prerequisites.'
+    deploy_reset_admin
+    return
   fi
   # Resolve both reviewed source revisions only after the saved Azure target is
   # coherent, so incomplete local targets can be diagnosed without networking.
@@ -303,7 +422,11 @@ command_deploy() {
   printf 'PASS - selected Azure target and public HTTPS prerequisites.\n'
   printf 'PASS - source pins %s (App), %s (Flow).\n' "$app_commit" "$flow_commit"
   if [[ "$check_deploy" == true ]]; then
-    printf '%s\n' 'Read-only preflight completed; no Azure or Kubernetes resources were changed.'
+    if [[ -z "${env_values[ETHELAPP_ADMIN_PASSWORD]-}" ]]; then
+      printf '%s\n' 'Read-only preflight completed; the App admin reference will be saved during rollout.'
+    else
+      printf '%s\n' 'Read-only preflight completed; no Azure or Kubernetes resources were changed.'
+    fi
     return 0
   fi
   local prompt="Deploy to ${env_values[AKS_CLUSTER_NAME]} in ${env_values[AZURE_RESOURCE_GROUP]} ($environment)? This bills ACR builds, model checks and the ${platform_settings[APP_NODE_VM_SKU]} app node, writes database/Key Vault state, and exposes App over public HTTPS."

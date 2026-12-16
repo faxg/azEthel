@@ -520,11 +520,19 @@ monthly Log Analytics ingestion, and the configured PostgreSQL storage. PostgreS
 compute is based on the displayed PostgreSQL SKU and tier. It reports a partial
 subtotal only for items whose current primary retail prices are unambiguous.
 The total remains `UNKNOWN`: Gateway/load
-balancer/public IP, networking, extra or surge nodes,
+balancer/public IP, networking, extra user nodes and system-surge nodes,
 excess backup, Key Vault operations, ACR build/image usage beyond the selected tier's
 allowances, and AI model deployment and usage are not included. Assumptions
-include 730 hours per month, no customer charge for AKS Automatic system nodes,
+include 730 hours per month, no separate customer VM charge for AKS Automatic's
+hosted system nodes,
 and sufficient PostgreSQL backup allowance.
+
+AKS automatically creates the `system-surge` NodePool for critical add-ons.
+Unlike hosted system nodes, its VMs run in the AKS-managed resource group and
+are billable. They can remain necessary for add-ons, not just during upgrades;
+deleting them can disrupt services or cause AKS to recreate them. The application
+NodePool is configured separately. See
+[Microsoft's NodePool documentation](https://learn.microsoft.com/en-us/azure/aks/node-auto-provisioning-node-pools#review-default-node-pool-configuration).
 
 Prices are in USD, pay-as-you-go, excluding taxes and discounts, and are read
 from the public Azure Retail Prices API. The estimate is not a quote or a
@@ -1031,10 +1039,9 @@ Destructive teardown/recreation acceptance is still pending.
 This is separate from the infrastructure-only walkthrough above and requires
 private PostgreSQL. Select the saved azd environment and complete the
 [one-time prerequisites](docs/workload-deployment-plan.md#4-implementation-finish-line-and-manual-cli-test)
-for PostgreSQL extensions, managed AKS Gateway API and domain, and the App
-administrator reference.
+for PostgreSQL extensions and managed AKS Gateway API and domain.
 
-First run the read-only check. It does not build images or write to Azure
+Before deploying, run the read-only check. It does not build images or write to Azure
 or Kubernetes:
 
 ```bash
@@ -1049,27 +1056,72 @@ target and public-exposure confirmation:
 ```
 
 Deploy builds the reviewed pins, runs database bootstrap and migrations, and
-rolls out App and Flow. It prints the public App URL only after a trusted
+rolls out App and Flow. The default Flow pin is patched at build time to
+verify, rather than create, the PostgreSQL extensions installed by bootstrap.
+Alternate Flow refs must support migrations without PostgreSQL admin privileges.
+Deploy prints the public App URL only after a trusted
 HTTPS readiness check succeeds. A first live rollout and browser acceptance
 have not yet been verified. In a regular browser, verify the login, chat,
 document retrieval, attachments and OCR journey from the handoff checklist.
 An HTTPS health check does not replace that test. If a rollout fails, use the
 checklist's release-lock recovery steps rather than rerunning `provision`.
 
+### Try document retrieval
+
+The three [Northstar Learning Lab demo documents](demo/documents/) are
+fictional and safe to upload. Download the `.txt` files from the repository
+to your computer, sign in, and select the `ethz` workspace. In Bundles, create
+a bundle. In Assets, upload the files and use **Add to bundle** for each one.
+In Bundles, select the bundle and use **Ensure indexing** if needed; wait for
+the files' index statuses to indicate they are ready. Select that bundle in a
+new chat before asking:
+
+| Prompt | Expected information |
+|---|---|
+| When and where is the open house? | 14 October 2027, Cedar Hall, Lakeside Learning Centre |
+| What happens after the break? | Inclusive course design at 15:20 |
+| How many chairs are set out, and when do doors open? | 40 chairs; 13:15 |
+| What is the projector fallback, and who leads operations? | Printed large-format charts; Anton Vale |
+
+These are upload-ready examples, not pre-ingested data. Indexing and model
+calls use the deployed services and may incur costs. Remove the demo assets
+and bundle when finished. See the [browser acceptance checklist](docs/workload-deployment-plan.md#4-implementation-finish-line-and-manual-cli-test) for attachments and OCR.
+
 ## Initial EthelApp administrator
 
 The pinned App bootstrap script uses the fixed internal login name
-`ethelapp_admin`; there is no default password. With the plan's default
-`ETHELAPP_AUTH_MODE=internal`, the operator chooses a password, enters it through
-the secure Key Vault secret flow, and keeps it in an approved password manager.
-After Key Vault is provisioned, the operator can enter it without echo using
-`azd env set-secret ETHELAPP_ADMIN_PASSWORD --environment <selected-environment>`. The bootstrap Job reads
-it from a mounted secret file and never emits it; the user signs in as
-`ethelapp_admin` with the password they chose. The pinned script preserves an
-existing password on rerun unless an operator explicitly requests a reset.
-This internal-password path is for dev/test, not production. EthelApp enforces
-its eight-character minimum during bootstrap; azEthel will not add a duplicate
-password-policy check.
+`ethelapp_admin`. With the default internal authentication, the first rollout
+generates a unique random password and stores it in the selected Key Vault as
+`ethelapp-admin-password`. It saves only the secret reference in the selected
+azd environment. `deploy --check` remains read-only and reports that creation
+is pending. Retrieve the password securely using the Key Vault secret view,
+and keep it in an approved password manager; neither CLI output nor logs print
+the password. It is not a shared or hardcoded default.
+
+To supply your own password from the start, use a private regular file (mode
+0600 or stricter, absolute path) containing at least eight bytes:
+
+```bash
+./azethel deploy --admin-password-file /absolute/path/to/password-file
+```
+
+If the secret already exists, normal deploy reuses it and preserves the
+database password; an override does not silently rotate it. To change the
+deployed login later without rebuilding or rerolling workloads:
+
+```bash
+./azethel deploy --reset-admin-password
+# Or: ./azethel deploy --reset-admin-password --admin-password-file /absolute/path/to/password-file
+```
+
+Reset stages a new Key Vault secret, runs the pinned App's `--reset-password`
+database Job, and updates the durable secret only after that Job succeeds.
+It requires secret-set and secret-delete access. If interrupted after the
+database changes but before the durable secret is updated, the staged secret
+retains the new password and the release lock remains for manual reconciliation;
+do not clear the lock or retry before inspecting both. Existing sessions may
+remain valid. The bootstrap Job reads the password from a mounted secret file.
+This internal-password path is for dev/test, not production.
 
 If an installation explicitly uses `ETHELAPP_AUTH_MODE=oidc`, there is no internal
 password to deliver: the intended user signs in through the configured
@@ -1079,7 +1131,5 @@ OIDC setup or first-user promotion.
 
 `azure.yaml` stays infrastructure-only.
 
-Readiness collection is shared separately from Gum presentation so a future
-deployment entry point can reuse it. A Deploy to Azure button would still need
-to orchestrate the staged secret setup, builds, and Kubernetes rollout; it is
-not implemented.
+Readiness collection is shared separately from Gum presentation. A Deploy to
+Azure button is not implemented.

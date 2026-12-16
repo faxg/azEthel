@@ -90,14 +90,20 @@ HELP
   esac
   if [[ "$command_name" == deploy ]]; then
     cat <<'HELP'
-    --check         Inspect workload prerequisites without changing infrastructure
+    --check         Inspect workload prerequisites without making changes
+    --admin-password-file PATH   Use an operator-supplied password file (deploy or reset)
+    --reset-admin-password       Reset the deployed App login without redeploying
     --app-ref REF   Verify an alternate App ref with --check
     --flow-ref REF  Verify an alternate Flow ref with --check
     --yes           Confirm billable workload deployment without prompting
 
-Run ./azethel deploy --check first. Without --check, deploy builds the reviewed
-pins, prepares databases and credentials, rolls out App and Flow, and publishes
-App over managed HTTPS. It does not repair Azure infrastructure prerequisites.
+Missing App admin credentials are generated on the first rollout and stored in
+Key Vault. Run ./azethel deploy --check before the billable rollout. With no mode flag,
+deploy builds the reviewed pins, prepares databases and credentials, rolls out
+App and Flow, and publishes App over managed HTTPS. Reset uses the pinned App
+bootstrap tool; both operations accept --admin-password-file to override
+generation. Never pass a password as a command-line argument.
+It does not repair Azure infrastructure prerequisites.
 HELP
   fi
   if [[ "$command_name" == deprovision ]]; then
@@ -112,7 +118,8 @@ HELP
 
 cli_parse() {
   command_name='' output=text help=false no_progress=false verbose=false
-  check_refs=false check_azure=false managed_domain=false check_deploy=false
+  check_refs=false check_azure=false managed_domain=false check_deploy=false reset_admin=false
+  admin_password_file=''
   skip_postgres=false skip_postgres_set=false yes=false deployed=false purge=false fix_key_vault_access=auto
   create_resource_group=false
   app_ref_set=false flow_ref_set=false app_ref='' flow_ref=''
@@ -125,6 +132,11 @@ cli_parse() {
       -h|--help) help=true; shift ;;
       --version|-v) command_name=version; shift ;;
       -o?*) output=${1#-o}; output=${output#=}; shift ;;
+      --reset-admin-password)
+        [[ "$1" == "$flag" ]] || die 2 "--reset-admin-password takes no value."
+        reset_admin=true
+        domain_flags+=("$flag")
+        shift ;;
       --no-color|--no-progress|--verbose|--check|--check-refs|--check-azure|--managed-domain|--skip-postgres|--yes|--deployed|--purge|--create-resource-group|--fix-key-vault-access)
         value=true
         [[ "$1" != *=* ]] || value=${1#*=}
@@ -145,13 +157,14 @@ cli_parse() {
           --fix-key-vault-access) fix_key_vault_access=$value; domain_flags+=("$flag") ;;
         esac
         shift ;;
-      -o|--output|--location|--ai-location|--kubernetes-version|--postgres-version|--postgres-sku-name|--postgres-sku-tier|--ai-mode|--app-ref|--flow-ref|--project-prefix)
+      -o|--output|--location|--ai-location|--kubernetes-version|--postgres-version|--postgres-sku-name|--postgres-sku-tier|--ai-mode|--app-ref|--flow-ref|--project-prefix|--admin-password-file)
         if [[ "$1" == *=* ]]; then value=${1#*=}; shift
         else (( $# >= 2 )) || die 2 "$flag requires a value."; value=$2; shift 2; fi
         case "$flag" in
           -o|--output) output=$value; continue ;;
           --app-ref) app_ref=$value; app_ref_set=true ;;
           --flow-ref) flow_ref=$value; flow_ref_set=true ;;
+          --admin-password-file) admin_password_file=$value ;;
           *)
             case "$flag" in
               --location) key=AZURE_LOCATION ;; --ai-location) key=AZURE_AI_LOCATION ;;
@@ -198,14 +211,22 @@ cli_parse() {
       provision:--project-prefix) [[ "$create_resource_group" == true ]] || die 2 "--project-prefix requires --create-resource-group." ;;
       create-or-use:--location|create-or-use:--yes) ;;
       validate:--location|validate:--kubernetes-version|validate:--postgres-version|validate:--postgres-sku-name|validate:--postgres-sku-tier|validate:--skip-postgres|validate:--deployed|deprovision:--yes|deprovision:--purge) ;;
-      deploy:--check|deploy:--app-ref|deploy:--flow-ref|deploy:--yes) ;;
+      deploy:--check|deploy:--reset-admin-password|deploy:--admin-password-file|deploy:--app-ref|deploy:--flow-ref|deploy:--yes) ;;
       deploy:--verbose|deploy:--no-progress|deploy:--no-color) ;;
       diagnose:--skip-postgres) ;;
-      *:--skip-postgres|*:--yes|*:--deployed|*:--purge|*:--create-resource-group|*:--project-prefix|*:--fix-key-vault-access) die 2 "$flag is not supported by this command." ;;
+      *:--skip-postgres|*:--yes|*:--deployed|*:--purge|*:--create-resource-group|*:--project-prefix|*:--fix-key-vault-access|*:--reset-admin-password|*:--admin-password-file) die 2 "$flag is not supported by this command." ;;
       diagnose:*|refs:--app-ref|refs:--flow-ref|estimate:--location|estimate:--postgres-sku-name|estimate:--postgres-sku-tier) ;;
       *) die 2 "$flag is not supported by this command." ;;
     esac
   done
+  if [[ "$reset_admin" == true && ( "$check_deploy" == true ||
+                                   "$app_ref_set" == true || "$flow_ref_set" == true ) ]]; then
+    die 2 'Use --reset-admin-password without --check or source ref options.'
+  fi
+  [[ -z "$admin_password_file" || "$check_deploy" != true ]] ||
+    die 2 '--admin-password-file cannot be used with the read-only --check.'
+  [[ -z "$admin_password_file" || "$admin_password_file" == /* ]] ||
+    die 2 '--admin-password-file must be an absolute path.'
   case "$command_name" in
     create-or-use|provision|validate|deploy|deprovision) [[ "$output" == text ]] || die 2 "$command_name supports text output only." ;;
   esac

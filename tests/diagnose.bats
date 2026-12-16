@@ -84,7 +84,7 @@ assert_not_ready() {
   assert_check "app node SKU" PASS
   assert_check "app VM family vCPU quota" PASS
   grep -q '^az deployment group what-if ' "$TOOL_LOG"
-  grep -q '^az vm list-skus --location switzerlandnorth --size Standard_D2as_v6 --resource-type virtualMachines ' "$TOOL_LOG"
+  grep -q '^az vm list-skus --location switzerlandnorth --size Standard_D4als_v6 --resource-type virtualMachines ' "$TOOL_LOG"
   ! grep -Eq '^azd (provision|env set)|^az (login|account set|deployment group create|group create)|unexpected curl' "$TOOL_LOG"
   ! printf '%s\n' "$output" | grep -Eiq 'pricing|retail|monthly|USD'
   [ "$(grep -c 'env get-values --environment fixture --no-prompt$' "$TOOL_LOG")" -eq 1 ]
@@ -115,8 +115,8 @@ assert_not_ready() {
   run jq -nc -L "$TEST_ROOT/scripts/filters" '
     include "checks";
     [
-      {name:"Standard_D2as_v6", resourceType:"virtualMachines",
-        family:"standardDav6Family", restrictions:[]},
+      {name:"Standard_D4als_v6", resourceType:"virtualMachines",
+        family:"standardDalv6Family", restrictions:[]},
       {name:"Standard_D8as_v5", resourceType:"virtualMachines",
         family:"standardDASv5Family", restrictions:[{type:"Location"}]}
     ] |
@@ -127,9 +127,9 @@ assert_not_ready() {
       missing: (.[1:] | app_node_sku_check)
     }'
   [ "$status" -eq 0 ]
-  jq -e '.selected.status == "PASS" and .family == "standardDav6Family" and
-    .restricted.status == "FAIL" and (.restricted.detail | contains("Standard_D2as_v6")) and
-    .missing.status == "FAIL" and (.missing.detail | contains("Standard_D2as_v6"))' <<<"$output"
+  jq -e '.selected.status == "PASS" and .family == "standardDalv6Family" and
+    .restricted.status == "FAIL" and (.restricted.detail | contains("Standard_D4als_v6")) and
+    .missing.status == "FAIL" and (.missing.detail | contains("Standard_D4als_v6"))' <<<"$output"
 }
 
 @test "Azure CLI default AKS version with official support and null preview metadata is recognized" {
@@ -423,7 +423,7 @@ AZURE_RESOURCE_GROUP="rg-fixture"'
   select_azure_targets
   set_response providers '[{"namespace":"Microsoft.Compute"}]'
   set_response aks '{"orchestrators":[{"orchestratorType":"Kubernetes","orchestratorVersion":"1.36.4"}]}'
-  set_response skus '[{"name":"Standard_D2as_v6","resourceType":"virtualMachines"}]'
+  set_response skus '[{"name":"Standard_D4als_v6","resourceType":"virtualMachines"}]'
   set_response usage '[{"name":{"value":"cores"},"limit":true,"currentValue":0}]'
   set_response postgres '[{"name":"Standard_D2s_v3"}]'
   run "$CLI" diagnose --check-azure --output json
@@ -439,8 +439,8 @@ AZURE_RESOURCE_GROUP="rg-fixture"'
   select_azure_targets
   set_response providers '[{"namespace":"Microsoft.Compute","registrationState":"NotRegistered"}]'
   set_response aks '{"orchestrators":[{"orchestratorType":"Kubernetes","orchestratorVersion":"1.36.4","isPreview":true}]}'
-  set_response skus '[{"name":"Standard_D2as_v6","resourceType":"virtualMachines","family":"standardDav6Family","restrictions":[{"type":"Location"}]}]'
-  set_response usage '[{"name":{"value":"cores"},"limit":"10","currentValue":"9"},{"name":{"value":"standardDav6Family"},"limit":"10","currentValue":"9"}]'
+  set_response skus '[{"name":"Standard_D4als_v6","resourceType":"virtualMachines","family":"standardDalv6Family","restrictions":[{"type":"Location"}]}]'
+  set_response usage '[{"name":{"value":"cores"},"limit":"10","currentValue":"9"},{"name":{"value":"standardDalv6Family"},"limit":"10","currentValue":"9"}]'
   set_response postgres '[{"name":"Standard_D2s_v3","tier":"Burstable"}]'
   run "$CLI" diagnose --check-azure --output json
   assert_not_ready
@@ -453,7 +453,7 @@ AZURE_RESOURCE_GROUP="rg-fixture"'
 
 @test "[heavy] duplicate quota records and zone restrictions are ambiguous, not successful" {
   select_azure_targets
-  set_response skus '[{"name":"Standard_D2as_v6","resourceType":"virtualMachines","family":"standardDav6Family","restrictions":[{"type":"Zone"}]}]'
+  set_response skus '[{"name":"Standard_D4als_v6","resourceType":"virtualMachines","family":"standardDalv6Family","restrictions":[{"type":"Zone"}]}]'
   set_response usage '[{"name":{"value":"cores"},"limit":16,"currentValue":0},{"name":{"value":"cores"},"limit":16,"currentValue":0}]'
   run "$CLI" diagnose --check-azure --output json
   assert_not_ready

@@ -171,13 +171,13 @@ def estimate:
      "\($config.APP_NODE_REPLICAS) Linux \($config.APP_NODE_VM_SKU) app node(s) run 730 hours/month; AKS surcharge assumes \($config.APP_NODE_VCPUS) vCPUs per node.",
      "50 GB \($config | blob_retail_sku) Blob data, 5 GB Log Analytics ingestion, \($config.POSTGRES_STORAGE_GB) GB PostgreSQL storage.",
      "Selected supported PostgreSQL D/E compute runs 730 hours/month; ACR \($config.ACR_SKU_NAME) uses 365/12 days/month.",
-     "AKS Automatic system nodes are not billed to the customer; PostgreSQL backup allowance and ACR included storage assumed sufficient."
+     "AKS Automatic hosted system nodes are not billed as customer VMs; PostgreSQL backup allowance and ACR included storage assumed sufficient."
    ],
    items:($items | map(del(.amount))), total_status:"UNKNOWN",
    exclusions:[
      "ACR storage/build usage beyond the selected tier's allowances; Key Vault operations.",
      "Gateway, load balancer, public IP, private DNS queries, disks and network data transfer.",
-     "Additional AKS user nodes or transient surge nodes; actual workload sizing is not verified.",
+     "Additional AKS user nodes and system-surge nodes for add-ons or upgrades; actual node counts and sizing are not verified.",
      "Backup consumption above the included allowance.",
      "AI deployment and token usage; model compatibility and usage are not verified."
    ]} +

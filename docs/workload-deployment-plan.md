@@ -2,9 +2,11 @@
 
 **Reviewed:** 2026-12-15, infrastructure code checkpoint `7c75f49`.
 **Status:** The CLI stages are implemented and covered by local rendering and
-workflow checks. The first billed rollout, dependency/model checks from pods
-and browser acceptance remain unverified. The reviewed environment still
-fails the one-time prerequisite checks.
+workflow checks. On 2026-12-16, the AKS managed `aksapp.io` domain was enabled
+and its HTTPS CRDs verified. The read-only workload preflight passes; App
+administrator credential creation is deferred to the first rollout. The first
+billed rollout, dependency/model checks from pods and browser acceptance remain
+unverified.
 **Scope:** Deploy the pinned EthelApp/EthelFlow demonstrator onto the existing
 infrastructure. Preserve data, identities, credentials and the selected azd
 environment. Infrastructure deltas require their own preview and confirmation.
@@ -26,12 +28,12 @@ not defaults to hardcode into deployment scripts.
 | AKS | Running, Kubernetes 1.36; four Ready nodes observed; OIDC, Workload Identity, CSI and Container Insights enabled | Application capacity or a steady-state node/cost baseline |
 | Application scheduling | No `ethel` namespace or `ethel-application` NodePool; ARM node-pool listing was empty despite live nodes | Absence of node charges; Automatic capacity must also be inspected through Kubernetes |
 | PostgreSQL | Version 16, `Standard_D2s_v3`, Ready; private access, password and Entra auth enabled | Application databases, grants, migrations or SQL connectivity from pods |
-| Vector prerequisite | `azure.extensions` is empty | `vector` is not allowlisted; extension installation/version and the actual migration still need verification |
+| Vector prerequisite | `azure.extensions` is `uuid-ossp,vector`; no restart is pending | Extension installation/version and the actual migration still need verification |
 | Foundry | Both configured models succeeded: `text-embedding-3-large` v1 / Standard and `gpt-5.4-mini` 2026-03-17 / DataZoneStandard, capacity 10 each | Compatibility with the pinned Flow adapters or successful inference |
 | AI networking | Private endpoint approved; account public access disabled | Private DNS and HTTPS from an actual workload |
-| Credentials | Enabled `postgres-admin-password` and `ai-provider-api-key` secret metadata exists; values were not read | CSI synchronization, application secrets or usable database-role credentials |
+| Credentials | Enabled `postgres-admin-password` and `ai-provider-api-key` secret metadata exists; no App admin credential is saved yet; values were not read | Initial rollout creates a unique App admin secret and reference; CSI synchronization and database login remain unverified |
 | Images | ACR repository listing is empty | No application image build or immutable release has been established here |
-| Public routing | ARM reports `appRoutingIstio.mode=Enabled`, but app-routing add-on is off and no Gateway API CRDs exist | A usable GatewayClass, managed hostname, certificate or public endpoint |
+| Public routing | Managed Gateway API and application routing are enabled with NGINX disabled; `approuting-istio` is accepted; the managed domain is `6b226c44f871020001a00ef9.swedencentral.aksapp.io`; required HTTPS CRDs are established | An application Gateway/route, certificate issuance for the App host, public DNS/TLS readiness or public endpoint |
 | Kubernetes packaging | Local overlay renders only Namespace, shared ConfigMap and static NodePool; separate Foundry renderer exists | Application Deployments, Services, Jobs, policies or a synchronized Secret |
 
 The review used a disposable kubeconfig, removed afterward; the user's default
@@ -71,7 +73,8 @@ PDF/image attachment journeys through trusted HTTPS.
 
 Use the [pinned source pair](../config/sources.json), installation-owned
 configuration and existing internal App authentication. The fixed login is
-`ethelapp_admin`; its password is operator-selected, never generated or logged.
+`ethelapp_admin`; its password is generated uniquely on first rollout unless
+overridden from a private file, and never logged.
 Keep OIDC, independent updates, azd service hooks, TUI integration and combined
 `up` out of this release. Do not build a second renderer or release controller.
 
@@ -93,6 +96,7 @@ placeholder values or silently change the installation's behavior.
 | Invocation | Contract |
 |---|---|
 | `./azethel deploy --help` | Explain scope, readiness checks, preview prerequisite, billable actions and recovery |
+| `./azethel deploy --reset-admin-password` | Confirm a targeted App login reset; stage the new secret, run the pinned reset Job, then update the durable Key Vault secret. Retain the release lock and staged credential if reconciliation fails |
 | `./azethel deploy --check` | Read-only application preflight: resolve pins; compare the saved target with live AKS, PostgreSQL, ACR, Storage and Foundry resources; check PostgreSQL extensions, configured model deployments, enabled Key Vault secret metadata, AKS read access/capabilities and the managed public domain. It does not prove ACR build/push authorization or workload identity access. No ACR build, Kubernetes write, model call, role assignment or secret creation |
 | `./azethel deploy` | Run the same preflight, show one target/cost/scope confirmation, then build or reuse images, apply and verify the release on that cluster. Print the trusted App URL and the pending browser checks; do not claim those checks ran automatically |
 
@@ -214,6 +218,12 @@ Key Vault-backed secret delivery and [administrator contract](../README.md#initi
   credentials, not shared administrator DSNs.
 - Create separate App and Flow databases on the existing server; install
   `vector` and `uuid-ossp` in Flow before its migration runs as the owner role.
+  Azure rejects even `CREATE EXTENSION IF NOT EXISTS vector` from that
+  unprivileged role. The default Flow build patches both affected revisions
+  to verify the extensions without issuing extension DDL. Keep the migration
+  and runtime roles out of `azure_pg_admin`.
+  Grant and verify `USAGE` and `CREATE` on `public` for migration roles;
+  database ownership alone does not guarantee those privileges.
   Verify installed versions and the actual `halfvec(3072)` HNSW index.
 - Acquire one target-scoped lock before mutable work (for example, atomic
   creation of a named namespace ConfigMap with run ID; refuse contention,
@@ -315,8 +325,9 @@ The node SKU is accepted only after measurements, not by default-setting fiat.
 - Use one `DefaultDomainCertificate`, one `Gateway` (`approuting-istio`),
   and one `HTTPRoute` for the App Service at `ethel.<assigned-domain>`. Keep
   certificate, route and Gateway in `ethel`. Authorize the actual managed
-  proxy's namespace/labels in the App ingress policy; do not open all ingress
-  to fix a health probe. Wait for Gateway `Programmed` and route `Accepted` /
+  proxy's namespace/labels in the App ingress policy. Permit public TCP 443
+  to the managed Gateway pods despite namespace default-deny, without opening
+  other Gateway ports. Wait for Gateway `Programmed` and route `Accepted` /
   `ResolvedRefs`, the certificate, public DNS and TLS hostname verification.
   Check from outside the cluster with no custom DNS, port-forward, or
   insecure TLS flags. Publish no public Flow Services or HTTP-only fallback.
@@ -375,8 +386,8 @@ Do not stop implementation at render-only success or a partial Flow rollout.
   and mocked successful and failed stage ordering.
 - [x] One-time operator steps documented with real, checked CLI syntax:
   save/select the target, add the two server extensions, enable the approved
-  routing features, review sizing and store the chosen admin password
-  securely. `--check` can verify these prerequisites without printing values.
+  routing features and review sizing. First rollout creates the unique admin
+  password in Key Vault; `--check` does not write or print credentials.
 - [x] The README links to the command sequence, lock recovery and browser
   checklist. Live rollout, database reapplication and browser checks remain
   pending.
@@ -390,7 +401,7 @@ implementation, not a script to paste or permission to run changes now.
 | PostgreSQL | Read `az postgres flexible-server parameter show --name azure.extensions` for the targeted server. Review the merged, case-normalized list; after separate approval apply it with `az postgres flexible-server parameter set --name azure.extensions --value <merged-list>`. Read back both extensions and any pending-restart state |
 | Managed Gateway | Use the documented `az aks update --enable-gateway-api --enable-app-routing-istio` for missing capabilities. Discover the managed CRDs and accepted class with `kubectl`; do not infer them from an ARM property |
 | Managed domain | Check feature registration and extension support first. Only with separate approval follow the [existing-cluster procedure](https://learn.microsoft.com/azure/aks/app-routing-default-domain#enable-on-an-existing-cluster), including `--nginx None` when enabling the add-on. Verify `az aks approuting defaultdomain show` and discover the certificate CRD before rendering the route |
-| Admin password | Use attended `azd env set-secret ETHELAPP_ADMIN_PASSWORD --environment <selected-environment>` against the deployment vault. Resolve its reference to the correct vault and secret name for the App bootstrap CSI mount; never assume the azd variable name equals the Key Vault object name |
+| Admin password | No mandatory manual step: first rollout generates a unique password in Key Vault and saves its reference in azd; `deploy --check` is read-only. `--admin-password-file` allows an initial override without command-line exposure; use `--reset-admin-password` for subsequent changes |
 
 **Operator walkthrough (first live acceptance run):**
 
@@ -403,8 +414,9 @@ implementation, not a script to paste or permission to run changes now.
    retrying; do not rerun `provision` or delete anything to clear the error.
 3. Open the emitted URL in a normal browser without an Azure login, tunnel or
    private DNS. Verify a trusted certificate and that protected functionality
-   requires App login. Sign in as `ethelapp_admin` with the operator-selected
-   password. Set/select the `ethz` workspace in the App, then run ordinary chat,
+   requires App login. Retrieve the unique password from the selected Key Vault
+   and sign in as `ethelapp_admin`. Set/select the `ethz` workspace in the App,
+   then run ordinary chat,
    document ingestion and retrieval with a known synthetic marker, a PDF/image
    reasoning case and a scanned-PDF OCR case. Refresh and verify persisted
    results, then sign out. Record the observed slow-request behavior separately.

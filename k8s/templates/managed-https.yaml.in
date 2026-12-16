@@ -52,6 +52,22 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
+  name: ethelapp-gateway-https
+  namespace: ethel
+spec:
+  podSelector:
+    matchLabels:
+      gateway.networking.k8s.io/gateway-name: ethelapp
+      gateway.networking.k8s.io/gateway-class-name: approuting-istio
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: 443
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
   name: ethelapp-from-gateway
   namespace: ethel
 spec:
