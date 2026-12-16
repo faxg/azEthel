@@ -36,12 +36,29 @@ settings_load() {
   declare -gA settings=() setting_sources=() env_values=()
   settings_defaults_load
   local -A azd_values=()
-  local -a allowed=("${setting_names[@]}" AZURE_ENV_NAME AZURE_SUBSCRIPTION_ID AZURE_TENANT_ID AZURE_RESOURCE_GROUP AZETHEL_PENDING_RESOURCE_GROUP KEY_VAULT_NAME PROVISION_POSTGRES POSTGRES_ADMIN_PASSWORD AKS_CLUSTER_ADMIN_PRINCIPAL_ID)
+  local -a allowed=("${setting_names[@]}" AZURE_ENV_NAME AZURE_SUBSCRIPTION_ID AZURE_TENANT_ID AZURE_RESOURCE_GROUP
+    AZETHEL_PENDING_RESOURCE_GROUP KEY_VAULT_NAME PROVISION_POSTGRES POSTGRES_ADMIN_PASSWORD
+    AKS_CLUSTER_ADMIN_PRINCIPAL_ID ETHELAPP_ADMIN_PASSWORD AKS_CLUSTER_NAME ACR_NAME ACR_LOGIN_SERVER
+    STORAGE_ACCOUNT_NAME DOCUMENT_CONTAINER_NAME POSTGRES_SERVER_NAME POSTGRES_FQDN
+    RUNTIME_IDENTITY_CLIENT_ID BOOTSTRAP_IDENTITY_CLIENT_ID AI_ACCOUNT_NAME
+    AI_ACCOUNT_ENDPOINT AI_PROJECT_ID AI_PROJECT_NAME AI_EMBEDDING_DEPLOYMENT_NAME
+    AI_INFERENCE_DEPLOYMENT_NAME)
+  local -a environment_only=(AZURE_ENV_NAME AZURE_SUBSCRIPTION_ID AZURE_TENANT_ID AZURE_RESOURCE_GROUP
+    AZETHEL_PENDING_RESOURCE_GROUP AKS_CLUSTER_NAME ACR_NAME ACR_LOGIN_SERVER
+    STORAGE_ACCOUNT_NAME DOCUMENT_CONTAINER_NAME POSTGRES_SERVER_NAME POSTGRES_FQDN
+    RUNTIME_IDENTITY_CLIENT_ID BOOTSTRAP_IDENTITY_CLIENT_ID AI_ACCOUNT_NAME
+    AI_ACCOUNT_ENDPOINT AI_PROJECT_ID AI_PROJECT_NAME AI_EMBEDDING_DEPLOYMENT_NAME
+    AI_INFERENCE_DEPLOYMENT_NAME ETHELAPP_ADMIN_PASSWORD)
   local key line raw decoded has_azd=false known environment=${1:-}
   SETTINGS_ERROR=''
   command -v azd >/dev/null 2>&1 && has_azd=true
   while IFS= read -r -d '' key && IFS= read -r -d '' raw; do
-    if [[ "$has_azd" == true && ( "$key" == AZURE_ENV_NAME || "$key" == AZURE_SUBSCRIPTION_ID || "$key" == AZURE_TENANT_ID || "$key" == AZURE_RESOURCE_GROUP || "$key" == AZETHEL_PENDING_RESOURCE_GROUP ) ]]; then continue; fi
+    if [[ "$has_azd" == true ]]; then
+      local selected
+      for selected in "${environment_only[@]}"; do
+        [[ "$key" != "$selected" ]] || continue 2
+      done
+    fi
     env_values[$key]=$raw
   done < <(jq -jn --args 'env as $env | $ARGS.positional[] as $key |
     select($env | has($key)) | $key, "\u0000", $env[$key], "\u0000"' "${allowed[@]}")

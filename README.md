@@ -17,13 +17,11 @@ calls remain unverified.
 
 The Gum-powered shell CLI, Bubble Tea terminal UI, azd/Bicep foundation,
 source-ref checks, read-only Azure preflight, and Kustomize namespace/static
-app-node pool and Foundry provisioning are implemented. Application workloads,
-bootstrap and application rollout are not ready: installation-owned derivation
-configuration, database roles/migrations, PostgreSQL extension allowlisting,
-managed Gateway API installation, hostname/TLS, measured per-process resource
-settings, model/API compatibility and in-cluster AI acceptance remain unresolved.
-Do not apply the Kustomize overlay yet; its configured application node pool
-can incur charges. The default node SKU is restricted in Switzerland North
+app-node pool and Foundry provisioning are implemented. The workload CLI has
+a staged rollout path, but the reviewed Azure target still needs one-time
+setup, and no live workload deployment, capacity measurement, or browser
+acceptance has passed yet. Use the confirmed workload CLI rather than applying
+the Kustomize overlay directly; its app node can incur charges. The default node SKU is restricted in Switzerland North
 for the tested subscription. Verify SKU availability and quota, as well as
 workload sizing, before deploying.
 
@@ -1028,35 +1026,35 @@ the selected group are not explicitly deleted; review residual resources/costs.
 Provisioning and read-only checks passed in the reviewed environment.
 Destructive teardown/recreation acceptance is still pending.
 
-### Work remaining for application deployment
+### Deploying workloads to existing infrastructure
 
-The [workload deployment plan](docs/workload-deployment-plan.md) records the
-2026-12-15 read-only review and acceptance gates:
+This is separate from the infrastructure-only walkthrough above and requires
+private PostgreSQL. Select the saved azd environment and complete the
+[one-time prerequisites](docs/workload-deployment-plan.md#4-implementation-finish-line-and-manual-cli-test)
+for PostgreSQL extensions, managed AKS Gateway API and domain, and the App
+administrator reference.
 
-1. Build the pinned App/Flow images from clean sources and record ACR digests;
-   validate installation-owned configuration.
-2. Allowlist PostgreSQL `vector` and `uuid-ossp`, enable managed Gateway API,
-   and prove private database/Blob/CSI/model access from bounded smoke Jobs.
-3. Implement separate database roles, version-matched migrations and
-   idempotent application/credential bootstrap.
-4. Roll out all 13 Flow processes and App privately, with probes, policies and
-   measured resource/connection budgets.
-5. Add the explicitly selected hostname/TLS path and verify authenticated
-   HTTPS chat, retrieval, attachments, OCR, persistence and timeout behavior.
-6. Finish a shared workload-only deployment/retry path without rerunning
-   infrastructure provisioning or silently rotating credentials.
+First run the read-only check. It does not build images or write to Azure
+or Kubernetes:
 
-These are real implementation gaps, not settings that `provision` can
-automatically repair. The diagnostic footer links to relevant documentation.
+```bash
+./azethel deploy --check
+```
 
-The first release targets one workload-only CLI path: `./azethel deploy --check`
-followed by confirmed `./azethel deploy` on the saved environment. **Neither
-invocation is implemented yet.** The
-[manual test handoff checklist](docs/workload-deployment-plan.md#4-implementation-finish-line-and-manual-cli-test)
-defines when implementation is ready for an operator run. The manual test
-must use a public, trusted HTTPS URL from a normal browser and exercise login,
-chat, retrieval and attachments; a port-forward or health check does not
-count. It is not a request to rerun `provision`.
+Only after that passes, run the billable rollout interactively and review the
+target and public-exposure confirmation:
+
+```bash
+./azethel deploy
+```
+
+Deploy builds the reviewed pins, runs database bootstrap and migrations, and
+rolls out App and Flow. It prints the public App URL only after a trusted
+HTTPS readiness check succeeds. A first live rollout and browser acceptance
+have not yet been verified. In a regular browser, verify the login, chat,
+document retrieval, attachments and OCR journey from the handoff checklist.
+An HTTPS health check does not replace that test. If a rollout fails, use the
+checklist's release-lock recovery steps rather than rerunning `provision`.
 
 ## Initial EthelApp administrator
 
@@ -1065,7 +1063,7 @@ The pinned App bootstrap script uses the fixed internal login name
 `ETHELAPP_AUTH_MODE=internal`, the operator chooses a password, enters it through
 the secure Key Vault secret flow, and keeps it in an approved password manager.
 After Key Vault is provisioned, the operator can enter it without echo using
-`azd env set-secret ETHELAPP_ADMIN_PASSWORD`. The planned bootstrap Job reads
+`azd env set-secret ETHELAPP_ADMIN_PASSWORD --environment <selected-environment>`. The bootstrap Job reads
 it from a mounted secret file and never emits it; the user signs in as
 `ethelapp_admin` with the password they chose. The pinned script preserves an
 existing password on rerun unless an operator explicitly requests a reset.
@@ -1076,13 +1074,10 @@ password-policy check.
 If an installation explicitly uses `ETHELAPP_AUTH_MODE=oidc`, there is no internal
 password to deliver: the intended user signs in through the configured
 identity provider and an operator must explicitly promote that existing
-account. Automatic first-user promotion is not supported. These bootstrap
-workloads are not implemented yet; do not treat this as an available login
-workflow until deployment readiness is complete.
+account. The workload CLI supports internal auth only; it does not automate
+OIDC setup or first-user promotion.
 
-`azure.yaml` stays infrastructure-only. There is no `azethel deploy` or
-successful app smoke test yet. See the plan for the
-remaining gates, including the synchronous chat timeout risk.
+`azure.yaml` stays infrastructure-only.
 
 Readiness collection is shared separately from Gum presentation so a future
 deployment entry point can reuse it. A Deploy to Azure button would still need

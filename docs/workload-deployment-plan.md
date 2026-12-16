@@ -1,7 +1,10 @@
 # Workload deployment on the provisioned foundation
 
-**Reviewed:** 2026-12-15, infrastructure code checkpoint `7c75f49`.  
-**Status:** Implementation plan; the deploy command does not exist yet.  
+**Reviewed:** 2026-12-15, infrastructure code checkpoint `7c75f49`.
+**Status:** The CLI stages are implemented and covered by local rendering and
+workflow checks. The first billed rollout, dependency/model checks from pods
+and browser acceptance remain unverified. The reviewed environment still
+fails the one-time prerequisite checks.
 **Scope:** Deploy the pinned EthelApp/EthelFlow demonstrator onto the existing
 infrastructure. Preserve data, identities, credentials and the selected azd
 environment. Infrastructure deltas require their own preview and confirmation.
@@ -85,12 +88,12 @@ Before the corresponding implementation/execution gate, settle:
 Missing inputs must fail explicitly with an actionable message, not render
 placeholder values or silently change the installation's behavior.
 
-### Operator contract (to implement)
+### Operator contract
 
 | Invocation | Contract |
 |---|---|
 | `./azethel deploy --help` | Explain scope, readiness checks, preview prerequisite, billable actions and recovery |
-| `./azethel deploy --check` | Read-only application preflight: resolve pins, check the exact saved target, current AKS access/capabilities, ACR access, required PostgreSQL settings, hosting inputs, and vault **metadata**. No ACR build, Kubernetes write, model call, role assignment or secret creation. Clearly label checks that require execution |
+| `./azethel deploy --check` | Read-only application preflight: resolve pins; compare the saved target with live AKS, PostgreSQL, ACR, Storage and Foundry resources; check PostgreSQL extensions, configured model deployments, enabled Key Vault secret metadata, AKS read access/capabilities and the managed public domain. It does not prove ACR build/push authorization or workload identity access. No ACR build, Kubernetes write, model call, role assignment or secret creation |
 | `./azethel deploy` | Run the same preflight, show one target/cost/scope confirmation, then build or reuse images, apply and verify the release on that cluster. Print the trusted App URL and the pending browser checks; do not claim those checks ran automatically |
 
 Use the existing explicit `--yes` convention for approved noninteractive
@@ -120,17 +123,18 @@ are not a test of whether this already-provisioned target can run a workload.
 workload renderer.
 
 - Reuse ref resolution; fetch exact reviewed commits and build clean Git
-  exports, never the dirty workspace. Verify both source licenses before
-  redistributing images or adapting configuration.
+  exports, never the dirty workspace. Both reviewed commits carry AGPLv3
+  licenses. Keep notices and make corresponding source for the deployed
+  revisions available as required before public access or image distribution;
+  verify the license again for any ref override.
 - Use ACR Tasks so Codespaces needs no Docker socket. Build App from
   `backend/Dockerfile` with the repository-root context and its `VCS_REF`
   contract. Build Flow's `runtime` target for `linux/amd64`, with
   `SOURCE_REVISION` and `ETHELFLOW_INSTALL_AZURE_BLOB=1`.
-- Use the App and Flow release images for their own migrations, admin/key
-  tools and adapter tests. Use one small pinned bootstrap utility image only
-  for operations needing Azure Key Vault/identity and SQL clients together;
-  it is not another application runtime. Reuse it for dependency checks if
-  needed. Do not fork either upstream Dockerfile.
+- Use the App and Flow release images for their own migrations and admin/key
+  tools. The pinned Flow runtime with its Blob extras already includes
+  `azure-identity` and `psycopg`, so the setup Jobs use that image instead of
+  building a third utility image. Do not fork either upstream Dockerfile.
 - Resolve published digests and revision labels. One Flow digest must serve all
   13 processes, its migrations and source-owned bootstrap tools.
 - Keep static resources in Kustomize and extend the existing nonsecret render
@@ -316,6 +320,8 @@ The node SKU is accepted only after measurements, not by default-setting fiat.
   `ResolvedRefs`, the certificate, public DNS and TLS hostname verification.
   Check from outside the cluster with no custom DNS, port-forward, or
   insecure TLS flags. Publish no public Flow Services or HTTP-only fallback.
+  The route's `Link` response header points to corresponding source archives
+  for the two reviewed releases.
 - Test internal admin sign-in and secure sessions, workspace/tenant setup,
   ordinary chat, text-document upload -> derivation -> vector retrieval ->
   grounded answer, PDF/image attachments and a real scanned-PDF OCR case.
@@ -363,17 +369,17 @@ Do not stop implementation at render-only success or a partial Flow rollout.
 
 **Implementation handoff checklist**
 
-- [ ] One documented CLI path with `--check`, confirmation and nonzero
+- [x] One documented CLI path with `--check`, confirmation and nonzero
   failures; no unsupported azd commands in the walkthrough.
-- [ ] Verified source/build contract, complete rendered object inventory,
-  secret boundaries, ordered stages and mocked fail/retry checks.
-- [ ] One-time operator steps documented with real, checked CLI syntax:
+- [x] Verified source/build contract, rendered inventory, secret boundaries,
+  and mocked successful and failed stage ordering.
+- [x] One-time operator steps documented with real, checked CLI syntax:
   save/select the target, add the two server extensions, enable the approved
   routing features, review sizing and store the chosen admin password
   securely. `--check` can verify these prerequisites without printing values.
-- [ ] Exact command sequence, expected outputs, recovery per failed stage and
-  the browser checklist are in the README. Required implementation phases
-  are complete; any live-only claims remain marked pending.
+- [x] The README links to the command sequence, lock recovery and browser
+  checklist. Live rollout, database reapplication and browser checks remain
+  pending.
 
 **One-time prerequisite runbook inputs:** resolve every target from the saved
 environment and check it before any update. These are command shapes for
@@ -386,7 +392,7 @@ implementation, not a script to paste or permission to run changes now.
 | Managed domain | Check feature registration and extension support first. Only with separate approval follow the [existing-cluster procedure](https://learn.microsoft.com/azure/aks/app-routing-default-domain#enable-on-an-existing-cluster), including `--nginx None` when enabling the add-on. Verify `az aks approuting defaultdomain show` and discover the certificate CRD before rendering the route |
 | Admin password | Use attended `azd env set-secret ETHELAPP_ADMIN_PASSWORD --environment <selected-environment>` against the deployment vault. Resolve its reference to the correct vault and secret name for the App bootstrap CSI mount; never assume the azd variable name equals the Key Vault object name |
 
-**Planned operator walkthrough (commands not available until implemented):**
+**Operator walkthrough (first live acceptance run):**
 
 1. Select the saved azd environment, confirm its group, complete the one-time
    prerequisites, and run `./azethel deploy --check`. Resolve failures before
@@ -405,6 +411,14 @@ implementation, not a script to paste or permission to run changes now.
 4. Repeat the same approved deployment once and confirm the same URL, healthy
    services, retained data and no unintended new credentials. Record the
    browser outcomes and remaining limits. This is the live acceptance milestone.
+
+On failure or interruption the CLI retains the `azethel-release-lock`
+ConfigMap in `ethel`. Check its owner, inspect the named Jobs and pods, and
+check ACR Tasks for a build that may have continued after the local timeout.
+Do not delete the lock while a rollout or Job is active. Only after verifying
+that all writes have stopped, and resolving any Flow database/Key Vault key
+mismatch, may an operator remove that exact lock on the approved cluster and
+retry. Existing credentials and application data are not reset by retry.
 
 ## 5. Validation and stopping rules
 

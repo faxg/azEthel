@@ -239,8 +239,8 @@ confirmation or grant permissions.
   without clearing the screen; cancellation terminates the child process group,
   cleans temporary CLI state and never claims to roll back completed Azure
   operations. Provisioning is unavailable until readiness passes in the current
-  UI session and receives a second, explicit confirmation. Application
-  deployment is explicitly marked not implemented.
+  UI session and receives a second, explicit confirmation. Workload deployment
+  uses the native CLI only; see the [manual handoff](../docs/workload-deployment-plan.md#4-implementation-finish-line-and-manual-cli-test).
 - **Developer environment:** the shared
   [devcontainer configuration](../.devcontainer/devcontainer.json) and
   [Dockerfile](../.devcontainer/Dockerfile) use a digest-pinned general-purpose

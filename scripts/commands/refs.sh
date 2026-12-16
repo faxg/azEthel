@@ -68,12 +68,7 @@ source_resolve() {
   SOURCE_COMMIT=$resolved
 }
 
-command_refs() {
-  if ! command -v git >/dev/null 2>&1; then
-    report_add git FAIL 'Install Git and rerun source verification.'
-    report_step 'Install Git and rerun refs.'
-    return 0
-  fi
+source_manifest_validate() {
   jq -e '
     def safe: type == "string" and length > 0 and (test("[[:cntrl:]]") | not);
     type == "array" and length > 0 and ([.[].name] | unique | length) == length and
@@ -83,6 +78,15 @@ command_refs() {
       (.markers | type == "object" and all(to_entries[]; (.key | safe) and
         (.value | type == "array" and all(.[]; safe)))))' "$root/config/sources.json" >/dev/null ||
     die 1 "Invalid source contract manifest."
+}
+
+command_refs() {
+  if ! command -v git >/dev/null 2>&1; then
+    report_add git FAIL 'Install Git and rerun source verification.'
+    report_step 'Install Git and rerun refs.'
+    return 0
+  fi
+  source_manifest_validate
   local index name
   for (( index=0; index<$(jq length "$root/config/sources.json"); index++ )); do
     name=$(jq -r --argjson index "$index" '.[$index].name' "$root/config/sources.json")

@@ -56,7 +56,7 @@ runtime_init
 # shellcheck source=scripts/settings.sh
 source "$root/scripts/settings.sh"
 case "$command_name" in
-  create-or-use|provision|validate|deprovision)
+  create-or-use|provision|validate|deploy|deprovision)
     # shellcheck source=scripts/commands/azure-setup.sh
     source "$root/scripts/commands/azure-setup.sh" ;;
 esac
@@ -82,6 +82,12 @@ source "$root/scripts/report.sh"
 report_init
 if [[ "$command_name" != refs ]]; then settings_load; fi
 settings_write
+if [[ "$command_name" == deploy ]]; then
+  # shellcheck source=scripts/commands/deploy.sh
+  source "$root/scripts/commands/deploy.sh"
+  command_deploy
+  exit 0
+fi
 case "$command_name" in
   diagnose|refs)
     # shellcheck source=scripts/commands/refs.sh

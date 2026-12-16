@@ -4,7 +4,7 @@
     "url": "https://gitlab.com/ethz-ai-for-education/ethel/ethelapp.git",
     "ref": "refs/tags/deploy-ethelapp-prod-20261122T204717Z",
     "commit": "f9dd2ba7ba34bd91d0bdb48816a70a4c5b770aed",
-    "files": ["backend/Dockerfile", "backend/alembic.ini", "scripts/make_ethelapp_admin.py", "package.json", "package-lock.json"],
+    "files": ["LICENSE", "backend/Dockerfile", "backend/alembic.ini", "scripts/make_ethelapp_admin.py", "package.json", "package-lock.json"],
     "markers": {"backend/Dockerfile": ["FROM node:", "COPY backend", "VCS_REF", "EXPOSE 8000"]}
   },
   {
@@ -12,7 +12,7 @@
     "url": "https://gitlab.com/ethz-ai-for-education/ethel/ethelflow.git",
     "ref": "refs/tags/deploy-ethelflow-prod-20261122T204637Z",
     "commit": "ba14c73b38d3a4a7ced312b2894631cf7e8fd555",
-    "files": ["ethelflow.Dockerfile", "alembic.ini", "scripts/create_api_key.py", "DEPLOYMENT.md", "requirements_lock.txt", "ethelflow/assets/requirements-azure-blob.txt"],
+    "files": ["LICENSE", "ethelflow.Dockerfile", "alembic.ini", "scripts/create_api_key.py", "DEPLOYMENT.md", "requirements_lock.txt", "ethelflow/assets/requirements-azure-blob.txt", "k8s/derivation_registry.yaml"],
     "markers": {
       "ethelflow.Dockerfile": ["AS runtime", "SOURCE_REVISION", "ETHELFLOW_INSTALL_AZURE_BLOB"],
       "DEPLOYMENT.md": [

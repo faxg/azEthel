@@ -1,0 +1,70 @@
+apiVersion: approuting.kubernetes.azure.com/v1alpha1
+kind: DefaultDomainCertificate
+metadata:
+  name: ethelapp-tls
+  namespace: ethel
+spec:
+  target:
+    secret: ethelapp-tls
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: ethelapp
+  namespace: ethel
+spec:
+  gatewayClassName: approuting-istio
+  listeners:
+    - name: https
+      hostname: "${ETHELAPP_PUBLIC_HOST}"
+      protocol: HTTPS
+      port: 443
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: ethelapp-tls
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: ethelapp
+  namespace: ethel
+spec:
+  parentRefs:
+    - name: ethelapp
+      sectionName: https
+  hostnames:
+    - "${ETHELAPP_PUBLIC_HOST}"
+  rules:
+    - filters:
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            add:
+              - name: Link
+                value: '<${ETHELAPP_SOURCE_URL}>; rel="source"; title="EthelApp", <${ETHELFLOW_SOURCE_URL}>; rel="source"; title="EthelFlow"'
+      backendRefs:
+        - name: ethelapp
+          port: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ethelapp-from-gateway
+  namespace: ethel
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ethelapp
+      app.kubernetes.io/part-of: ethelapp
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              gateway.networking.k8s.io/gateway-name: ethelapp
+      ports:
+        - port: 8000
+          protocol: TCP
