@@ -39,6 +39,21 @@ deploy_run() {
   run_capture "$destination" "$seconds" "$@"
 }
 
+deploy_check_managed_domain() {
+  local value command
+  if ! deploy_run 'Checking the managed public domain' 60 "$work/deploy-domain" az aks approuting defaultdomain show \
+    --name "${env_values[AKS_CLUSTER_NAME]}" --resource-group "${env_values[AZURE_RESOURCE_GROUP]}" \
+    --subscription "${env_values[AZURE_SUBSCRIPTION_ID]}" --query domainName --output tsv --only-show-errors; then
+    printf -v command 'AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no az aks approuting defaultdomain show --name %q --resource-group %q --subscription %q --query domainName --output tsv' \
+      "${env_values[AKS_CLUSTER_NAME]}" "${env_values[AZURE_RESOURCE_GROUP]}" "${env_values[AZURE_SUBSCRIPTION_ID]}"
+    deploy_block "Cannot verify the managed aksapp.io domain: $RUN_ERROR See docs/workload-runbook.md for preview prerequisites. Run: $command"
+    return 1
+  fi
+  value=$(<"$work/deploy-domain")
+  deploy_managed_domain_valid "$value" ||
+    { deploy_block 'AKS did not return a valid managed aksapp.io domain; see docs/workload-runbook.md for preview prerequisites.'; return 1; }
+}
+
 deploy_check_scope() {
   local uuid='[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}'
   [[ -n "${env_values[AZURE_ENV_NAME]-}" ]] || deploy_block 'Select a saved azd environment.'
@@ -372,13 +387,7 @@ deploy_check_target() {
       deploy_block "Managed HTTPS CRD $value is not Established."
     fi
   done
-  deploy_run 'Checking the managed public domain' 60 "$work/deploy-domain" az aks approuting defaultdomain show \
-    --name "${env_values[AKS_CLUSTER_NAME]}" --resource-group "$group" --subscription "$subscription" \
-    --query domainName --output tsv --only-show-errors ||
-    { deploy_block 'Managed aksapp.io domain is not enabled; complete its explicit preview/setup gate.'; return 1; }
-  value=$(<"$work/deploy-domain")
-  deploy_managed_domain_valid "$value" ||
-    deploy_block 'AKS did not return a valid managed aksapp.io domain.'
+  deploy_check_managed_domain || return 1
 
   [[ ${#deploy_blockers[@]} == 0 ]]
 }

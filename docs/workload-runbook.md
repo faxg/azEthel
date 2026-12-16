@@ -28,6 +28,15 @@ Check or enable the following separately from the workload rollout:
 | Foundry | Require both deployments, private networking, and enabled Key Vault key metadata. See [Foundry integration](foundry-deployment-plan.md). |
 | Image licensing | Before public access or image distribution, verify the licenses of the exact [source pins](../config/sources.json). The reviewed pins use AGPLv3; retain notices and make corresponding source available as required, including the applied Flow patch. |
 
+If the domain check fails, run the read-only `az aks approuting defaultdomain
+show` command printed by preflight to see the Azure CLI error; a failed query
+does not establish that the domain is disabled. Check permissions, connectivity,
+and CLI support first. The current Microsoft instructions require Azure CLI
+2.86.0 or later and the `aks-preview` extension 19.0.0b26 or later. Once
+explicitly approved, follow the linked procedure to register the preview
+feature and enable it on the selected subscription and cluster; these are
+separate changes, not part of `deploy --check`.
+
 The initial App password needs no manual setup. See
 [administrator setup](../README.md#initial-ethelapp-administrator) for an
 initial override or a reset. Review the provisional app-node size and costs

@@ -205,6 +205,42 @@ mock_admin_reset() {
   ! grep -Eq '^az acr build|^kubectl.*(apply|create|delete)' "$TOOL_LOG"
 }
 
+@test "managed domain check distinguishes query failure from an invalid domain" {
+  run bash -c '
+    set -euo pipefail
+    root=$TEST_ROOT work=$BATS_TEST_TMPDIR
+    source "$root/scripts/commands/deploy.sh"
+    declare -A env_values=(
+      [AKS_CLUSTER_NAME]=aks-fixture [AZURE_RESOURCE_GROUP]=rg-fixture
+      [AZURE_SUBSCRIPTION_ID]=22222222-2222-2222-2222-222222222222
+    )
+    deploy_run() {
+      [[ "$*" == *" --name aks-fixture --resource-group rg-fixture --subscription 22222222-2222-2222-2222-222222222222 "* ]]
+      case "$scenario" in
+        failure) RUN_ERROR="az exceeded its 60s time limit."; return 1 ;;
+        invalid) : >"$3" ;;
+        valid) printf "%s\n" "0123456789abcdef01234567.swedencentral.aksapp.io" >"$3" ;;
+      esac
+    }
+    scenario=failure
+    if deploy_check_managed_domain; then exit 1; fi
+    printf "%s\n" "${deploy_blockers[@]}"
+    deploy_blockers=()
+    scenario=invalid
+    if deploy_check_managed_domain; then exit 1; fi
+    printf "%s\n" "${deploy_blockers[@]}"
+    deploy_blockers=()
+    scenario=valid
+    deploy_check_managed_domain
+    [[ ${#deploy_blockers[@]} == 0 ]]
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Cannot verify the managed aksapp.io domain: az exceeded its 60s time limit.'* ]]
+  [[ "$output" == *'AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no az aks approuting defaultdomain show --name aks-fixture --resource-group rg-fixture --subscription 22222222-2222-2222-2222-222222222222 --query domainName --output tsv'* ]]
+  [[ "$output" == *'AKS did not return a valid managed aksapp.io domain'* ]]
+  [[ "$output" != *'domain is not enabled'* ]]
+}
+
 @test "deploy preflight rejects shared-key Blob Storage and missing configured Foundry models" {
   run bash -c '
     set -euo pipefail
