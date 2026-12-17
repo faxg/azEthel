@@ -21,6 +21,7 @@ setup() { setup_cli; }
     run "$CLI" completion "$shell"
     [ "$status" -eq 0 ]
     [[ "$output" == *diagnose* && "$output" == *ui* && "$output" == *create-or-use* && "$output" == *--verbose* && "$output" != *--recover-key-vault* ]]
+    [ "$(grep -o -- '--location\b' <<<"$output" | wc -l)" -eq 1 ]
   done
   for args in 'diagnoes' 'diagnose --output=yaml' 'refs --location=x' 'diagnose --location' 'diagnose --check' 'diagnose --check-refs=maybe' 'diagnose --yes' 'estimate --skip-postgres' 'create-or-use' 'create-or-use rg-one rg-two' 'provision --output=json' 'provision --check-azure' 'validate --yes' 'validate --output=json' 'deprovision --location=x' 'diagnose --deployed' 'menu' 'ui'; do
     read -r -a words <<<"$args"

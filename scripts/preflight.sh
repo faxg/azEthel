@@ -4,18 +4,24 @@ preflight_add() {
   printf '%s\0%s\0%s\0' "$1" "$2" "$3" >>"$work/preflight-checks.records"
 }
 
-preflight_checks() {
-  local name=$1 expression=$2 check_name status detail
-  shift 2
+# Evaluate a checks.jq filter and forward each {name, status, detail} record to
+# the supplied sink function (preflight_add or report_add).
+preflight_eval_checks() {
+  local sink=$1 name=$2 expression=$3 check_name status detail
+  shift 3
   if ! jq -rs -L "$root/scripts/filters" \
     "include \"checks\"; (if length == 1 then .[0] else null end) | $expression | [.name, .status, .detail] | @tsv" "$@" \
-    >"$work/preflight-checks.tsv" 2>/dev/null; then
-    preflight_add "$name" UNKNOWN "The response could not be interpreted; inspect the tool directly."
+    >"$work/eval-checks.tsv" 2>/dev/null; then
+    "$sink" "$name" UNKNOWN "The response could not be interpreted; inspect the tool directly."
     return
   fi
   while IFS=$'\t' read -r check_name status detail; do
-    preflight_add "$check_name" "$status" "$detail"
-  done <"$work/preflight-checks.tsv"
+    "$sink" "$check_name" "$status" "$detail"
+  done <"$work/eval-checks.tsv"
+}
+
+preflight_checks() {
+  preflight_eval_checks preflight_add "$@"
 }
 
 preflight_identity() {

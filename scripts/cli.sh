@@ -7,25 +7,25 @@ usage() {
     ./azethel [command] [options]
 
 ## Commands
-    diagnose     Check prerequisites for infrastructure provisioning (read-only)
-    refs         Fetch and verify App and Flow source refs
-    estimate     Look up an approximate, partial monthly Azure retail estimate
-    create-or-use Create or reuse a named resource group and save it as the azd target
-    provision    Provision infrastructure; manage PostgreSQL dependencies internally
-    validate     Validate Bicep/current settings against Azure without deploying
-    deploy       Deploy the App and Flow workloads to the saved AKS target
-    deprovision  Delete the selected resource group and ALL its resources/data
-    menu, ui     Open the full-screen guided terminal UI (requires a UI build)
-    az / azd     Run the installed Azure tool unchanged (raw passthrough)
-    version      Show CLI version information
-    completion   Generate bash, zsh, fish or powershell completion
+    diagnose       Check prerequisites for infrastructure provisioning (read-only)
+    refs           Fetch and verify App and Flow source refs
+    estimate       Look up an approximate, partial monthly Azure retail estimate
+    create-or-use  Create or reuse a named resource group and save it as the azd target
+    provision      Provision infrastructure; manage PostgreSQL dependencies internally
+    validate       Validate Bicep/current settings against Azure without deploying
+    deploy         Deploy the App and Flow workloads to the saved AKS target
+    deprovision    Delete the selected resource group and ALL its resources/data
+    menu, ui       Open the full-screen guided terminal UI (requires a UI build)
+    az / azd       Run the installed Azure tool unchanged (raw passthrough)
+    version        Show CLI version information
+    completion     Generate bash, zsh, fish or powershell completion
 
 ## Global options
     -h, --help            Show help without running checks
     -o, --output FORMAT   text (default); json for reports and version
-    --no-color           Disable color; also honors NO_COLOR
-    --no-progress        Disable Gum animation
-    --verbose            Show detailed progress, reports, and managed change summaries
+    --no-color            Disable color; also honors NO_COLOR
+    --no-progress         Disable Gum animation
+    --verbose             Show detailed progress, reports, and managed change summaries
 
 Diagnose never looks up prices; use estimate explicitly.
 Raw az/azd commands can change or delete resources; no deployment gates apply.
@@ -38,8 +38,8 @@ HELP
       cat <<'HELP'
     Repository defaults and node sizing: config/settings.json
     --location REGION               Application region
-    --postgres-sku-name SKU          PostgreSQL compute SKU
-    --postgres-sku-tier TIER         PostgreSQL compute tier
+    --postgres-sku-name SKU         PostgreSQL compute SKU
+    --postgres-sku-tier TIER        PostgreSQL compute tier
 HELP
       if [[ "$command_name" == provision || "$command_name" == validate ]]; then
         printf '    --ai-location REGION            Independent Foundry/model region\n'
@@ -90,12 +90,14 @@ HELP
   esac
   if [[ "$command_name" == deploy ]]; then
     cat <<'HELP'
-    --check         Inspect workload prerequisites without making changes
+
+## Deploy options
+    --check                      Inspect workload prerequisites without making changes
     --admin-password-file PATH   Use an operator-supplied password file (deploy or reset)
     --reset-admin-password       Reset the deployed App login without redeploying
-    --app-ref REF   Verify an alternate App ref with --check
-    --flow-ref REF  Verify an alternate Flow ref with --check
-    --yes           Confirm billable workload deployment or App password reset without prompting
+    --app-ref REF                Verify an alternate App ref with --check
+    --flow-ref REF               Verify an alternate Flow ref with --check
+    --yes                        Confirm billable workload deployment or App password reset without prompting
 
 Missing App admin credentials are generated on the first rollout and stored in
 Key Vault. Run ./azethel deploy --check before the billable rollout. With no mode flag,
@@ -107,10 +109,18 @@ It does not repair Azure infrastructure prerequisites.
 HELP
   fi
   if [[ "$command_name" == deprovision ]]; then
-    printf '\n    --yes    Confirm deleting ALL resources/data in the selected azd resource group.\n    --purge  Also permanently delete matching soft-deleted azEthel Key Vaults if Azure allows it.\n\nLocal settings are preserved. Azure purge protection cannot be overridden.\n'
+    cat <<'HELP'
+
+## Deprovision options
+    --yes    Confirm deleting ALL resources/data in the selected azd resource group.
+    --purge  Also permanently delete matching soft-deleted azEthel Key Vaults if Azure allows it.
+
+Local settings are preserved. Azure purge protection cannot be overridden.
+HELP
   fi
   case "$command_name" in
     diagnose|refs)
+      if [[ "$command_name" == refs ]]; then printf '\n## Source options\n'; fi
       printf '%s\n' '    --app-ref REF                   App branch, tag or full commit SHA' \
         '    --flow-ref REF                  Flow branch, tag or full commit SHA' ;;
   esac

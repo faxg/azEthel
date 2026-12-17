@@ -182,9 +182,9 @@ provision_confirm_vault_access_repair() {
   local vault=$1 mode=$2
   local prompt="Grant provisioning identity $deployer_id secret access on Key Vault $vault ($mode)?"
   if [[ "$yes" == true ]]; then return 0; fi
-  [[ "$rich" == true && -t 0 ]] ||
+  [[ -n "${AZETHEL_TUI_SOCKET:-}" || ( "$rich" == true && -t 0 ) ]] ||
     die 2 "$prompt Run interactively or rerun with --yes to confirm."
-  gum confirm "$prompt" || exit 130
+  ui_prompt confirm "$prompt" || exit 130
 }
 
 provision_try_fix_vault_access() {
@@ -406,10 +406,11 @@ provision_confirm() {
   local action='Create billable infrastructure'
   [[ "$1" != true ]] || action='Create the resource group and billable infrastructure'
   local prompt="$action in ${env_values[AZURE_RESOURCE_GROUP]} (${env_values[AZURE_SUBSCRIPTION_ID]}; app: ${settings[AZURE_LOCATION]}, AI: ${settings[AZURE_AI_LOCATION]}, models: ${settings[AZURE_AI_EMBEDDING_MODEL_NAME]} (${settings[AZURE_AI_EMBEDDING_SKU_NAME]}/${settings[AZURE_AI_EMBEDDING_CAPACITY]}) and ${settings[AZURE_AI_INFERENCE_MODEL_NAME]} (${settings[AZURE_AI_INFERENCE_SKU_NAME]}/${settings[AZURE_AI_INFERENCE_CAPACITY]}); model usage is metered separately; grant AKS cluster-admin access to $cluster_admin_id ($cluster_admin_source); applications are not deployed)?"
-  [[ "$yes" != true ]] || return 0
-  [[ "$rich" == true && -t 0 ]] ||
+  [[ "$yes" != true && "${confirmed:-false}" != true ]] || return 0
+  [[ -n "${AZETHEL_TUI_SOCKET:-}" || ( "$rich" == true && -t 0 ) ]] ||
     die 2 "$prompt Run interactively or rerun with --yes to confirm."
-  gum confirm "$prompt" || exit 130
+  ui_prompt confirm "$prompt" || exit 130
+  confirmed=true
 }
 
 provision_preflight_issues() {
@@ -577,7 +578,7 @@ provision_deployed() {
 }
 
 command_provision() {
-  local key line region_ok=false ai_region_ok=false reference vault=''
+  local key reference vault='' confirmed=false
   local subscription group group_missing=false postgres=true
   local secret_metadata_checked=false provisioning_principal_type=''
   local -a required_vault_secrets=()
@@ -638,13 +639,9 @@ command_provision() {
     '$value | test("^akvs://[0-9a-fA-F-]{36}/[a-zA-Z0-9-]{3,24}/[a-zA-Z0-9-]+$")' >/dev/null; then
     die 2 "POSTGRES_ADMIN_PASSWORD must be a Key Vault reference, not plaintext. Remove the local value before provisioning."
   fi
-  [[ -r "$root/config/eu-data-boundary-regions.txt" ]] || die 1 "Cannot read the EU region policy."
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    [[ "$line" != "${settings[AZURE_LOCATION]}" || -z "$line" || "$line" == \#* ]] || region_ok=true
-    [[ "$line" != "${settings[AZURE_AI_LOCATION]}" || -z "$line" || "$line" == \#* ]] || ai_region_ok=true
-  done <"$root/config/eu-data-boundary-regions.txt"
-  [[ "$region_ok" == true ]] || die 2 "Select a permitted EU application region with --location."
-  [[ "$ai_region_ok" == true ]] || die 2 "Select a permitted EU AI region with --ai-location."
+  settings_load_eu_regions || die 1 "Cannot read the EU region policy."
+  settings_region_allowed "${settings[AZURE_LOCATION]}" || die 2 "Select a permitted EU application region with --location."
+  settings_region_allowed "${settings[AZURE_AI_LOCATION]}" || die 2 "Select a permitted EU AI region with --ai-location."
   jq -n -L "$root/scripts/filters" \
     --arg aks "${settings[AKS_KUBERNETES_VERSION]}" --arg pg_version "${settings[POSTGRES_VERSION]}" \
     --arg pg_sku "${settings[POSTGRES_SKU_NAME]}" --arg pg_tier "${settings[POSTGRES_SKU_TIER]}" \
@@ -685,11 +682,13 @@ command_provision() {
   provision_timeline_start keyvault 'Check Key Vault access'
   if [[ "$command_name" == provision && -n "${env_values[KEY_VAULT_NAME]:-}" ]]; then
     vault=${env_values[KEY_VAULT_NAME]}
+    local vault_subject='AI provider key'
     required_vault_secrets=(ai-provider-api-key)
     if [[ "$skip_postgres" != true && -z "$reference" ]]; then
       required_vault_secrets+=(postgres-admin-password)
+      vault_subject='Key Vault secret'
     fi
-    provision_read_vault_secret_metadata "$vault" 'AI provider key' "${required_vault_secrets[@]}"
+    provision_read_vault_secret_metadata "$vault" "$vault_subject" "${required_vault_secrets[@]}"
     secret_metadata_checked=true
     provision_timeline_done
   else
@@ -778,6 +777,8 @@ command_provision() {
     if [[ -z "$reference" ]]; then
       vault=${env_values[KEY_VAULT_NAME]-}
       if [[ -z "$vault" ]]; then
+        # PostgreSQL needs an azd Key Vault reference, so deploy the vault and
+        # core infrastructure first before generating and storing the secret.
         provision_timeline_start dependencies 'Deploy network, shared services, identities and AKS'
         provision_set PROVISION_POSTGRES false
         provision_set POSTGRES_ADMIN_PASSWORD ""
@@ -793,13 +794,10 @@ command_provision() {
       provision_timeline_start secret 'Prepare PostgreSQL secret'
       if [[ "$secret_metadata_checked" != true ]]; then
         # New environments cannot check effective vault access until dependencies create the vault.
-        provision_read_vault_secret_metadata "$vault" 'AI provider key' ai-provider-api-key
+        provision_read_vault_secret_metadata "$vault" 'PostgreSQL password' postgres-admin-password ai-provider-api-key
+        secret_metadata_checked=true
       fi
-      if jq -e 'any(.[]; .name == "postgres-admin-password")' "$work/provision-secrets.json" >/dev/null; then
-        jq -e '[.[] | select(.name == "postgres-admin-password")] | length == 1 and .[0].attributes.enabled == true' \
-          "$work/provision-secrets.json" >/dev/null ||
-          die 1 "The existing PostgreSQL secret is disabled or ambiguous; inspect Key Vault before retrying. It was not replaced."
-      else
+      if ! jq -e 'any(.[]; .name == "postgres-admin-password")' "$work/provision-secrets.json" >/dev/null; then
         # The random value is never a shell variable, argument, environment value or log.
         if ! { printf 'Az9!'; openssl rand -base64 48; } | tr -d '\n' >"$work/postgres-password"; then
           die 1 "Could not generate the PostgreSQL credential; no secret was stored."

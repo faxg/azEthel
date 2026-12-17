@@ -62,8 +62,10 @@ create/exec permissions. Workload Identity authorizes vault access, not model ca
 1. Save `AZURE_AI_ACTIVE_KEY` as the other valid selector (`key1` or `key2`)
    in the selected azd environment.
 2. Confirm a `provision` reconcile to synchronize that key to Key Vault.
-3. Wait for CSI synchronization, restart every Flow key consumer, and verify
-   real model calls. CSI does not refresh environment variables or cached clients.
+3. Wait for CSI synchronization, restart all four Flow key-consuming Deployments
+   in namespace `ethel` (`ethelflow`, `embedding`, `reasoning`, `provider-files`),
+   and verify real model calls. CSI does not refresh environment variables or
+   cached clients.
 4. Regenerate the old key only after successful verification.
 
 Keep the old key valid throughout the change. Single-replica restarts can

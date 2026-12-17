@@ -51,8 +51,10 @@ mapfile -t scripts < <(find scripts .devcontainer -type f -name '*.sh' -print | 
 for script_file in "${scripts[@]}"; do bash -n "$script_file"; done
 # Analyze sourced modules together so their shared state is checked in context.
 shellcheck -x azethel tests/run.sh .devcontainer/setup.sh scripts/tui-task.sh scripts/build-tui.sh \
-  scripts/build-portal.sh scripts/portal-prerequisites.sh scripts/portal-deploy.sh
+  scripts/build-portal.sh scripts/portal-prerequisites.sh scripts/portal-deploy.sh scripts/render-foundry-runtime.sh
 if [[ "$run_bootstrap_tests" == true ]]; then
+  python3 -B -c 'import pathlib, sys; [compile(pathlib.Path(p).read_text(encoding="utf-8"), p, "exec") for p in sys.argv[1:]]' \
+    scripts/bootstrap-databases.py scripts/verify-schema.py scripts/smoke-workload.py
   python3 -B tests/bootstrap_databases_test.py
 fi
 for test_file in "${files[@]}"; do

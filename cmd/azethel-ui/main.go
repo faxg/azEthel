@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/term"
@@ -80,11 +81,8 @@ func parsePrompt(args []string) (prompt, error) {
 	for _, arg := range args {
 		label, value := arg, arg
 		if delimiter != "" {
-			for i := 0; i+len(delimiter) <= len(arg); i++ {
-				if arg[i:i+len(delimiter)] == delimiter {
-					label, value = arg[:i], arg[i+len(delimiter):]
-					break
-				}
+			if l, v, ok := strings.Cut(arg, delimiter); ok {
+				label, value = l, v
 			}
 		}
 		p.Choices = append(p.Choices, choice{label, value})
@@ -95,6 +93,8 @@ func parsePrompt(args []string) (prompt, error) {
 	return p, nil
 }
 
+// requestPrompt runs in "--prompt" client mode invoked by Bash's ui_prompt helper:
+// it sends a Gum-compatible prompt over the private Unix socket and prints the answer.
 func requestPrompt(args []string) int {
 	p, err := parsePrompt(args)
 	if err != nil {
@@ -137,7 +137,9 @@ func servePrompts(ctx context.Context, listener net.Listener, send func(tea.Msg)
 			defer stop()
 			var request prompt
 			if err := json.NewDecoder(io.LimitReader(conn, 1<<20)).Decode(&request); err != nil {
-				send(bridgeError{err})
+				if ctx.Err() == nil {
+					send(bridgeError{err})
+				}
 				return
 			}
 			reply := make(chan answer, 1)

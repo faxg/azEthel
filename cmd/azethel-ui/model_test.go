@@ -17,7 +17,7 @@ func TestHeaderShowsVersionWithinTerminalWidth(t *testing.T) {
 	m := newModel("", "", "", true)
 	m.noColor, m.version = true, "0.9.0"
 	for _, width := range []int{20, 45, 80} {
-		header := m.header(width, 24)[0]
+		header := m.header(width)[0]
 		if !strings.Contains(header, "azEthel 0.9.0") || ansi.StringWidth(header) > width {
 			t.Fatalf("unexpected header at width %d: %q", width, header)
 		}
@@ -396,5 +396,23 @@ func TestColorAndCompactLogoPreserveNoColor(t *testing.T) {
 	if strings.Contains(view, "\x1b") || !strings.Contains(view, "azEthel") ||
 		!strings.Contains(view, "Env: dev") || !strings.Contains(view, "AI: west") {
 		t.Fatal("compact no-color view lost its logo or settings")
+	}
+}
+
+func TestInputFormBoundsPasteAndIgnoresArrowNavigation(t *testing.T) {
+	m := newModel("", "", "", true)
+	var accepted string
+	m.openForm(prompt{Kind: "input", Title: "Resource group"}, func(v string) tea.Cmd {
+		accepted = v
+		return nil
+	}, func() {})
+	m.Update(key(tea.KeyDown))
+	if m.formCursor != 0 {
+		t.Fatalf("down arrow corrupted input formCursor: %d", m.formCursor)
+	}
+	m.Update(tea.KeyPressMsg{Text: "rg-\n\t" + strings.Repeat("a", 300)})
+	m.Update(key(tea.KeyEnter))
+	if len(accepted) != 256 || strings.ContainsAny(accepted, "\n\t") || !strings.HasPrefix(accepted, "rg-aaa") {
+		t.Fatalf("input paste was not bounded or sanitized: len=%d prefix=%q", len(accepted), accepted[:min(10, len(accepted))])
 	}
 }

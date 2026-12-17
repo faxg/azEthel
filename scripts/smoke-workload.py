@@ -57,7 +57,10 @@ def main():
         if not host or not endpoint.startswith("https://"):
             raise ValueError("Invalid Foundry endpoint.")
         addresses = {address[4][0] for address in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
-        if not addresses or any(not ipaddress.ip_address(address).is_private for address in addresses):
+        if not addresses or any(
+            not ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified
+            for ip in (ipaddress.ip_address(address) for address in addresses)
+        ):
             raise ValueError("Foundry did not resolve only to private addresses.")
 
         stage = "Foundry embeddings"

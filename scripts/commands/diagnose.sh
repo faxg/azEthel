@@ -5,18 +5,7 @@
 # These filters emit only fixed descriptions and validated numeric quantities,
 # never tool output, IDs, secret values or command arguments.
 diagnose_checks() {
-  local name=$1 expression=$2
-  shift 2
-  if ! jq -rs -L "$root/scripts/filters" \
-    "include \"checks\"; (if length == 1 then .[0] else null end) | $expression | [.name, .status, .detail] | @tsv" "$@" \
-    >"$work/diagnose-checks.tsv" 2>/dev/null; then
-    report_add "$name" UNKNOWN "The response could not be interpreted; inspect the tool directly."
-    return
-  fi
-  local check_name status detail
-  while IFS=$'\t' read -r check_name status detail; do
-    report_add "$check_name" "$status" "$detail"
-  done <"$work/diagnose-checks.tsv"
+  preflight_eval_checks report_add "$@"
 }
 
 diagnose_azure_query() {
@@ -84,24 +73,25 @@ diagnose_preview() {
 }
 
 diagnose_regions() {
-  local policy="$root/config/eu-data-boundary-regions.txt"
-  local region=${settings[AZURE_LOCATION]} line allowed=false
-  if [[ ! -r $policy || ! -f $policy ]]; then
+  local region=${settings[AZURE_LOCATION]} ai_region=${settings[AZURE_AI_LOCATION]}
+  if ! settings_load_eu_regions; then
     report_add regions FAIL "The checked-in EU region policy cannot be read."
     return
   fi
-  while IFS= read -r line || [[ -n $line ]]; do
-    line=${line#"${line%%[![:space:]]*}"}
-    line=${line%"${line##*[![:space:]]}"}
-    [[ -n $line && $line != \#* && $line == "$region" ]] && allowed=true
-  done <"$policy"
   if [[ -z $region ]]; then
     report_add "application region" UNKNOWN "Select a region explicitly."
-  elif [[ $allowed == true ]]; then
+  elif settings_region_allowed "$region"; then
     report_add "application region" PASS "The selected region is in the EU policy; service availability is not established."
     diagnose_location=$region
   else
     report_add "application region" FAIL "The selected region is not in the checked-in EU policy."
+  fi
+  if [[ -z $ai_region ]]; then
+    report_add "AI region" UNKNOWN "Select an AI region explicitly."
+  elif settings_region_allowed "$ai_region"; then
+    report_add "AI region" PASS "The selected AI region is in the EU policy; model availability and processing residency are not established."
+  else
+    report_add "AI region" FAIL "The selected AI region is not in the checked-in EU policy."
   fi
 }
 
@@ -264,7 +254,9 @@ command_diagnose() {
     report_add project FAIL "One or more required deployment files are missing or unreadable."
   fi
   diagnose_regions
-  # A potential plaintext password must not appear in jq's process arguments.
+  # Pass the potential secret via process substitution so it never enters jq argv.
+  # PROVISION_POSTGRES is internal (controlled via --skip-postgres), so phase is
+  # fixed to "true" here and AI mode/compatibility are filtered out of diagnose.
   diagnose_checks configuration \
     '{aks: $aks, pg_version: $pg_version, pg_sku: $pg_sku, pg_tier: $pg_tier, ai_mode: $ai_mode, phase: "true", secret: $secret} |
      configuration_checks | select(.name != "AI model compatibility" and .name != "AI mode") |

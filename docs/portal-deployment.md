@@ -93,7 +93,8 @@ Reusing the App vault secret preserves its password and application data.
    `akvs://<subscription>/<vault>/ethelapp-admin-password`, never plaintext.
 4. Before `provision`, restore the deployment's regions and platform settings
    and set `PROVISION_POSTGRES=true`; current CLI defaults may differ.
-5. Run `deploy --check` before any separately confirmed workload change.
+5. Run `./azethel validate --deployed` and `./azethel deploy --check` before any
+   separately confirmed change.
 
 ## Cleanup
 

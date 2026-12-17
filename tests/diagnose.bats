@@ -275,11 +275,19 @@ PROVISION_POSTGRES="false"'
   run "$CLI" diagnose --output json
   assert_not_ready
   assert_check "application region" FAIL
+  assert_check "AI region" FAIL
   assert_check "AKS Kubernetes version" FAIL
   assert_check "PostgreSQL version" FAIL
   assert_check "PostgreSQL SKU selection" FAIL
   assert_check "PostgreSQL SKU tier" FAIL
   ! printf '%s\n' "$output" | jq -r '.checks[].detail' | grep -q SENSITIVE
+
+  select_azure_targets
+  run "$CLI" diagnose --ai-location eastus --output json
+  assert_not_ready
+  assert_check "application region" PASS
+  assert_check "AI region" FAIL
+  assert_check "online checks" UNKNOWN
 }
 
 @test "[heavy] PostgreSQL defaults to an internally managed secret and rejects plaintext credentials" {

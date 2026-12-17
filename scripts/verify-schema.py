@@ -10,6 +10,9 @@ from alembic.script import ScriptDirectory
 
 
 def main():
+    if len(sys.argv) != 2:
+        print("Usage: verify-schema.py <alembic.ini>", file=sys.stderr)
+        return 2
     try:
         heads = set(ScriptDirectory.from_config(Config(sys.argv[1])).get_heads())
         with psycopg.connect(Path("/mnt/credentials/database-url").read_text().strip(), connect_timeout=10) as connection:

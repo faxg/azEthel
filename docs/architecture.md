@@ -99,11 +99,13 @@ repair requires `--fix-key-vault-access`. See
 
 ### Compute and sizing
 
-App and Flow use one replica per process on a static application NodePool.
-[Shared settings](../config/settings.json) define node sizing and replacement
-headroom. Change the node SKU, vCPU count, and retail meter together.
-AKS-managed system and surge nodes are separate and billable; do not remove
-them to reduce costs. Verify quota, allocation, and workload capacity separately.
+App and Flow use one replica per process on a static Karpenter `NodePool`
+(`ethel-application`, defaulting to 1 `Standard_D4als_v6` node with a maximum
+of 2 nodes for replacement headroom). [Shared settings](../config/settings.json)
+define node sizing and replacement headroom. Change the node SKU, vCPU count,
+and retail meter together. AKS-managed system and surge nodes are separate and
+billable; do not remove them to reduce costs. Verify quota, allocation, and
+workload capacity separately.
 
 ## Control plane and ownership
 
@@ -113,7 +115,19 @@ them to reduce costs. Verify quota, allocation, and workload capacity separately
 | Guided terminal | [Bubble Tea UI](../cmd/azethel-ui/) delegates to [Bash tasks](../scripts/tui-task.sh) through a local Unix-socket prompt bridge |
 | Infrastructure | [azd configuration](../azure.yaml), [Bicep](../infra/main.bicep) and guarded `provision`; azd itself is infrastructure-only |
 | Application release | [Release orchestration](../scripts/deploy-release.sh), rendered workloads and [Kustomize base](../k8s/base/); do not apply the base as an application release |
-| Configuration and source | [Shared defaults](../config/settings.json), selected azd environment and [reviewed source contracts](../config/sources.json) |
+| Configuration and source | [Shared defaults](../config/settings.json), [EU region allowlist](../config/eu-data-boundary-regions.txt), selected azd environment and [reviewed source contracts](../config/sources.json) |
+
+### Repository layout
+
+| Path | Role |
+|---|---|
+| [azethel](../azethel) | Main shell CLI entrypoint (Bash 4.4+) and raw `az`/`azd` passthrough |
+| [config/](../config/) | Shared non-secret defaults (`settings.json`), pinned upstream contracts (`sources.json`), and EU region policy |
+| [scripts/](../scripts/) | Core CLI runtime, command modules (`commands/`), `jq` rules (`filters/`), deploy/Portal helpers, and Python AKS Job scripts |
+| [cmd/azethel-ui/](../cmd/azethel-ui/) | Full-screen Bubble Tea TUI (`./azethel menu`) bridging prompts back to Bash |
+| [infra/](../infra/) | Foundation Bicep (`main.bicep`, `modules/`) and Deploy to Azure Portal wrapper (`portal/`) |
+| [k8s/](../k8s/) | Static `ethel` namespace/NodePool Kustomize base and Foundry/HTTPS render templates |
+| [tests/](../tests/) | ShellCheck/Bats/Python/Go test runner (`run.sh`) and offline test suites |
 
 The Bash CLI owns Azure operations and configuration; the Bubble Tea menu
 delegates to it. Targets and outputs belong to the selected azd environment.
@@ -148,6 +162,20 @@ terminal UI with `bash scripts/build-tui.sh` (Go 1.26+).
 
 ### CLI modes, options, and automation
 
+| Command | Impact | Purpose |
+|---|---|---|
+| `diagnose` | Read-only | Check local tools, EU application and AI regions, source pins, Azure quotas/SKUs, and what-if preview |
+| `refs` | Read-only | Fetch and verify pinned (or `--app-ref`/`--flow-ref`) EthelApp and EthelFlow source contracts |
+| `estimate` | Read-only | Look up an approximate, partial monthly USD Azure retail estimate |
+| `validate` | Read-only (saves missing target only on interactive confirmation) | Validate Bicep parameters against Azure; `--deployed` verifies live foundation resources |
+| `create-or-use <group>` | Creates named group only on confirmation | Create or reuse a resource group and save it as the `azd` target |
+| `provision` | **Billable** (confirms first) | Provision AKS, Foundry, Key Vault, ACR, Storage, and optional PostgreSQL (`--skip-postgres`) |
+| `deploy --check` | Read-only | Verify saved foundation outputs, secret metadata, AKS Gateway/domain readiness, and source pins |
+| `deploy` | **Billable** (confirms first) | Build pinned images, prepare databases/credentials, roll out App and Flow, and publish HTTPS (`--reset-admin-password` resets login only) |
+| `deprovision` | **Destructive** (typed group name) | Delete the entire selected resource group and all its data (`--purge` removes eligible soft-deleted vaults) |
+| `menu` / `ui` | Interactive | Full-screen guided terminal UI wrapping the commands above |
+| `az ...` / `azd ...` | Unchecked passthrough | Run the installed Azure tool unchanged without azEthel gates |
+
 - **Guided terminal UI (`menu`, alias `ui`):** steps through sign-in, targets,
   regions, checks, cost estimates, provisioning, and workload deployment.
   Provisioning requires readiness to pass in the same session; provisioning and
@@ -155,14 +183,16 @@ terminal UI with `bash scripts/build-tui.sh` (Go 1.26+).
   cancel or go back, and `q` to quit when idle. Results are session-local;
   confirmed settings persist.
 - **Infrastructure options:** `--skip-postgres` omits PostgreSQL (and never
-  deletes an existing server). `diagnose --managed-domain` adds a
-  preview-registration check; `validate` compiles Bicep with an inert password
-  and can select/save missing targets after confirmation; `validate --deployed`
-  checks resource existence and provisioning state, not workloads or full drift.
-  `create-or-use <group>` applies `--location` only when creating a new group.
+  deletes an existing server). `diagnose` validates both `--location` and
+  `--ai-location` against [config/eu-data-boundary-regions.txt](../config/eu-data-boundary-regions.txt);
+  `diagnose --managed-domain` adds a preview-registration check. `validate`
+  compiles Bicep with an inert password and can select/save missing targets
+  after confirmation; `validate --deployed` checks resource existence and
+  provisioning state, not workloads or full drift. `create-or-use <group>`
+  applies `--location` only when creating a new group.
   `provision --create-resource-group` reuses an existing saved group or chooses
-  a fresh name after confirming absence (failed creation retains the pending
-  target for retry).
+  a fresh `rg-<prefix>-<unique>` name after confirming absence (failed creation
+  retains the pending target for retry).
 - **Cost estimates:** `estimate` reports **partial USD retail costs**,
   including PostgreSQL even when inspecting an infrastructure-only setup. AI
   usage, extra/surge nodes, Gateway, networking, and other usage charges are
@@ -223,7 +253,7 @@ Go 1.26+. These checks do not provision resources:
 bash tests/run.sh                       # lint and fast tests
 bash tests/run.sh tests/deploy.bats     # deploy checks, including bootstrap unit tests
 bash tests/run.sh tests/terminal.bats   # focused Go build/tests and terminal checks
-bicep build infra/main.bicep --stdout >/dev/null
+az bicep build --file infra/main.bicep --stdout >/dev/null
 kubectl kustomize k8s/base >/dev/null
 ```
 

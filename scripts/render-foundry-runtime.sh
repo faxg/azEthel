@@ -42,6 +42,7 @@ declare -A values=()
 while IFS= read -r line || [[ -n "$line" ]]; do
   key=${line%%=*}
   value=${line#*=}
+  value=${value%$'\r'}
   if [[ "$value" == \"* ]]; then
     value=$(printf '%s\n' "$value" | jq -er 'if type == "string" then . else error("expected string") end') || {
       printf 'Invalid %s in azd environment %s; no Kubernetes resources were rendered.\n' "$key" "$environment" >&2

@@ -77,8 +77,11 @@ with guided prompts, or follow the steps below from the repository root.
 ### 1. Sign in and select a target
 
 Sign in to Azure CLI and `azd` with the same account and tenant, then create or
-reuse a dedicated resource group (replace `rg-my-ethel` with your own name;
-defaults to `swedencentral` from [config/settings.json](config/settings.json)):
+reuse a dedicated resource group (replace `rg-my-ethel` with your own name).
+`create-or-use` prompts interactively to choose or create an `azd` environment,
+confirm the target, and save it. Application (`--location`) and AI
+(`--ai-location`) regions independently default to `swedencentral` from
+[config/settings.json](config/settings.json):
 
 ```bash
 ./azethel az login --use-device-code
@@ -88,8 +91,9 @@ defaults to `swedencentral` from [config/settings.json](config/settings.json)):
 
 ### 2. Run read-only checks
 
-Verify prerequisites, Bicep validation, and partial monthly retail costs without
-changing Azure resources. Stop if a check reports `FAIL` or `UNKNOWN`:
+Verify prerequisites, source pins, regional quotas, Bicep validation, and
+approximate partial monthly retail costs without changing Azure resources. Stop
+if a check reports `FAIL` or `UNKNOWN`:
 
 ```bash
 ./azethel diagnose
@@ -99,8 +103,9 @@ changing Azure resources. Stop if a check reports `FAIL` or `UNKNOWN`:
 
 ### 3. Provision infrastructure *(billable)*
 
-Review the target and confirm interactively to provision AKS, private
-PostgreSQL, Blob Storage, Key Vault, ACR, and Microsoft Foundry:
+Review the target, regions, models, and AKS admin recipient, then confirm
+interactively to provision AKS, private PostgreSQL, Blob Storage, Key Vault,
+ACR, and Microsoft Foundry (application workloads are not deployed here):
 
 ```bash
 ./azethel provision
@@ -126,22 +131,23 @@ document retrieval.
 ### 5. Tear down *(destructive)*
 
 Delete the **entire selected resource group** and all of its data after typing
-the group name to confirm:
+the group name to confirm (add `--purge` to permanently remove eligible
+soft-deleted azEthel Key Vaults; see [Teardown](docs/architecture.md#teardown)):
 
 ```bash
 ./azethel deprovision
 ```
 
-Run `./azethel --help` for all commands and flags, or see
-[Architecture](docs/architecture.md#local-environment-and-prerequisites) for
-local (non-container) setup, options, automation, and testing.
+Run `./azethel --help` (or `./azethel <command> --help`) for all commands and
+flags, or see [Architecture](docs/architecture.md#local-environment-and-prerequisites)
+for local (non-container) setup, options, automation, and testing.
 
 ## Documentation
 
 | Guide | Covers |
 |---|---|
-| [Architecture](docs/architecture.md) | Topology, networking, identities, CLI options, local setup, and validation |
+| [Architecture](docs/architecture.md) | Topology, networking, identities, repository layout, CLI reference, and validation |
 | [Portal deployment](docs/portal-deployment.md) | Deploy to Azure form, permissions, recovery, and template maintenance |
 | [Workload runbook](docs/workload-runbook.md) | Prerequisites, releases, admin credentials, recovery, and acceptance |
 | [Foundry integration](docs/foundry-integration.md) | Model deployments, private endpoint, and key rotation |
-| [Shared defaults](config/settings.json) & [Source pins](config/sources.json) | Default regions, sizing, and reviewed upstream refs |
+| [Shared defaults](config/settings.json), [Source pins](config/sources.json) & [EU regions](config/eu-data-boundary-regions.txt) | Default regions, sizing, EU allowlist, and reviewed upstream refs |

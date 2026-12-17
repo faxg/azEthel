@@ -943,6 +943,16 @@ SCRIPT
   [ "$status" -eq 2 ]
   [[ "$output" == *'One or more required Azure resource providers are not registered'* ]]
   ! grep -Eq '^azd env set|^azd provision|^az deployment|^az provider register' "$TOOL_LOG"
+
+  setup_target_prompts
+  export CONFIRM_TARGETS=true
+  : >"$PROMPT_LOG"
+  : >"$TOOL_LOG"
+  run env TERM=xterm-256color script -qec '"$CLI" provision --skip-postgres --no-progress' /dev/null
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^confirm ' "$TOOL_LOG")" -eq 1 ]
+  [ "$(wc -l <"$PROMPT_LOG")" -eq 1 ]
+  grep -q '^Create billable infrastructure ' "$PROMPT_LOG"
 }
 
 @test "unverifiable PolicyInsights metadata and query failures never start deployment" {

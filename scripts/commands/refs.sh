@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 source_resolve() {
-  local index=$1 name url ref expected selected=false file marker content candidate resolved row_hash row_ref
+  local index=$1 name url ref expected selected=false file marker content candidate resolved row_ref
   local -a candidates=() matches=()
   SOURCE_ERROR=''
   SOURCE_COMMIT=''

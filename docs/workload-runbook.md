@@ -107,10 +107,12 @@ The CLI does not configure OIDC.
 1. Verify the environment, cluster, and failing stage. Inspect logs without
    sharing secrets or native tokens. Do not rerun `provision`, rotate
    credentials, or delete the namespace to bypass a workload failure.
-2. Check Jobs, Job-owned pods, and ACR Tasks. Wait until all writes stop.
-   An interrupted client does not stop these operations.
-3. Inspect `azethel-release-lock` in `ethel`: confirm its owner, UID, and
-   resource version. Reconcile database and Key Vault state.
+2. Check Jobs, Job-owned pods (`kubectl -n ethel get jobs,pods`), and ACR Tasks.
+   Wait until all writes stop. An interrupted client does not stop these
+   operations.
+3. Inspect `azethel-release-lock` in `ethel`
+   (`kubectl -n ethel get configmap azethel-release-lock -o yaml`): confirm its
+   owner, UID, and resource version. Reconcile database and Key Vault state.
 4. Remove **only a verified stale lock**, with UID and resource-version
    preconditions. If its status is uncertain, leave it in place.
 5. Fix the cause, rerun preflight, and confirm the original operation on the

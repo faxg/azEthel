@@ -2,7 +2,21 @@
 
 completion() {
   local commands='diagnose refs estimate create-or-use validate provision deploy deprovision menu ui az azd version completion'
-  local options="--help --output --no-color --no-progress --verbose $(cli_all_command_options | tr '\n' ' ')"
+  local -A seen=()
+  local -a unique_options=() line=()
+  local opt
+  for opt in --help --output --no-color --no-progress --verbose; do
+    seen[$opt]=1
+    unique_options+=("$opt")
+  done
+  while IFS=' ' read -r -a line; do
+    for opt in "${line[@]}"; do
+      [[ -n "$opt" && -z ${seen[$opt]+present} ]] || continue
+      seen[$opt]=1
+      unique_options+=("$opt")
+    done
+  done < <(cli_all_command_options)
+  local options="${unique_options[*]}"
   case "$1" in
     bash)
       # shellcheck disable=SC2016

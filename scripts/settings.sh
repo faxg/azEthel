@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+# Load repository defaults (DEFAULT_*) and shared platform sizing from
+# config/settings.json. Invalid shared settings abort before reading azd.
 settings_defaults_load() {
   declare -gA setting_defaults=() platform_settings=()
   local key raw
@@ -14,6 +16,34 @@ settings_defaults_load() {
       setting_defaults[$key]=$raw
     else platform_settings[$key]=$raw; fi
   done <"$work/platform-settings.records"
+}
+
+# Populate the global `eu_regions` array from the checked-in EU policy file.
+# Returns 1 if the file cannot be read, contains invalid entries, or is empty.
+settings_load_eu_regions() {
+  local policy="$root/config/eu-data-boundary-regions.txt" line
+  eu_regions=()
+  if [[ ! -f "$policy" || ! -r "$policy" ]]; then
+    return 1
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line=${line%$'\r'}
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    [[ -n "$line" && "$line" != \#* ]] || continue
+    [[ "$line" =~ ^[a-z0-9]+$ ]] || return 1
+    eu_regions+=("$line")
+  done <"$policy"
+  (( ${#eu_regions[@]} > 0 ))
+}
+
+settings_region_allowed() {
+  local target=$1 region
+  [[ -n "$target" ]] || return 1
+  for region in "${eu_regions[@]}"; do
+    [[ "$region" != "$target" ]] || return 0
+  done
+  return 1
 }
 
 settings_environments_load() {

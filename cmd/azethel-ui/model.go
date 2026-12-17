@@ -18,6 +18,8 @@ type task struct {
 	id, title string
 }
 
+var tenantPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*$`)
+
 var tasks = []task{
 	{"login", "Sign in to Azure"},
 	{"targets", "Select Azure targets"},
@@ -195,7 +197,7 @@ func (m *model) beginLogin() tea.Cmd {
 			m.loginMethod = method
 			m.openForm(prompt{Kind: "input", Title: "Tenant ID or domain (optional; blank uses the native default)"},
 				func(tenant string) tea.Cmd {
-					if tenant != "" && !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*$`).MatchString(tenant) {
+					if tenant != "" && !tenantPattern.MatchString(tenant) {
 						m.finish(doneMsg{err: fmt.Errorf("enter a tenant ID or domain, not a URL or command")})
 						return nil
 					}
@@ -237,7 +239,10 @@ func (m *model) finish(result doneMsg) {
 	}
 	if result.err != nil {
 		m.outcome = "Needs attention"
-		m.content += "\nCommand result: " + clean(result.err.Error())
+		if m.content != "" {
+			m.content += "\n"
+		}
+		m.content += "Command result: " + clean(result.err.Error())
 		for i := range m.timeline {
 			if m.timeline[i].status == "running" {
 				m.timeline[i].status = "failed"
@@ -421,9 +426,13 @@ func (m *model) updateForm(msg tea.KeyPressMsg) tea.Cmd {
 		m.form = nil
 		abort()
 	case "up":
-		m.formCursor = max(0, m.formCursor-1)
+		if m.form.Kind != "input" {
+			m.formCursor = max(0, m.formCursor-1)
+		}
 	case "down":
-		m.formCursor = min(len(m.form.Choices)-1, m.formCursor+1)
+		if m.form.Kind != "input" && len(m.form.Choices) > 0 {
+			m.formCursor = min(len(m.form.Choices)-1, m.formCursor+1)
+		}
 	case "backspace":
 		if len(m.input) > 0 {
 			m.input = m.input[:len(m.input)-1]
@@ -440,7 +449,13 @@ func (m *model) updateForm(msg tea.KeyPressMsg) tea.Cmd {
 		return accept(value)
 	default:
 		if m.form.Kind == "input" && len(m.input) < 256 {
-			m.input = append(m.input, []rune(clean(msg.Text))...)
+			// Single-line inputs strip newlines and tabs and strictly enforce the 256-rune cap on paste.
+			text := strings.NewReplacer("\n", "", "\t", "").Replace(clean(msg.Text))
+			runes := []rune(text)
+			if remaining := 256 - len(m.input); len(runes) > remaining {
+				runes = runes[:remaining]
+			}
+			m.input = append(m.input, runes...)
 		}
 	}
 	return nil
@@ -462,7 +477,7 @@ func (m *model) color(code, s string) string {
 
 func (m *model) View() tea.View {
 	width, height := max(1, m.width), max(1, m.height)
-	header := m.header(width, height)
+	header := m.header(width)
 	if m.busy && m.form == nil && height >= 14 && width >= 24 {
 		if m.noColor {
 			header = append(header, "https://portal.azure.com")
@@ -470,6 +485,7 @@ func (m *model) View() tea.View {
 			header = append(header, "\x1b]8;;https://portal.azure.com/#browse/resourcegroups\x1b\\Azure portal\x1b]8;;\x1b\\")
 		}
 	}
+	// Reserve 4 rows for screen title + divider + footer + status line.
 	bodyHeight := max(1, height-len(header)-4)
 	var body strings.Builder
 	title := "Home"
@@ -593,35 +609,7 @@ func (m *model) View() tea.View {
 		visible = append(visible, "")
 	}
 	for i, line := range visible {
-		switch {
-		case strings.HasPrefix(line, "> "):
-			visible[i] = m.color("1;96;48;5;236", line)
-		case strings.HasPrefix(line, "│") && strings.Contains(line, m.timelineActiveMarker()):
-			visible[i] = m.color("1;96", line)
-		case strings.HasPrefix(line, "│") && strings.Contains(line, "✓"):
-			visible[i] = m.color("1;92", line)
-		case strings.HasPrefix(line, "│") && strings.Contains(line, "✕"):
-			visible[i] = m.color("1;91", line)
-		case strings.HasPrefix(line, "│"):
-			visible[i] = m.color("2", line)
-		case (strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "` ")) && strings.Contains(line, "[>]"):
-			visible[i] = m.color("1;96", line)
-		case (strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "` ")) && strings.Contains(line, "[+]"):
-			visible[i] = m.color("1;92", line)
-		case (strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "` ")) && strings.Contains(line, "[!]"):
-			visible[i] = m.color("1;91", line)
-		case (strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "` ")) && strings.Contains(line, "[-]"):
-			visible[i] = m.color("2", line)
-		case strings.HasPrefix(line, "PASS"), strings.Contains(line, "[Completed]"):
-			visible[i] = m.color("1;92", line)
-		case strings.HasPrefix(line, "FAIL"), strings.HasPrefix(line, "Needs attention"), strings.Contains(line, "[Needs attention]"):
-			visible[i] = m.color("1;91", line)
-		case strings.HasPrefix(line, "UNKNOWN"), strings.HasPrefix(line, "Blocked"):
-			visible[i] = m.color("1;93", line)
-		case strings.HasPrefix(line, "Running"), strings.HasPrefix(line, "| Running"),
-			strings.HasPrefix(line, "/ Running"), strings.HasPrefix(line, "- Running"), strings.HasPrefix(line, "\\ Running"):
-			visible[i] = m.color("1;95", line)
-		}
+		visible[i] = m.styleLine(line)
 	}
 	header = append(header, m.color("1;95", ansi.Truncate(title, width, "")))
 	status := fmt.Sprintf("Workload status: not verified | %d/%d", m.completed(), len(tasks))
@@ -707,7 +695,41 @@ func (m *model) timelineActiveMarker() string {
 	return []string{"◐", "◓", "◑", "◒"}[m.frame%4]
 }
 
-func (m *model) header(width, height int) []string {
+func (m *model) styleLine(line string) string {
+	switch {
+	case strings.HasPrefix(line, "> "):
+		return m.color("1;96;48;5;236", line)
+	case strings.HasPrefix(line, "│") && strings.Contains(line, m.timelineActiveMarker()):
+		return m.color("1;96", line)
+	case strings.HasPrefix(line, "│") && strings.Contains(line, "✓"):
+		return m.color("1;92", line)
+	case strings.HasPrefix(line, "│") && strings.Contains(line, "✕"):
+		return m.color("1;91", line)
+	case strings.HasPrefix(line, "│"):
+		return m.color("2", line)
+	case (strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "` ")) && strings.Contains(line, "[>]"):
+		return m.color("1;96", line)
+	case (strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "` ")) && strings.Contains(line, "[+]"):
+		return m.color("1;92", line)
+	case (strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "` ")) && strings.Contains(line, "[!]"):
+		return m.color("1;91", line)
+	case (strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "` ")) && strings.Contains(line, "[-]"):
+		return m.color("2", line)
+	case strings.HasPrefix(line, "PASS"), strings.Contains(line, "[Completed]"):
+		return m.color("1;92", line)
+	case strings.HasPrefix(line, "FAIL"), strings.HasPrefix(line, "Needs attention"), strings.Contains(line, "[Needs attention]"):
+		return m.color("1;91", line)
+	case strings.HasPrefix(line, "UNKNOWN"), strings.HasPrefix(line, "Blocked"):
+		return m.color("1;93", line)
+	case strings.HasPrefix(line, "Running"), strings.HasPrefix(line, "| Running"),
+		strings.HasPrefix(line, "/ Running"), strings.HasPrefix(line, "- Running"), strings.HasPrefix(line, "\\ Running"):
+		return m.color("1;95", line)
+	default:
+		return line
+	}
+}
+
+func (m *model) header(width int) []string {
 	var lines []string
 	title := "azEthel"
 	if m.version != "" {

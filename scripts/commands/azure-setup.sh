@@ -33,39 +33,19 @@ ui_azure_login() {
 }
 
 ui_choose_region() {
-  local title=$1 preferred=$2 line selected found=false
-  local -a regions=()
-  if [[ ! -r "$root/config/eu-data-boundary-regions.txt" ]]; then
+  local title=$1 preferred=$2 selected
+  if ! settings_load_eu_regions; then
     printf 'Error: cannot read the EU region policy.\n' >&2
     return 1
   fi
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    line=${line#"${line%%[![:space:]]*}"}
-    line=${line%"${line##*[![:space:]]}"}
-    [[ -n "$line" && "$line" != \#* ]] || continue
-    if [[ ! "$line" =~ ^[a-z0-9]+$ ]]; then
-      printf 'Error: the EU region policy contains an invalid entry.\n' >&2
-      return 1
-    fi
-    regions+=("$line")
-    [[ "$line" != "$preferred" ]] || found=true
-  done <"$root/config/eu-data-boundary-regions.txt"
-  if (( ${#regions[@]} == 0 )); then
-    printf 'Error: the EU region policy has no regions.\n' >&2
-    return 1
-  fi
-  if [[ "$found" != true ]]; then
+  if ! settings_region_allowed "$preferred"; then
     printf 'The suggested region is not in the EU policy; select an allowed region.\n' >&2
-    preferred=${regions[0]}
+    preferred=${eu_regions[0]}
   fi
-  if ! selected=$(ui_prompt choose --header "$title" --selected "$preferred" -- "${regions[@]}" Back); then return 130; fi
-  if [[ "$selected" != Back ]]; then
-    found=false
-    for line in "${regions[@]}"; do [[ "$line" != "$selected" ]] || found=true; done
-    if [[ "$found" != true ]]; then
-      printf 'Error: the selected region is not in the EU policy.\n' >&2
-      return 1
-    fi
+  if ! selected=$(ui_prompt choose --header "$title" --selected "$preferred" -- "${eu_regions[@]}" Back); then return 130; fi
+  if [[ "$selected" != Back ]] && ! settings_region_allowed "$selected"; then
+    printf 'Error: the selected region is not in the EU policy.\n' >&2
+    return 1
   fi
   printf '%s\n' "$selected"
 }
@@ -285,7 +265,7 @@ ui_azure_targets() {
   if [[ "$create_group" == true ]]; then
     if [[ "$mode" == named && ( "$yes" == true || ${overrides[AZURE_LOCATION]+present} ) ]]; then
       group_region=$preferred_region
-      [[ "$group_region" =~ ^[a-z0-9]+$ ]] && grep -Fxq -- "$group_region" "$root/config/eu-data-boundary-regions.txt" ||
+      settings_load_eu_regions && settings_region_allowed "$group_region" ||
         die 2 "Select a permitted EU resource group region with --location. No targets were changed."
     else
       group_region=$(ui_choose_region 'Resource group region (EU policy)' "$preferred_region") || return

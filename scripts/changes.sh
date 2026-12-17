@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Records managed CLI mutations and what-if predictions to private JSONL logs
+# under .azure/changes/ without logging secret values or raw passthrough calls.
 
 changes_classify() {
   change_action='' change_scope=azure

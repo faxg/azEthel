@@ -94,6 +94,10 @@ func clean(s string) string {
 	}, ansi.Strip(s))
 }
 
+// eventWriter decodes the line-delimited stdout/stderr protocol emitted by Bash
+// tasks when AZETHEL_TUI_SOCKET is set:
+//   - "AZETHEL_TIMELINE\t<action>\t<id>\t<label>" updates the provision timeline.
+//   - "AZETHEL_PROGRESS\t<message>" surfaces concise step progress as a log line.
 type eventWriter struct {
 	mu      sync.Mutex
 	pending string
