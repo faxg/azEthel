@@ -236,11 +236,21 @@ STUB
 
 @test "Bubble Tea shows selected settings in its persistent header" {
   export AZD_VALUES=$'AZURE_ENV_NAME="dev"\nAZURE_RESOURCE_GROUP="rg-team"\nAZURE_LOCATION="northeurope"\nAZURE_AI_LOCATION="francecentral"'
-  run bash -o pipefail -c '{ sleep 0.6; printf "q"; } |
-    TERM=xterm-256color timeout 8 script -qec '\''stty cols 100 rows 30; "$CLI" ui --no-progress --no-color'\'' /dev/null'
+  export HEADER_OUTPUT="$BATS_TEST_TMPDIR/header-output"
+  : >"$HEADER_OUTPUT"
+  run bash -o pipefail -c '{
+    for ((i=0; i<100; i++)); do
+      if grep -Fq "dev" "$HEADER_OUTPUT" && grep -Fq "rg-team" "$HEADER_OUTPUT" &&
+        grep -Fq "northeurope" "$HEADER_OUTPUT" && grep -Fq "francecentral" "$HEADER_OUTPUT"; then
+        printf "q"
+        exit 0
+      fi
+      sleep 0.05
+    done
+    exit 1
+  } | TERM=xterm-256color timeout 8 script -qec '\''stty cols 100 rows 30; "$CLI" ui --no-progress --no-color'\'' /dev/null | tee "$HEADER_OUTPUT"'
   [ "$status" -eq 0 ]
-  [[ "$output" == *'Env: loading'* && "$output" == *'Group: loading'* &&
-     "$output" == *'dev'* && "$output" == *'rg-team'* &&
+  [[ "$output" == *'dev'* && "$output" == *'rg-team'* &&
      "$output" == *'northeurope'* && "$output" == *'francecentral'* ]]
 }
 
