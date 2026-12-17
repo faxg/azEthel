@@ -35,7 +35,7 @@ assert_all_unknown() {
     (.cost.items[] | select(.name == "ACR Basic registry") | .monthly_usd == "7.60") and
     (.cost.items[] | select(.name | startswith("App node")) | .monthly_usd == "306.60")' <<<"$output"
   [ "$(wc -l <"$PRICING_LOG")" -eq 7 ]
-  grep -Fq "armSkuName%20eq%20'Standard_D4als_v6'" "$PRICING_LOG"
+  grep -Fq 'armSkuName%20eq%20%27Standard_D4als_v6%27' "$PRICING_LOG"
   run "$CLI" estimate
   [ "$status" -eq 0 ]
   [[ "$output" == *'ACR Basic registry: $7.60/month'*'PARTIAL SUBTOTAL of priced items: $513.20/month'*'TOTAL UNKNOWN'* &&
