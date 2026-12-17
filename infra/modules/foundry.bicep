@@ -39,7 +39,6 @@ param tags object = {}
 var accountName = 'ai${nameToken}'
 var projectName = 'ethel'
 var openAIUserRole = '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd'
-var foundryUserRole = '53ca6127-db72-4b80-b1b0-d745d6d5456d'
 var privateDnsZoneNames = [
   'privatelink.openai.azure.com'
 ]
@@ -94,12 +93,12 @@ resource project 'Microsoft.CognitiveServices/accounts/projects@2026-09-01' = {
   }
 }
 
-resource adminFoundryUserAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (grantFoundryUserRole) {
-  name: guid(project.id, adminPrincipalId, foundryUserRole)
-  scope: project
-  properties: {
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', foundryUserRole)
-    principalId: adminPrincipalId
+module adminFoundryUserRole './foundry-user-role.bicep' = if (grantFoundryUserRole) {
+  name: 'foundry-user-role'
+  params: {
+    accountName: account.name
+    projectName: project.name
+    adminPrincipalId: adminPrincipalId
   }
 }
 

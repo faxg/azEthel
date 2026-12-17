@@ -20,7 +20,8 @@ resource registrationRole 'Microsoft.Authorization/roleDefinitions@2022-04-01' =
           'Microsoft.Resources/subscriptions/read'
           'Microsoft.Resources/subscriptions/providers/read'
           'Microsoft.Features/providers/features/read'
-          '*/register/action'
+          'Microsoft.Resources/subscriptions/providers/register/action'
+          'Microsoft.Features/providers/features/register/action'
         ]
         notActions: []
         dataActions: []

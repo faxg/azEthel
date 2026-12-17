@@ -79,7 +79,8 @@ assert_not_ready() {
   assert_check "deployment preview" PASS
   assert_check "deployment identity" PASS
   jq -e '.parameters | .clusterAdminPrincipalId.value == "33333333-3333-3333-3333-333333333333" and
-    .clusterAdminPrincipalIdOverride.value == "44444444-4444-4444-4444-444444444444"' "$PREVIEW_PARAMS_CAPTURE"
+    .clusterAdminPrincipalIdOverride.value == "44444444-4444-4444-4444-444444444444" and
+    .enableManagedHttps.value == true' "$PREVIEW_PARAMS_CAPTURE"
   assert_check "Microsoft.PolicyInsights" PASS
   assert_check "app node SKU" PASS
   assert_check "app VM family vCPU quota" PASS
@@ -88,6 +89,21 @@ assert_not_ready() {
   ! grep -Eq '^azd (provision|env set)|^az (login|account set|deployment group create|group create)|unexpected curl' "$TOOL_LOG"
   ! printf '%s\n' "$output" | grep -Eiq 'pricing|retail|monthly|USD'
   [ "$(grep -c 'env get-values --environment fixture --no-prompt$' "$TOOL_LOG")" -eq 1 ]
+}
+
+@test "unregistered managed HTTPS is explicit and omitted from read-only what-if" {
+  export PREVIEW_PARAMS_CAPTURE="$TEST_ROOT/preview-params.json"
+  set_response feature "$(jq -c '.properties.state = "NotRegistered"' "$AZURE_RESPONSES")"
+  run "$CLI" diagnose --output json
+  assert_not_ready
+  assert_check "deployment preview" UNKNOWN
+  printf '%s\n' "$output" | jq -e '
+    any(.checks[]; .name == "deployment preview" and
+      (.detail | contains("DefaultDomainPreview is not registered") and contains("What-if omits managed HTTPS")))
+  ' >/dev/null
+  jq -e '.parameters.enableManagedHttps.value == false' "$PREVIEW_PARAMS_CAPTURE"
+  ! grep -q '^az feature register ' "$TOOL_LOG"
+  ! grep -q '^az deployment group create ' "$TOOL_LOG"
 }
 
 @test "diagnose emits descriptive progress without changing JSON output" {
@@ -366,7 +382,8 @@ STUB
   ! printf '%s\n' "$output" | grep -Eq '11111111-|22222222-'
   ! grep '^az ' "$TOOL_LOG" | grep -v '\[dynamic-install=no\]$'
   ! grep -Eq '^az (login|account set|deployment group create|group create)|register|extension (add|update)|acr build|apply|unexpected curl' "$TOOL_LOG"
-  ! grep -Eq '^az (feature|extension) ' "$TOOL_LOG"
+  grep -q '^az feature show ' "$TOOL_LOG"
+  ! grep -Eq '^az feature register |^az extension ' "$TOOL_LOG"
 }
 
 @test "[heavy] mismatched or missing selected targets block subscription-scoped Azure requests" {
@@ -509,8 +526,18 @@ AZURE_RESOURCE_GROUP="rg-fixture"'
   ! printf '%s\n' "$output" | grep -q SENSITIVE
 }
 
-@test "[heavy] managed-domain queries are opt-in and never register features or install extensions" {
+@test "[heavy] preview reads managed-domain state while detailed reporting remains opt-in and read-only" {
   select_azure_targets
+  run "$CLI" diagnose --check-azure --output json
+  [ "$status" -eq 0 ]
+  assert_check "deployment preview" PASS
+  printf '%s\n' "$output" | jq -e '
+    all(.checks[]; .name != "managed domain feature" and .name != "aks-preview extension")
+  ' >/dev/null
+  grep -q 'feature show' "$TOOL_LOG"
+  ! grep -q 'extension list' "$TOOL_LOG"
+
+  : >"$TOOL_LOG"
   run "$CLI" diagnose --check-azure --managed-domain --output json
   [ "$status" -eq 0 ]
   assert_check "managed domain feature" PASS

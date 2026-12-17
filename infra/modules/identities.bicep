@@ -5,6 +5,9 @@ targetScope = 'resourceGroup'
 @maxLength(40)
 param nameToken string
 
+@description('Region for user-assigned identities; changing it requires replacing identities and rewiring their consumers.')
+param identityLocation string
+
 @description('Resource IDs for VNet, Key Vault, Storage account, and ACR.')
 param vnetId string
 param vaultId string
@@ -13,22 +16,22 @@ param registryId string
 
 resource clusterIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: 'id-aks-${nameToken}'
-  location: resourceGroup().location
+  location: identityLocation
 }
 
 resource runtimeIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: 'id-runtime-${nameToken}'
-  location: resourceGroup().location
+  location: identityLocation
 }
 
 resource bootstrapIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: 'id-bootstrap-${nameToken}'
-  location: resourceGroup().location
+  location: identityLocation
 }
 
 resource kubeletIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: 'id-kubelet-${nameToken}'
-  location: resourceGroup().location
+  location: identityLocation
 }
 
 resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' existing = {

@@ -553,13 +553,50 @@ provision_confirm() {
   local action='Create billable infrastructure'
   local foundry_access='grant Foundry User to the deployment identity'
   [[ "$1" != true ]] || action='Create the resource group and billable infrastructure'
-  [[ "${skip_foundry_user_role:-false}" != true ]] || foundry_access='skip the Foundry User role grant'
+  if [[ "${remove_foundry_user_role:-false}" == true ]]; then
+    foundry_access='remove the deployment identity project-scoped Foundry User assignment'
+  elif [[ "${skip_foundry_user_role:-false}" == true ]]; then
+    foundry_access='do not create a Foundry User assignment (preserve any existing assignment)'
+  fi
   local prompt="$action in ${env_values[AZURE_RESOURCE_GROUP]} (${env_values[AZURE_SUBSCRIPTION_ID]}; app: ${settings[AZURE_LOCATION]}, AI: ${settings[AZURE_AI_LOCATION]}, models: ${settings[AZURE_AI_EMBEDDING_MODEL_NAME]} (${settings[AZURE_AI_EMBEDDING_SKU_NAME]}/${settings[AZURE_AI_EMBEDDING_CAPACITY]}) and ${settings[AZURE_AI_INFERENCE_MODEL_NAME]} (${settings[AZURE_AI_INFERENCE_SKU_NAME]}/${settings[AZURE_AI_INFERENCE_CAPACITY]}); model usage is metered separately; grant AKS cluster-admin access to $cluster_admin_id ($cluster_admin_source); $foundry_access; configure PostgreSQL extensions and AKS managed HTTPS/Gateway API; register subscription-wide DefaultDomainPreview only if needed; applications are not deployed)?"
   [[ "$yes" != true && "${confirmed:-false}" != true ]] || return 0
   [[ -n "${AZETHEL_TUI_SOCKET:-}" || ( "$rich" == true && -t 0 ) ]] ||
     die 2 "$prompt Run interactively or rerun with --yes to confirm."
   ui_prompt confirm "$prompt" || exit 130
   confirmed=true
+}
+
+provision_remove_foundry_user_role() {
+  local scope=$1 principal=$2 role='53ca6127-db72-4b80-b1b0-d745d6d5456d'
+  local prefix assignment_id assignment_name
+  [[ "$scope" =~ ^/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[^/]+/providers/Microsoft\.CognitiveServices/accounts/[^/]+/projects/[^/]+$ ]] ||
+    die 1 "The saved Foundry project ID is invalid; the Foundry User assignment was not removed."
+  provision_run 60 "Checking the project-scoped Foundry User assignment" \
+    az role assignment list --scope "$scope" --output json --only-show-errors
+  jq -e 'type == "array" and all(.[]; type == "object")' "$work/provision.out" >/dev/null ||
+    die 1 "Azure returned an invalid role-assignment list; the Foundry User assignment was not removed."
+  prefix="${scope%/}/providers/Microsoft.Authorization/roleAssignments/"
+  jq -r --arg scope "$scope" --arg principal "$principal" --arg role "$role" '
+    .[] |
+    select((.scope | strings | ascii_downcase) == ($scope | ascii_downcase)) |
+    select((.principalId | strings | ascii_downcase) == ($principal | ascii_downcase)) |
+    select((.roleDefinitionId | strings | ascii_downcase | endswith($role))) |
+    .id | strings | select(length > 0)
+  ' "$work/provision.out" >"$work/foundry-user-role-assignment-ids" ||
+    die 1 "Could not safely identify the Foundry User assignment; no role assignments were removed."
+  if [[ ! -s "$work/foundry-user-role-assignment-ids" ]]; then
+    printf '%s\n' 'No matching project-scoped Foundry User assignment exists; nothing was removed.'
+    return
+  fi
+  while IFS= read -r assignment_id; do
+    assignment_name=${assignment_id##*/}
+    [[ "${assignment_id,,}" == "${prefix,,}"* &&
+      "$assignment_name" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] ||
+      die 1 "Azure returned an unexpected role-assignment ID; no further assignments were removed."
+    provision_run 60 "Removing the deployment identity Foundry User assignment" \
+      az role assignment delete --ids "$assignment_id" --output none --only-show-errors
+    printf '%s\n' 'Removed the deployment identity project-scoped Foundry User assignment.'
+  done <"$work/foundry-user-role-assignment-ids"
 }
 
 provision_preflight_issues() {
@@ -837,7 +874,8 @@ command_provision() {
   local deployer_id cluster_admin_id cluster_admin_source='deployment identity'
   local timeline_id='' timeline_label=''
   provision_timeline_init
-  if [[ "${skip_foundry_user_role:-false}" == true ]]; then grant_foundry_user_role=false; fi
+  if [[ "${skip_foundry_user_role:-false}" == true ||
+    "${remove_foundry_user_role:-false}" == true ]]; then grant_foundry_user_role=false; fi
   provision_timeline_start target 'Check Azure target and settings'
   provision_context
   vault=${env_values[KEY_VAULT_NAME]:-}
@@ -1106,6 +1144,9 @@ command_provision() {
   provision_sync_outputs full
   vault=${vault:-${env_values[KEY_VAULT_NAME]:-}}
   provision_timeline_done
+  if [[ "${remove_foundry_user_role:-false}" == true ]]; then
+    provision_remove_foundry_user_role "${env_values[AI_PROJECT_ID]:-}" "$deployer_id"
+  fi
   if [[ "$skip_postgres" != true ]]; then
     provision_configure_postgres_extensions
   else

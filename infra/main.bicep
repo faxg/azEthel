@@ -8,6 +8,9 @@ param environmentName string
 @description('Application and data region explicitly selected in the azd environment.')
 param location string
 
+@description('Region for the existing user-assigned identities. Keep stable; changing regions requires identity recreation and consumer rewiring.')
+param identityLocation string = resourceGroup().location
+
 @description('Independent Foundry and model deployment region.')
 param aiLocation string
 
@@ -102,6 +105,7 @@ module identities 'modules/identities.bicep' = if (deployWorkloadInfra) {
   name: 'identities'
   params: {
     nameToken: nameToken
+    identityLocation: identityLocation
     vnetId: network!.outputs.vnetId
     vaultId: shared.outputs.vaultId
     storageId: shared.outputs.storageId

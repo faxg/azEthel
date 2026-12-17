@@ -20,10 +20,10 @@ setup() { setup_cli; }
   for shell in bash zsh fish powershell; do
     run "$CLI" completion "$shell"
     [ "$status" -eq 0 ]
-    [[ "$output" == *diagnose* && "$output" == *ui* && "$output" == *create-or-use* && "$output" == *--verbose* && "$output" == *--skip-foundry-user-role* && "$output" != *--recover-key-vault* ]]
+    [[ "$output" == *diagnose* && "$output" == *ui* && "$output" == *create-or-use* && "$output" == *--verbose* && "$output" == *--skip-foundry-user-role* && "$output" == *--remove-foundry-user-role* && "$output" != *--recover-key-vault* ]]
     [ "$(grep -o -- '--location\b' <<<"$output" | wc -l)" -eq 1 ]
   done
-  for args in 'diagnoes' 'diagnose --output=yaml' 'refs --location=x' 'diagnose --location' 'diagnose --check' 'diagnose --check-refs=maybe' 'diagnose --yes' 'estimate --skip-postgres' 'create-or-use' 'create-or-use rg-one rg-two' 'provision --output=json' 'provision --check-azure' 'validate --yes' 'validate --output=json' 'deprovision --location=x' 'diagnose --deployed' 'menu' 'ui'; do
+  for args in 'diagnoes' 'diagnose --output=yaml' 'refs --location=x' 'diagnose --location' 'diagnose --check' 'diagnose --check-refs=maybe' 'diagnose --yes' 'estimate --skip-postgres' 'create-or-use' 'create-or-use rg-one rg-two' 'provision --output=json' 'provision --check-azure' 'provision --skip-foundry-user-role --remove-foundry-user-role' 'validate --yes' 'validate --output=json' 'deprovision --location=x' 'diagnose --deployed' 'menu' 'ui'; do
     read -r -a words <<<"$args"
     run "$CLI" "${words[@]}"
     [ "$status" -eq 2 ]
@@ -37,6 +37,7 @@ setup() { setup_cli; }
   [[ "$output" == *'rg-<prefix>-<unique>'* && "$output" == *'existing targets unchanged'* ]]
   [[ "$output" == *'--fix-key-vault-access=false'*'Disable automatic Key Vault RBAC repair'* ]]
   [[ "$output" == *'--skip-foundry-user-role'*'Foundry User'* ]]
+  [[ "$output" == *'--remove-foundry-user-role'*'Foundry User'* ]]
   [[ "$output" == *'--ai-location REGION'* ]]
   run "$CLI" provision --recover-key-vault
   [ "$status" -eq 2 ]
@@ -44,6 +45,9 @@ setup() { setup_cli; }
   run "$CLI" validate --skip-foundry-user-role
   [ "$status" -eq 2 ]
   [[ "$output" == *'--skip-foundry-user-role is not supported'* ]]
+  run "$CLI" validate --remove-foundry-user-role
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'--remove-foundry-user-role is not supported'* ]]
   [ ! -e "$TOOL_LOG" ]
 }
 

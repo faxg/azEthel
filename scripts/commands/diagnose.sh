@@ -38,6 +38,45 @@ diagnose_identity() {
   fi
 }
 
+diagnose_managed_domain_feature() {
+  local subscription=$1 state detail state_valid=false
+  managed_https_preview_enabled=false
+  managed_https_preview_exact=false
+  if run_capture "$work/diagnose-managed-domain.json" 60 \
+    env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_CORE_COLLECT_TELEMETRY=no \
+    az feature show --namespace Microsoft.ContainerService --name DefaultDomainPreview \
+    --subscription "$subscription" --output json --only-show-errors &&
+    state=$(jq -er '.properties.state | strings | select(length > 0)' \
+      "$work/diagnose-managed-domain.json" 2>/dev/null); then
+    state_valid=true
+    case "$state" in
+      Registered)
+        managed_https_preview_enabled=true
+        managed_https_preview_exact=true
+        detail='The managed-domain preview feature is registered.' ;;
+      NotRegistered|Unregistered)
+        detail='DefaultDomainPreview is not registered. What-if omits managed HTTPS; provision can register it after confirmation and validate the enabled template before deployment.' ;;
+      Registering|Pending|Unregistering)
+        detail='DefaultDomainPreview registration is incomplete. What-if omits managed HTTPS; provision waits for registration and validates the enabled template before deployment.' ;;
+      Failed)
+        detail='DefaultDomainPreview registration failed. What-if omits managed HTTPS; provision can retry registration after confirmation and validate the enabled template before deployment.' ;;
+      *)
+        detail='DefaultDomainPreview state is not recognized. What-if omits managed HTTPS; inspect the feature state before relying on this preview.' ;;
+    esac
+  else
+    detail='DefaultDomainPreview state could not be read. What-if omits managed HTTPS; inspect the feature state before relying on this preview.'
+  fi
+  if [[ "$managed_domain" == true ]]; then
+    if [[ "$state_valid" == true ]]; then
+      diagnose_checks "managed domain feature" managed_domain_check "$work/diagnose-managed-domain.json"
+    else
+      report_add "managed domain feature" UNKNOWN "Feature registration state is unavailable; no registration was changed."
+    fi
+    diagnose_azure_query "aks-preview extension" aks_preview_check extension list
+  fi
+  managed_https_preview_detail=$detail
+}
+
 diagnose_preview() {
   local subscription=$1 group=$2 postgres=true
   local RUN_TITLE='Previewing infrastructure changes'
@@ -46,7 +85,8 @@ diagnose_preview() {
     return
   fi
   [[ "$skip_postgres" != true ]] || postgres=false
-  settings_write_infrastructure_parameters "$postgres" "$work/preview-parameters.json" false ||
+  settings_write_infrastructure_parameters "$postgres" "$work/preview-parameters.json" \
+    "$managed_https_preview_enabled" true ||
     die 1 "Cannot prepare infrastructure what-if parameters."
   if ! run_capture "$work/preview.json" 180 env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no \
     AZURE_CORE_COLLECT_TELEMETRY=no az deployment group what-if \
@@ -67,6 +107,8 @@ diagnose_preview() {
     all(.changes[]; (.changeType | type == "string") and .changeType != "Ignore" and .changeType != "Unsupported")' \
     "$work/preview.json" >/dev/null 2>&1; then
     report_add "deployment preview" UNKNOWN "Azure what-if returned incomplete, ignored or unsupported changes; deployment permissions and resources were not fully verified."
+  elif [[ "$managed_https_preview_exact" != true ]]; then
+    report_add "deployment preview" UNKNOWN "$managed_https_preview_detail No resources were changed."
   else
     report_add "deployment preview" PASS "Azure what-if accepted the selected infrastructure; secret access and live capacity remain unverified."
   fi
@@ -153,11 +195,7 @@ diagnose_live() {
     'provider_checks | select(.name == "Microsoft.PolicyInsights")' \
     provider list --subscription "$subscription"
 
-  if [[ $managed_domain == true ]]; then
-    diagnose_azure_query "managed domain feature" managed_domain_check feature show \
-      --namespace Microsoft.ContainerService --name DefaultDomainPreview --subscription "$subscription"
-    diagnose_azure_query "aks-preview extension" aks_preview_check extension list
-  fi
+  diagnose_managed_domain_feature "$subscription"
   if [[ -z $diagnose_location ]]; then
     report_add "Azure regional prerequisites" UNKNOWN "Select a permitted application region before querying regional availability."
     return
@@ -190,6 +228,7 @@ diagnose_node_prerequisites() {
 command_diagnose() {
   local tool missing=false bicep=false
   local diagnose_location=""
+  local managed_https_preview_enabled=false managed_https_preview_exact=false managed_https_preview_detail=''
   local RUN_TITLE='Checking local prerequisites'
   local -A available=()
   if [[ -n ${SETTINGS_ERROR:-} ]]; then

@@ -83,6 +83,7 @@ case "$*" in
     fi
     if [[ "${OMIT_AZD_OUTPUTS:-}" != true ]]; then
       jq --arg boot "$PROVISION_BOOTSTRAP_ONLY" --arg pg "$PROVISION_POSTGRES" \
+        --arg project_id "${FOUNDRY_PROJECT_ID:-/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.Example/resources/foundryProjectId}" \
         --arg omit_pg "${OMIT_POSTGRES_OUTPUTS:-false}" '
         . + {
           ACR_NAME: "acrfixture",
@@ -99,7 +100,7 @@ case "$*" in
           AI_ACCOUNT_ID: "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.Example/resources/foundryAccountId",
           AI_ACCOUNT_NAME: "ai-fixture",
           AI_ACCOUNT_ENDPOINT: "https://ai-fixture.openai.azure.com/",
-          AI_PROJECT_ID: "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.Example/resources/foundryProjectId",
+          AI_PROJECT_ID: $project_id,
           AI_PROJECT_NAME: "ethel",
           AI_EMBEDDING_DEPLOYMENT_NAME: "ethel-embedding",
           AI_INFERENCE_DEPLOYMENT_NAME: "ethel-reasoning",
@@ -130,6 +131,16 @@ case "$*" in
   'provider list '*)
     if [[ "${FAIL_PROVIDERS:-}" == true ]]; then printf 'PRIVATE-PROVIDER-ERROR\n' >&2; exit 7; fi
     printf '%s\n' "$PROVIDERS_RESPONSE" ;;
+  'role assignment list --scope '*)
+    if [[ "${ROLE_ASSIGNMENT_PRESENT:-false}" == true ]]; then
+      jq -n --arg scope "$5" \
+        '[{id:($scope + "/providers/Microsoft.Authorization/roleAssignments/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+          scope:$scope,principalId:"33333333-3333-3333-3333-333333333333",
+          roleDefinitionId:"/subscriptions/11111111-1111-1111-1111-111111111111/providers/Microsoft.Authorization/roleDefinitions/53ca6127-db72-4b80-b1b0-d745d6d5456d"}]'
+    else printf '[]\n'; fi ;;
+  'role assignment delete --ids '*)
+    [[ "${FAIL_FOUNDRY_ROLE_DELETE:-}" != true ]] || exit 7
+    touch "$TEST_ROOT/foundry-user-role-removed" ;;
   'provider register '*)
     [[ "${FAIL_PROVIDER_REGISTER:-}" != "$4" ]] || exit 7 ;;
   'provider show '*)
@@ -629,7 +640,7 @@ STUB
   '
 }
 
-@test "compiled Foundry template grants OpenAI User at account scope and optional Foundry User at project scope" {
+@test "compiled Foundry template isolates optional project role assignment in a conditional child deployment" {
   command -v bicep >/dev/null || skip "Standalone Bicep CLI is required for template regression checks."
   run bicep build "$TEST_ROOT/infra/main.bicep" --stdout
   [ "$status" -eq 0 ]
@@ -637,20 +648,34 @@ STUB
     .resources[] | select(.name == "foundry") | .properties |
     .parameters.adminPrincipalId.value == "[toLower(parameters('\''clusterAdminPrincipalId'\''))]" and
     .parameters.grantFoundryUserRole.value == "[parameters('\''grantFoundryUserRole'\'')]" and
-    (.template | .variables.openAIUserRole == "5e0bd9bd-7b93-4f28-af87-19fc36ad61bd" and
-      .variables.foundryUserRole == "53ca6127-db72-4b80-b1b0-d745d6d5456d" and
-      ([.resources[] | select(.type == "Microsoft.Authorization/roleAssignments")] |
-        length == 2 and
-        any(.[]; (.scope | contains("Microsoft.CognitiveServices/accounts")) and
-          (.name | contains("adminPrincipalId")) and
-          .properties.principalId == "[parameters('\''adminPrincipalId'\'')]" and
-          (.properties.roleDefinitionId | contains("openAIUserRole"))) and
-        any(.[]; (.scope | contains("Microsoft.CognitiveServices/accounts/projects")) and
-          (.name | contains("adminPrincipalId")) and
-          .properties.principalId == "[parameters('\''adminPrincipalId'\'')]" and
-          (.properties.roleDefinitionId | contains("foundryUserRole")) and
-          .condition == "[parameters('\''grantFoundryUserRole'\'')]" and
-          (.dependsOn | any(contains("Microsoft.CognitiveServices/accounts/projects"))))))
+    (.template) as $foundry |
+    ([ $foundry.resources[] | select(.type == "Microsoft.Authorization/roleAssignments")]) as $accountRoles |
+    ([ $foundry.resources[] | select(.type == "Microsoft.Resources/deployments" and
+      .name == "foundry-user-role")]) as $roleModules |
+    ($accountRoles | length) == 1 and
+    any($accountRoles[]; (.scope | contains("Microsoft.CognitiveServices/accounts")) and
+      (.name | contains("adminPrincipalId")) and
+      .properties.principalId == "[parameters('\''adminPrincipalId'\'')]" and
+      (.properties.roleDefinitionId | contains("openAIUserRole"))) and
+    ($roleModules | length) == 1 and
+    $roleModules[0].condition == "[parameters('\''grantFoundryUserRole'\'')]" and
+    any($roleModules[0].properties.template.resources[]; .type == "Microsoft.Authorization/roleAssignments" and
+      (.scope | contains("Microsoft.CognitiveServices/accounts/projects")) and
+      (.properties.roleDefinitionId | contains("foundryUserRole")))
+  '
+}
+
+@test "managed identity region is an explicit stable input shared by all four identities" {
+  command -v bicep >/dev/null || skip "Standalone Bicep CLI is required for template regression checks."
+  run bicep build "$TEST_ROOT/infra/main.bicep" --stdout
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | jq -e '
+    .parameters.identityLocation.defaultValue == "[resourceGroup().location]" and
+    ([.resources[] | select(.name == "identities")][0].properties.parameters.identityLocation.value ==
+      "[parameters('\''identityLocation'\'')]") and
+    ([.resources[] | select(.name == "identities")][0].properties.template.resources |
+      [.[] | select(.type == "Microsoft.ManagedIdentity/userAssignedIdentities")] |
+      length == 4 and all(.[]; .location == "[parameters('\''identityLocation'\'')]"))
   '
 }
 
@@ -1585,11 +1610,42 @@ STUB
   [ "$status" -eq 0 ]
   jq -e '.parameters.grantFoundryUserRole.value == false' "$TEST_ROOT/validated-parameters.json"
   jq -e '.GRANT_FOUNDRY_USER_ROLE == "false"' "$AZD_STATE"
+  ! grep -q '^az role assignment delete ' "$TOOL_LOG"
+  ! grep -q '^az role assignment list ' "$TOOL_LOG"
 
   run "$CLI" provision --yes --no-progress --skip-postgres
   [ "$status" -eq 0 ]
   jq -e '.parameters.grantFoundryUserRole.value == true' "$TEST_ROOT/validated-parameters.json"
   jq -e '.GRANT_FOUNDRY_USER_ROLE == "true"' "$AZD_STATE"
+}
+
+@test "explicit Foundry User removal deletes only the deployer assignment on the project" {
+  export FOUNDRY_PROJECT_ID='/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.CognitiveServices/accounts/ai-fixture/projects/ethel'
+  export ROLE_ASSIGNMENT_PRESENT=true
+  run "$CLI" provision --yes --no-progress --skip-postgres --remove-foundry-user-role
+  [ "$status" -eq 0 ]
+  jq -e '.parameters.grantFoundryUserRole.value == false' "$TEST_ROOT/validated-parameters.json"
+  grep -q '^az role assignment list --scope /subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.CognitiveServices/accounts/ai-fixture/projects/ethel ' "$TOOL_LOG"
+  grep -q '^az role assignment delete --ids /subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.CognitiveServices/accounts/ai-fixture/projects/ethel/providers/Microsoft.Authorization/roleAssignments/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa ' "$TOOL_LOG"
+  [[ "$output" == *'Removed the deployment identity project-scoped Foundry User assignment.'* ]]
+}
+
+@test "explicit Foundry User removal is idempotent when no project assignment exists" {
+  export FOUNDRY_PROJECT_ID='/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.CognitiveServices/accounts/ai-fixture/projects/ethel'
+  run "$CLI" provision --yes --no-progress --skip-postgres --remove-foundry-user-role
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'No matching project-scoped Foundry User assignment exists; nothing was removed.'* ]]
+  ! grep -q '^az role assignment delete ' "$TOOL_LOG"
+}
+
+@test "Foundry User removal requires confirmation before provisioning or role changes" {
+  export FOUNDRY_PROJECT_ID='/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.CognitiveServices/accounts/ai-fixture/projects/ethel'
+  run "$CLI" provision --no-progress --skip-postgres --remove-foundry-user-role
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'remove the deployment identity project-scoped Foundry User assignment'* ]]
+  [[ "$output" == *'rerun with --yes to confirm'* ]]
+  ! grep -q '^azd provision ' "$TOOL_LOG"
+  ! grep -q '^az role assignment delete ' "$TOOL_LOG"
 }
 
 @test "provision waits for in-flight Azure deployments and retries transient transport and Foundry key errors" {

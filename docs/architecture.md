@@ -81,6 +81,13 @@ Check for CIDR overlap before connecting networks. See [network.bicep](../infra/
 | Runtime Workload Identity (`ethel-runtime`) | Blob Data Contributor and Key Vault Secrets User |
 | Bootstrap Workload Identity (`ethel-bootstrap`) | Key Vault Secrets Officer and PostgreSQL Entra bootstrap |
 
+The four user-assigned identities deliberately retain the resource group's
+region through the `identityLocation` parameter. Azure does not support moving
+these identities between regions; changing this value for an existing
+environment requires a staged migration that creates replacement identities,
+restores role assignments and federated credentials, switches AKS consumers,
+and only then removes the old identities.
+
 `AKS_CLUSTER_ADMIN_PRINCIPAL_ID` selects another Entra **object ID** for AKS
 administration. A saved override takes precedence over a shell value; changing
 it does not revoke previous grants.
@@ -218,13 +225,17 @@ terminal UI with `bash scripts/build-tui.sh` (Go 1.26+).
 - **Infrastructure options:** `--skip-postgres` omits PostgreSQL (and never
   deletes an existing server). `diagnose` validates both `--location` and
   `--ai-location` against [config/eu-data-boundary-regions.txt](../config/eu-data-boundary-regions.txt);
-  `diagnose --managed-domain` adds a read-only preview-registration check.
+  `diagnose` reads `DefaultDomainPreview` state to select the managed HTTPS
+  what-if parameter; `diagnose --managed-domain` also reports feature state and
+  checks the AKS preview extension without changing either.
   `provision` requests explicit confirmation before registering the
   subscription-wide AKS preview feature when needed, then configures managed
   HTTPS/Gateway API and merges PostgreSQL `uuid-ossp`/`vector` allowlisting
   without removing existing extensions. It grants the deploying identity
-  project-scoped Foundry User by default; `--skip-foundry-user-role` disables
-  that assignment, and `--skip-postgres` omits PostgreSQL. `validate`
+  project-scoped Foundry User by default. `--skip-foundry-user-role` avoids
+  creating the assignment while preserving an existing grant;
+  `--remove-foundry-user-role` explicitly removes that project-scoped grant
+  after confirmation. `--skip-postgres` omits PostgreSQL. `validate`
   compiles Bicep with an inert password and can select/save missing targets
   after confirmation; `validate --deployed` checks resource existence and
   provisioning state, not workloads or full drift. `create-or-use <group>`

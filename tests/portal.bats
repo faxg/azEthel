@@ -30,6 +30,24 @@ setup() {
   [ "$status" -eq 0 ]
 }
 
+@test "Portal registration role uses only provider and feature registration actions" {
+  run jq -e '
+    [.. | objects |
+      select(.type? == "Microsoft.Authorization/roleDefinitions" and
+        .properties.description? == "Register Azure resource providers and AKS preview features for the azEthel Portal deployment.")] as $roles |
+    ($roles | length) == 1 and
+    $roles[0].properties.permissions[0].actions == [
+      "Microsoft.Resources/subscriptions/read",
+      "Microsoft.Resources/subscriptions/providers/read",
+      "Microsoft.Features/providers/features/read",
+      "Microsoft.Resources/subscriptions/providers/register/action",
+      "Microsoft.Features/providers/features/register/action"
+    ] and
+    ([$roles[0].properties.permissions[0].actions[] | select(contains("*"))] | length == 0)
+  ' "$REPO_ROOT/infra/portal/azuredeploy.json"
+  [ "$status" -eq 0 ]
+}
+
 @test "Portal displays the GitLab pins from the exact azEthel revision used for rollout" {
   local revision manifest template="$REPO_ROOT/infra/portal/azuredeploy.json"
   revision=$(jq -er '.variables.sourceRevision | select(test("^[a-f0-9]{40}$"))' "$template")

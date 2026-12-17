@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "16040368437756770050"
+      "templateHash": "8753273688219228452"
     },
     "workloadSources": [
       {
@@ -201,7 +201,7 @@
     "token": "[uniqueString(resourceGroup().id, parameters('environmentName'))]",
     "administratorObjectId": "[deployer().objectId]",
     "runnerLocation": "[variables('platformSettings').DEFAULT_AZURE_LOCATION]",
-    "sourceRevision": "e0b6b233e651326c4bc9d7cfd24152bd979aa43a"
+    "sourceRevision": "77a67d9ba6e6958e47542da9052821903757fd38"
   },
   "resources": [
     {
@@ -354,7 +354,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.49.2.45890",
-              "templateHash": "1888813779896005892"
+              "templateHash": "5159886867046116999"
             }
           },
           "parameters": {
@@ -383,7 +383,8 @@
                       "Microsoft.Resources/subscriptions/read",
                       "Microsoft.Resources/subscriptions/providers/read",
                       "Microsoft.Features/providers/features/read",
-                      "*/register/action"
+                      "Microsoft.Resources/subscriptions/providers/register/action",
+                      "Microsoft.Features/providers/features/register/action"
                     ],
                     "notActions": [],
                     "dataActions": [],
@@ -506,7 +507,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.49.2.45890",
-              "templateHash": "17214757851459181531"
+              "templateHash": "6013605258187204855"
             }
           },
           "parameters": {
@@ -522,6 +523,13 @@
               "type": "string",
               "metadata": {
                 "description": "Application and data region explicitly selected in the azd environment."
+              }
+            },
+            "identityLocation": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]",
+              "metadata": {
+                "description": "Region for the existing user-assigned identities. Keep stable; changing regions requires identity recreation and consumer rewiring."
               }
             },
             "aiLocation": {
@@ -1114,6 +1122,9 @@
                   "nameToken": {
                     "value": "[variables('nameToken')]"
                   },
+                  "identityLocation": {
+                    "value": "[parameters('identityLocation')]"
+                  },
                   "vnetId": {
                     "value": "[reference(resourceId('Microsoft.Resources/deployments', 'network'), '2025-04-01').outputs.vnetId.value]"
                   },
@@ -1134,7 +1145,7 @@
                     "_generator": {
                       "name": "bicep",
                       "version": "0.49.2.45890",
-                      "templateHash": "13094155359963008677"
+                      "templateHash": "8518591887352972485"
                     }
                   },
                   "parameters": {
@@ -1144,6 +1155,12 @@
                       "maxLength": 40,
                       "metadata": {
                         "description": "Unique, non-secret resource naming token."
+                      }
+                    },
+                    "identityLocation": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Region for user-assigned identities; changing it requires replacing identities and rewiring their consumers."
                       }
                     },
                     "vnetId": {
@@ -1175,25 +1192,25 @@
                       "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
                       "apiVersion": "2023-01-31",
                       "name": "[format('id-aks-{0}', parameters('nameToken'))]",
-                      "location": "[resourceGroup().location]"
+                      "location": "[parameters('identityLocation')]"
                     },
                     {
                       "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
                       "apiVersion": "2023-01-31",
                       "name": "[format('id-runtime-{0}', parameters('nameToken'))]",
-                      "location": "[resourceGroup().location]"
+                      "location": "[parameters('identityLocation')]"
                     },
                     {
                       "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
                       "apiVersion": "2023-01-31",
                       "name": "[format('id-bootstrap-{0}', parameters('nameToken'))]",
-                      "location": "[resourceGroup().location]"
+                      "location": "[parameters('identityLocation')]"
                     },
                     {
                       "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
                       "apiVersion": "2023-01-31",
                       "name": "[format('id-kubelet-{0}', parameters('nameToken'))]",
-                      "location": "[resourceGroup().location]"
+                      "location": "[parameters('identityLocation')]"
                     },
                     {
                       "type": "Microsoft.Authorization/roleAssignments",
@@ -1403,7 +1420,7 @@
                     "_generator": {
                       "name": "bicep",
                       "version": "0.49.2.45890",
-                      "templateHash": "7303352664198154718"
+                      "templateHash": "12985382039228466756"
                     }
                   },
                   "parameters": {
@@ -1494,7 +1511,6 @@
                     "accountName": "[format('ai{0}', parameters('nameToken'))]",
                     "projectName": "ethel",
                     "openAIUserRole": "5e0bd9bd-7b93-4f28-af87-19fc36ad61bd",
-                    "foundryUserRole": "53ca6127-db72-4b80-b1b0-d745d6d5456d",
                     "privateDnsZoneNames": [
                       "privatelink.openai.azure.com"
                     ]
@@ -1553,20 +1569,6 @@
                       "dependsOn": [
                         "[resourceId('Microsoft.CognitiveServices/accounts', variables('accountName'))]",
                         "[resourceId('Microsoft.Network/privateEndpoints', format('pe-ai-{0}', parameters('nameToken')))]"
-                      ]
-                    },
-                    {
-                      "condition": "[parameters('grantFoundryUserRole')]",
-                      "type": "Microsoft.Authorization/roleAssignments",
-                      "apiVersion": "2022-04-01",
-                      "scope": "[resourceId('Microsoft.CognitiveServices/accounts/projects', variables('accountName'), variables('projectName'))]",
-                      "name": "[guid(resourceId('Microsoft.CognitiveServices/accounts/projects', variables('accountName'), variables('projectName')), parameters('adminPrincipalId'), variables('foundryUserRole'))]",
-                      "properties": {
-                        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('foundryUserRole'))]",
-                        "principalId": "[parameters('adminPrincipalId')]"
-                      },
-                      "dependsOn": [
-                        "[resourceId('Microsoft.CognitiveServices/accounts/projects', variables('accountName'), variables('projectName'))]"
                       ]
                     },
                     {
@@ -1686,6 +1688,79 @@
                       "dependsOn": [
                         "privateDnsZones",
                         "[resourceId('Microsoft.Network/privateEndpoints', format('pe-ai-{0}', parameters('nameToken')))]"
+                      ]
+                    },
+                    {
+                      "condition": "[parameters('grantFoundryUserRole')]",
+                      "type": "Microsoft.Resources/deployments",
+                      "apiVersion": "2025-04-01",
+                      "name": "foundry-user-role",
+                      "properties": {
+                        "expressionEvaluationOptions": {
+                          "scope": "inner"
+                        },
+                        "mode": "Incremental",
+                        "parameters": {
+                          "accountName": {
+                            "value": "[variables('accountName')]"
+                          },
+                          "projectName": {
+                            "value": "[variables('projectName')]"
+                          },
+                          "adminPrincipalId": {
+                            "value": "[parameters('adminPrincipalId')]"
+                          }
+                        },
+                        "template": {
+                          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                          "contentVersion": "1.0.0.0",
+                          "metadata": {
+                            "_generator": {
+                              "name": "bicep",
+                              "version": "0.49.2.45890",
+                              "templateHash": "2424647728140411961"
+                            }
+                          },
+                          "parameters": {
+                            "accountName": {
+                              "type": "string",
+                              "metadata": {
+                                "description": "Foundry account containing the project."
+                              }
+                            },
+                            "projectName": {
+                              "type": "string",
+                              "metadata": {
+                                "description": "Foundry project receiving the deployment identity role."
+                              }
+                            },
+                            "adminPrincipalId": {
+                              "type": "string",
+                              "metadata": {
+                                "description": "Entra object ID of the deployment identity."
+                              }
+                            }
+                          },
+                          "variables": {
+                            "foundryUserRole": "53ca6127-db72-4b80-b1b0-d745d6d5456d"
+                          },
+                          "resources": [
+                            {
+                              "type": "Microsoft.Authorization/roleAssignments",
+                              "apiVersion": "2022-04-01",
+                              "scope": "[resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('accountName'), parameters('projectName'))]",
+                              "name": "[guid(resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('accountName'), parameters('projectName')), parameters('adminPrincipalId'), variables('foundryUserRole'))]",
+                              "properties": {
+                                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('foundryUserRole'))]",
+                                "principalId": "[parameters('adminPrincipalId')]"
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.CognitiveServices/accounts', variables('accountName'))]",
+                        "[resourceId('Microsoft.CognitiveServices/accounts/projects', variables('accountName'), variables('projectName'))]"
                       ]
                     }
                   ],

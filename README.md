@@ -93,7 +93,10 @@ confirm the target, and save it. Application (`--location`) and AI
 
 Verify prerequisites, source pins, regional quotas, Bicep validation, and
 approximate partial monthly retail costs without changing Azure resources. Stop
-if a check reports `FAIL` or `UNKNOWN`:
+if a check reports `FAIL` or `UNKNOWN`. If the deployment preview is `UNKNOWN`
+only because `DefaultDomainPreview` is not registered, it explicitly omits
+managed HTTPS; `provision` can register the feature after confirmation and then
+validate the enabled template before deployment:
 
 ```bash
 ./azethel diagnose
@@ -115,6 +118,11 @@ by default; append `--skip-foundry-user-role` to opt out:
 ./azethel provision
 ./azethel validate --deployed
 ```
+
+`--skip-foundry-user-role` leaves an existing project assignment untouched.
+Use `--remove-foundry-user-role` only when intentionally revoking the deployer
+grant; it is included in the provisioning confirmation and can be automated
+with `--yes`.
 
 ### 4. Deploy workloads
 
