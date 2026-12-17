@@ -14,6 +14,12 @@ param aiLocation string
 @description('Explicit currently supported Kubernetes major.minor selected by the operator.')
 param kubernetesVersion string
 
+@description('Internal provisioning switch; requires the subscription-wide DefaultDomainPreview feature registration.')
+param enableManagedHttps bool = false
+
+@description('Grant the deploying identity Foundry User on the Foundry project.')
+param grantFoundryUserRole bool = true
+
 @description('Object ID of the current deployment identity, granted Foundry access and, by default, cluster-scoped Kubernetes administration.')
 @minLength(36)
 @maxLength(36)
@@ -45,6 +51,14 @@ param inferenceModelVersion string
 param inferenceSkuName string
 param inferenceCapacity int
 
+@description('Internal bootstrap switch managed by azethel provision to deploy shared services (Key Vault) before workload infrastructure.')
+@allowed([
+  ''
+  'false'
+  'true'
+])
+param provisionBootstrapOnly string = 'false'
+
 @description('Internal provisioning switch managed by azethel provision; use --skip-postgres to omit the server.')
 @allowed([
   'false'
@@ -63,8 +77,9 @@ param tags object = {
 }
 
 var nameToken = toLower('${take(replace(environmentName, '-', ''), 5)}${uniqueString(resourceGroup().id, environmentName)}')
+var deployWorkloadInfra = provisionBootstrapOnly != 'true'
 
-module network 'modules/network.bicep' = {
+module network 'modules/network.bicep' = if (deployWorkloadInfra) {
   name: 'network'
   params: {
     location: location
@@ -83,26 +98,27 @@ module shared 'modules/shared.bicep' = {
   }
 }
 
-module identities 'modules/identities.bicep' = {
+module identities 'modules/identities.bicep' = if (deployWorkloadInfra) {
   name: 'identities'
   params: {
     nameToken: nameToken
-    vnetId: network.outputs.vnetId
+    vnetId: network!.outputs.vnetId
     vaultId: shared.outputs.vaultId
     storageId: shared.outputs.storageId
     registryId: shared.outputs.registryId
   }
 }
 
-module foundry 'modules/foundry.bicep' = {
+module foundry 'modules/foundry.bicep' = if (deployWorkloadInfra) {
   name: 'foundry'
   params: {
     aiLocation: aiLocation
     networkLocation: location
     nameToken: nameToken
     adminPrincipalId: toLower(clusterAdminPrincipalId)
-    vnetId: network.outputs.vnetId
-    privateEndpointSubnetId: network.outputs.userSubnetId
+    grantFoundryUserRole: grantFoundryUserRole
+    vnetId: network!.outputs.vnetId
+    privateEndpointSubnetId: network!.outputs.userSubnetId
     embeddingDeploymentName: embeddingDeploymentName
     embeddingModelName: embeddingModelName
     embeddingModelVersion: embeddingModelVersion
@@ -117,24 +133,25 @@ module foundry 'modules/foundry.bicep' = {
   }
 }
 
-module aks 'modules/aks.bicep' = {
+module aks 'modules/aks.bicep' = if (deployWorkloadInfra) {
   name: 'aks'
   params: {
     clusterName: 'aks-${nameToken}'
     location: location
     kubernetesVersion: kubernetesVersion
+    enableManagedHttps: enableManagedHttps
     clusterAdminPrincipalId: toLower(empty(clusterAdminPrincipalIdOverride) ? clusterAdminPrincipalId : clusterAdminPrincipalIdOverride)
-    apiSubnetId: network.outputs.apiSubnetId
-    systemSubnetId: network.outputs.systemSubnetId
-    userSubnetId: network.outputs.userSubnetId
-    clusterIdentityId: identities.outputs.clusterIdentityId
-    kubeletIdentityId: identities.outputs.kubeletIdentityId
+    apiSubnetId: network!.outputs.apiSubnetId
+    systemSubnetId: network!.outputs.systemSubnetId
+    userSubnetId: network!.outputs.userSubnetId
+    clusterIdentityId: identities!.outputs.clusterIdentityId
+    kubeletIdentityId: identities!.outputs.kubeletIdentityId
     logAnalyticsWorkspaceId: shared.outputs.workspaceId
     tags: tags
   }
 }
 
-module postgres 'modules/postgres.bicep' = if (provisionPostgres == 'true') {
+module postgres 'modules/postgres.bicep' = if (deployWorkloadInfra && provisionPostgres == 'true') {
   name: 'postgres'
   params: {
     location: location
@@ -143,10 +160,10 @@ module postgres 'modules/postgres.bicep' = if (provisionPostgres == 'true') {
     skuName: postgresSkuName
     skuTier: postgresSkuTier
     administratorPassword: postgresAdminPassword
-    delegatedSubnetId: network.outputs.postgresSubnetId
-    privateDnsZoneId: network.outputs.postgresDnsZoneId
-    bootstrapIdentityName: identities.outputs.bootstrapIdentityName
-    bootstrapIdentityPrincipalId: identities.outputs.bootstrapIdentityPrincipalId
+    delegatedSubnetId: network!.outputs.postgresSubnetId
+    privateDnsZoneId: network!.outputs.postgresDnsZoneId
+    bootstrapIdentityName: identities!.outputs.bootstrapIdentityName
+    bootstrapIdentityPrincipalId: identities!.outputs.bootstrapIdentityPrincipalId
     tags: tags
   }
 }
@@ -159,11 +176,11 @@ resource bootstrapIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@202
   name: 'id-bootstrap-${nameToken}'
 }
 
-resource runtimeFederatedCredential 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-01-31' = {
+resource runtimeFederatedCredential 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-01-31' = if (deployWorkloadInfra) {
   name: 'ethel-runtime'
   parent: runtimeIdentity
   properties: {
-    issuer: aks.outputs.oidcIssuerUrl
+    issuer: aks!.outputs.oidcIssuerUrl
     subject: 'system:serviceaccount:ethel:ethel-runtime'
     audiences: [
       'api://AzureADTokenExchange'
@@ -171,11 +188,11 @@ resource runtimeFederatedCredential 'Microsoft.ManagedIdentity/userAssignedIdent
   }
 }
 
-resource bootstrapFederatedCredential 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-01-31' = {
+resource bootstrapFederatedCredential 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-01-31' = if (deployWorkloadInfra) {
   name: 'ethel-bootstrap'
   parent: bootstrapIdentity
   properties: {
-    issuer: aks.outputs.oidcIssuerUrl
+    issuer: aks!.outputs.oidcIssuerUrl
     subject: 'system:serviceaccount:ethel:ethel-bootstrap'
     audiences: [
       'api://AzureADTokenExchange'
@@ -183,23 +200,23 @@ resource bootstrapFederatedCredential 'Microsoft.ManagedIdentity/userAssignedIde
   }
 }
 
-output AKS_CLUSTER_NAME string = aks.outputs.clusterName
-output AKS_CLUSTER_ID string = aks.outputs.clusterId
+output AKS_CLUSTER_NAME string = deployWorkloadInfra ? aks!.outputs.clusterName : ''
+output AKS_CLUSTER_ID string = deployWorkloadInfra ? aks!.outputs.clusterId : ''
 output ACR_NAME string = shared.outputs.registryName
 output ACR_LOGIN_SERVER string = shared.outputs.registryLoginServer
 output KEY_VAULT_NAME string = shared.outputs.vaultName
 output KEY_VAULT_ID string = shared.outputs.vaultId
 output STORAGE_ACCOUNT_NAME string = shared.outputs.storageName
 output DOCUMENT_CONTAINER_NAME string = shared.outputs.documentContainerName
-output POSTGRES_SERVER_NAME string = provisionPostgres == 'true' ? 'pg-${nameToken}' : ''
-output POSTGRES_FQDN string = provisionPostgres == 'true' ? 'pg-${nameToken}.postgres.database.azure.com' : ''
-output RUNTIME_IDENTITY_CLIENT_ID string = identities.outputs.runtimeIdentityClientId
-output BOOTSTRAP_IDENTITY_CLIENT_ID string = identities.outputs.bootstrapIdentityClientId
-output AI_ACCOUNT_ID string = foundry.outputs.foundryAccountId
-output AI_ACCOUNT_NAME string = foundry.outputs.foundryAccountName
-output AI_ACCOUNT_ENDPOINT string = foundry.outputs.foundryAccountEndpoint
-output AI_PROJECT_ID string = foundry.outputs.foundryProjectId
-output AI_PROJECT_NAME string = foundry.outputs.foundryProjectName
-output AI_EMBEDDING_DEPLOYMENT_NAME string = foundry.outputs.embeddingDeploymentName
-output AI_INFERENCE_DEPLOYMENT_NAME string = foundry.outputs.inferenceDeploymentName
-output AI_PRIVATE_ENDPOINT_ID string = foundry.outputs.privateEndpointId
+output POSTGRES_SERVER_NAME string = deployWorkloadInfra && provisionPostgres == 'true' ? 'pg-${nameToken}' : ''
+output POSTGRES_FQDN string = deployWorkloadInfra && provisionPostgres == 'true' ? 'pg-${nameToken}.postgres.database.azure.com' : ''
+output RUNTIME_IDENTITY_CLIENT_ID string = deployWorkloadInfra ? identities!.outputs.runtimeIdentityClientId : ''
+output BOOTSTRAP_IDENTITY_CLIENT_ID string = deployWorkloadInfra ? identities!.outputs.bootstrapIdentityClientId : ''
+output AI_ACCOUNT_ID string = deployWorkloadInfra ? foundry!.outputs.foundryAccountId : ''
+output AI_ACCOUNT_NAME string = deployWorkloadInfra ? foundry!.outputs.foundryAccountName : ''
+output AI_ACCOUNT_ENDPOINT string = deployWorkloadInfra ? foundry!.outputs.foundryAccountEndpoint : ''
+output AI_PROJECT_ID string = deployWorkloadInfra ? foundry!.outputs.foundryProjectId : ''
+output AI_PROJECT_NAME string = deployWorkloadInfra ? foundry!.outputs.foundryProjectName : ''
+output AI_EMBEDDING_DEPLOYMENT_NAME string = deployWorkloadInfra ? foundry!.outputs.embeddingDeploymentName : ''
+output AI_INFERENCE_DEPLOYMENT_NAME string = deployWorkloadInfra ? foundry!.outputs.inferenceDeploymentName : ''
+output AI_PRIVATE_ENDPOINT_ID string = deployWorkloadInfra ? foundry!.outputs.privateEndpointId : ''

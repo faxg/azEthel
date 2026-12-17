@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "7207680195082747094"
+      "templateHash": "10255683553506403292"
     },
     "workloadSources": [
       {
@@ -195,13 +195,13 @@
       }
     },
     "$fxv#2": "#!/usr/bin/env bash\nset -Eeuo pipefail\n\n[[ \"${DEPLOYMENT_CONSENT:-}\" == 'I agree' ]] || {\n  printf '%s\\n' 'Explicit consent to costs, public HTTPS and subscription preview registration is required.' >&2\n  exit 2\n}\n[[ \"${ENVIRONMENT_NAME:-}\" =~ ^[a-z][a-z0-9-]{0,19}$ ]] || {\n  printf '%s\\n' 'Environment name must start with a lowercase letter and contain only lowercase letters, digits and hyphens (at most 20 characters).' >&2\n  exit 2\n}\n: \"${SUBSCRIPTION_ID:?}\"\n\nstage='registering Azure prerequisites'\ntrap 'printf \"Portal prerequisite failure while %s. Inspect deployment-script logs; no rollback was attempted.\\n\" \"$stage\" >&2' ERR\naz account set --subscription \"$SUBSCRIPTION_ID\"\n\naccess_error=$(mktemp)\ntrap 'rm -f -- \"$access_error\"' EXIT\ndeadline=$((SECONDS + 600))\nuntil az provider show --namespace Microsoft.ContainerService --subscription \"$SUBSCRIPTION_ID\" \\\n  --query namespace --output tsv --only-show-errors >/dev/null 2>\"$access_error\"; do\n  if ! grep -Eq 'AuthorizationFailed|Forbidden' \"$access_error\" || (( SECONDS >= deadline )); then\n    cat \"$access_error\" >&2\n    printf '%s\\n' 'Cannot verify subscription registration access for the Portal identity.' >&2\n    exit 1\n  fi\n  printf '%s\\n' 'Waiting for the subscription registration role to propagate.' >&2\n  sleep 15\ndone\n\n# Include the foundation providers and the deployment-script container provider.\nproviders=(\n  Microsoft.Authorization Microsoft.Compute Microsoft.ContainerRegistry\n  Microsoft.ContainerService Microsoft.CognitiveServices Microsoft.DBforPostgreSQL\n  Microsoft.Insights Microsoft.KeyVault Microsoft.ManagedIdentity Microsoft.Network\n  Microsoft.OperationalInsights Microsoft.PolicyInsights Microsoft.Storage\n  Microsoft.ContainerInstance\n)\nfor provider in \"${providers[@]}\"; do\n  state=$(az provider show --namespace \"$provider\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --query registrationState --output tsv --only-show-errors)\n  case \"$state\" in\n    Registered) ;;\n    Registering|NotRegistered|Unregistered)\n      az provider register --namespace \"$provider\" --subscription \"$SUBSCRIPTION_ID\" --wait --output none --only-show-errors ;;\n    *)\n      printf 'Unexpected registration state for %s: %s\\n' \"$provider\" \"$state\" >&2\n      exit 1 ;;\n  esac\ndone\n\nstage='registering the subscription-wide AKS managed-domain preview'\naz feature register --namespace Microsoft.ContainerService --name DefaultDomainPreview \\\n  --subscription \"$SUBSCRIPTION_ID\" --output none --only-show-errors\ndeadline=$((SECONDS + 1800))\nwhile true; do\n  state=$(az feature show --namespace Microsoft.ContainerService --name DefaultDomainPreview \\\n    --subscription \"$SUBSCRIPTION_ID\" --query properties.state --output tsv --only-show-errors)\n  case \"$state\" in\n    Registered) break ;;\n    Registering|Pending)\n      (( SECONDS < deadline )) || {\n        printf '%s\\n' 'Timed out waiting for DefaultDomainPreview registration. Inspect the subscription feature before retrying.' >&2\n        exit 1\n      }\n      sleep 15 ;;\n    *)\n      printf 'Unexpected DefaultDomainPreview registration state: %s\\n' \"$state\" >&2\n      exit 1 ;;\n  esac\ndone\naz provider register --namespace Microsoft.ContainerService --subscription \"$SUBSCRIPTION_ID\" \\\n  --wait --output none --only-show-errors\nprintf '%s\\n' 'Azure providers and managed-domain preview are registered.'\n",
-    "$fxv#3": "#!/usr/bin/env bash\nset -Eeuo pipefail\numask 077\n\nportal_import_environment() {\n  local key value\n  az deployment group show --name \"$FOUNDATION_DEPLOYMENT\" --resource-group \"$RESOURCE_GROUP\" \\\n    --subscription \"$SUBSCRIPTION_ID\" --query properties.outputs --output json --only-show-errors >\"$workspace/foundation.json\"\n  jq -e 'type == \"object\" and length > 0 and all(.[]; .type == \"String\" and (.value | type == \"string\"))' \\\n    \"$workspace/foundation.json\" >/dev/null\n  azd --cwd \"$checkout\" env new \"$ENVIRONMENT_NAME\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --location \"$(az group show --name \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" --query location -o tsv)\" --no-prompt\n  while IFS= read -r key; do\n    value=$(jq -er --arg key \"$key\" '.[$key].value' \"$workspace/foundation.json\")\n    azd --cwd \"$checkout\" env set \"$key\" \"$value\" --environment \"$ENVIRONMENT_NAME\" --no-prompt\n  done < <(jq -r 'keys[]' \"$workspace/foundation.json\")\n  azd --cwd \"$checkout\" env set AZURE_RESOURCE_GROUP \"$RESOURCE_GROUP\" --environment \"$ENVIRONMENT_NAME\" --no-prompt\n  azd --cwd \"$checkout\" env set AZURE_TENANT_ID \"$TENANT_ID\" --environment \"$ENVIRONMENT_NAME\" --no-prompt\n  vault=$(jq -er '.KEY_VAULT_NAME.value' \"$workspace/foundation.json\")\n  cluster=$(jq -er '.AKS_CLUSTER_NAME.value' \"$workspace/foundation.json\")\n  postgres=$(jq -er '.POSTGRES_SERVER_NAME.value' \"$workspace/foundation.json\")\n  azd --cwd \"$checkout\" env set POSTGRES_ADMIN_PASSWORD \\\n    \"akvs://$SUBSCRIPTION_ID/$vault/postgres-admin-password\" --environment \"$ENVIRONMENT_NAME\" --no-prompt\n  azd --cwd \"$checkout\" env set PROVISION_POSTGRES true --environment \"$ENVIRONMENT_NAME\" --no-prompt\n}\n\nportal_prepare_workloads() {\n  local extensions routing\n  extensions=$(az postgres flexible-server parameter show --name azure.extensions --server-name \"$postgres\" \\\n    --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" --query value --output tsv --only-show-errors)\n  extensions=$(jq -nr --arg existing \"$extensions\" '\n    ($existing | split(\",\") | map(gsub(\"^\\\\s+|\\\\s+$\"; \"\") | ascii_downcase) | map(select(length > 0)))\n    + [\"uuid-ossp\", \"vector\"] | unique | join(\",\")')\n  az postgres flexible-server parameter set --name azure.extensions --value \"$extensions\" --server-name \"$postgres\" \\\n    --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" --output none --only-show-errors\n\n  az extension add --name aks-preview --version 19.0.0b26 --allow-preview true --yes --only-show-errors\n  routing=$(az aks show --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --query ingressProfile.webAppRouting.enabled --output tsv --only-show-errors)\n  if [[ \"$routing\" == true ]]; then\n    az aks approuting update --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n      --enable-default-domain --output none --only-show-errors\n  elif [[ -z \"$routing\" || \"$routing\" == false ]]; then\n    az aks approuting enable --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n      --enable-default-domain --nginx None --output none --only-show-errors\n  else\n    printf 'Unexpected application routing state: %s\\n' \"$routing\" >&2\n    return 1\n  fi\n  az aks update --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --enable-app-routing-istio --enable-gateway-api --output none --only-show-errors\n}\n\nportal_wait_access() {\n  local deadline=$((SECONDS + 600)) ready crd\n  az aks get-credentials --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --file \"$workspace/kubeconfig\" --format exec --overwrite-existing --only-show-errors\n  export KUBECONFIG=\"$workspace/kubeconfig\"\n  kubelogin convert-kubeconfig --login azurecli --kubeconfig \"$KUBECONFIG\"\n  while true; do\n    ready=true\n    if ! az keyvault secret list --vault-name \"$vault\" --subscription \"$SUBSCRIPTION_ID\" \\\n      --query '[].name' --output json --only-show-errors >\"$workspace/secrets.json\" 2>\"$workspace/access.err\"; then\n      ready=false\n    elif ! kubectl --request-timeout=30s get gatewayclass approuting-istio -o json >\"$workspace/gatewayclass.json\" 2>\"$workspace/access.err\"; then\n      ready=false\n    elif ! jq -e 'any(.status.conditions[]?; .type == \"Accepted\" and .status == \"True\")' \"$workspace/gatewayclass.json\" >/dev/null; then\n      ready=false\n    else\n      for crd in gateways.gateway.networking.k8s.io httproutes.gateway.networking.k8s.io defaultdomaincertificates.approuting.kubernetes.azure.com; do\n        if ! kubectl --request-timeout=30s get crd \"$crd\" -o json >\"$workspace/crd.json\" 2>\"$workspace/access.err\" ||\n          ! jq -e 'any(.status.conditions[]?; .type == \"Established\" and .status == \"True\")' \"$workspace/crd.json\" >/dev/null; then\n          ready=false\n          break\n        fi\n      done\n    fi\n    [[ \"$ready\" != true ]] || return 0\n    if (( SECONDS >= deadline )); then\n      printf '%s\\n' 'Timed out waiting for Key Vault/AKS permissions and managed Gateway CRDs.' >&2\n      cat \"$workspace/access.err\" >&2\n      return 1\n    fi\n    printf '%s\\n' 'Waiting for Key Vault/AKS permissions and managed Gateway CRDs.' >&2\n    sleep 15\n  done\n}\n\nportal_write_outputs() {\n  local url status group\n  kubectl --namespace ethel get configmap azethel-release -o json >\"$workspace/release.json\"\n  url=$(jq -er '.data.url | select(test(\"^https://ethel\\\\.[a-f0-9]{24}\\\\.[a-z0-9]+\\\\.aksapp\\\\.io$\"))' \"$workspace/release.json\")\n  status=$(curl --fail --silent --show-error --proto '=https' --max-time 30 --output /dev/null \\\n    --write-out '%{http_code}' \"$url/readyz\")\n  [[ \"$status\" == 200 ]] || { printf 'Expected HTTP 200 from App readiness, got %s.\\n' \"$status\" >&2; return 1; }\n  group=$(printf '%s' \"$RESOURCE_GROUP\" | jq -sRr @uri)\n  jq -n --arg url \"$url\" --arg passwordUrl \"https://portal.azure.com/#@$TENANT_ID/resource/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$group/providers/Microsoft.KeyVault/vaults/$vault/secrets\" \\\n    '{appUrl:$url, adminUsername:\"ethelapp_admin\", adminPasswordUrl:$passwordUrl}' >\"$AZ_SCRIPTS_OUTPUT_PATH\"\n}\n\nportal_main() {\n  : \"${SUBSCRIPTION_ID:?}\" \"${TENANT_ID:?}\" \"${RESOURCE_GROUP:?}\" \"${ENVIRONMENT_NAME:?}\"\n  : \"${SOURCE_REVISION:?}\" \"${RUNNER_CLIENT_ID:?}\" \"${FOUNDATION_DEPLOYMENT:?}\"\n  : \"${AZD_VERSION:?}\" \"${KUBECTL_VERSION:?}\" \"${AZ_SCRIPTS_OUTPUT_PATH:?}\"\n  [[ \"$SOURCE_REVISION\" =~ ^[a-f0-9]{40}$ ]] || { printf '%s\\n' 'A full source commit is required.' >&2; return 2; }\n\n  workspace=$(mktemp -d)\n  checkout=\"$workspace/source\"\n  trap 'rm -rf -- \"$workspace\"' EXIT\n  stage='installing deployment tools'\n  trap 'printf \"Portal rollout failed while %s. Inspect Azure deployment operations and the ethel release lock before retrying. No rollback was attempted.\\n\" \"$stage\" >&2' ERR\n  export AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_DEV_COLLECT_TELEMETRY=no\n  tdnf install -y git gettext tar gzip openssl coreutils ca-certificates\n  mkdir \"$workspace/bin\" \"$checkout\"\n  curl --fail --silent --show-error --location \\\n    \"https://azuresdkartifacts.z5.web.core.windows.net/azd/standalone/release/$AZD_VERSION/azd-linux-amd64.tar.gz\" \\\n    --output \"$workspace/azd.tar.gz\"\n  tar -xzf \"$workspace/azd.tar.gz\" -C \"$workspace/bin\"\n  mv \"$workspace/bin/azd-linux-amd64\" \"$workspace/bin/azd\"\n  chmod 700 \"$workspace/bin/azd\"\n  export PATH=\"$workspace/bin:$PATH\"\n  az aks install-cli --client-version \"v$KUBECTL_VERSION\" --kubelogin-version v0.2.22 \\\n    --install-location \"$workspace/bin/kubectl\" --kubelogin-install-location \"$workspace/bin/kubelogin\" --only-show-errors\n  stage='fetching the immutable azEthel source'\n  git -C \"$checkout\" init --quiet\n  git -C \"$checkout\" remote add origin https://github.com/faxg/azEthel.git\n  git -C \"$checkout\" fetch --quiet --depth=1 origin \"$SOURCE_REVISION\"\n  git -C \"$checkout\" checkout --quiet --detach FETCH_HEAD\n  [[ \"$(git -C \"$checkout\" rev-parse HEAD)\" == \"$SOURCE_REVISION\" ]]\n\n  stage='importing the provisioned target into private azd state'\n  az account set --subscription \"$SUBSCRIPTION_ID\"\n  azd auth login --managed-identity --client-id \"$RUNNER_CLIENT_ID\" --no-prompt\n  portal_import_environment\n  stage='preparing PostgreSQL extensions and managed HTTPS'\n  portal_prepare_workloads\n  portal_wait_access\n  stage='checking and releasing the pinned workloads'\n  bash \"$checkout/azethel\" deploy --check --no-progress --no-color\n  bash \"$checkout/azethel\" deploy --yes --no-progress --no-color\n  stage='reading the verified release URL'\n  portal_write_outputs\n}\n\nif [[ \"${BASH_SOURCE[0]}\" == \"$0\" ]]; then\n  portal_main \"$@\"\nfi\n",
+    "$fxv#3": "#!/usr/bin/env bash\nset -Eeuo pipefail\numask 077\n\nportal_import_environment() {\n  local key value\n  az deployment group show --name \"$FOUNDATION_DEPLOYMENT\" --resource-group \"$RESOURCE_GROUP\" \\\n    --subscription \"$SUBSCRIPTION_ID\" --query properties.outputs --output json --only-show-errors >\"$workspace/foundation.json\"\n  jq -e 'type == \"object\" and length > 0 and all(.[]; .type == \"String\" and (.value | type == \"string\"))' \\\n    \"$workspace/foundation.json\" >/dev/null\n  azd --cwd \"$checkout\" env new \"$ENVIRONMENT_NAME\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --location \"$(az group show --name \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" --query location -o tsv)\" --no-prompt\n  while IFS= read -r key; do\n    value=$(jq -er --arg key \"$key\" '.[$key].value' \"$workspace/foundation.json\")\n    azd --cwd \"$checkout\" env set \"$key\" \"$value\" --environment \"$ENVIRONMENT_NAME\" --no-prompt\n  done < <(jq -r 'keys[]' \"$workspace/foundation.json\")\n  azd --cwd \"$checkout\" env set AZURE_RESOURCE_GROUP \"$RESOURCE_GROUP\" --environment \"$ENVIRONMENT_NAME\" --no-prompt\n  azd --cwd \"$checkout\" env set AZURE_TENANT_ID \"$TENANT_ID\" --environment \"$ENVIRONMENT_NAME\" --no-prompt\n  vault=$(jq -er '.KEY_VAULT_NAME.value' \"$workspace/foundation.json\")\n  cluster=$(jq -er '.AKS_CLUSTER_NAME.value' \"$workspace/foundation.json\")\n  postgres=$(jq -er '.POSTGRES_SERVER_NAME.value' \"$workspace/foundation.json\")\n  azd --cwd \"$checkout\" env set POSTGRES_ADMIN_PASSWORD \\\n    \"akvs://$SUBSCRIPTION_ID/$vault/postgres-admin-password\" --environment \"$ENVIRONMENT_NAME\" --no-prompt\n  azd --cwd \"$checkout\" env set PROVISION_POSTGRES true --environment \"$ENVIRONMENT_NAME\" --no-prompt\n}\n\nportal_prepare_workloads() {\n  local extensions\n  extensions=$(az postgres flexible-server parameter show --name azure.extensions --server-name \"$postgres\" \\\n    --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" --query value --output tsv --only-show-errors)\n  extensions=$(jq -nr --arg existing \"$extensions\" '\n    ($existing | split(\",\") | map(gsub(\"^\\\\s+|\\\\s+$\"; \"\") | ascii_downcase) | map(select(length > 0)))\n    + [\"uuid-ossp\", \"vector\"] | unique | join(\",\")')\n  az postgres flexible-server parameter set --name azure.extensions --value \"$extensions\" --server-name \"$postgres\" \\\n    --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" --output none --only-show-errors\n\n  az extension add --name aks-preview --version 19.0.0b26 --allow-preview true --yes --only-show-errors\n}\n\nportal_wait_access() {\n  local deadline=$((SECONDS + 600)) ready crd\n  az aks get-credentials --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --file \"$workspace/kubeconfig\" --format exec --overwrite-existing --only-show-errors\n  export KUBECONFIG=\"$workspace/kubeconfig\"\n  kubelogin convert-kubeconfig --login azurecli --kubeconfig \"$KUBECONFIG\"\n  while true; do\n    ready=true\n    if ! az keyvault secret list --vault-name \"$vault\" --subscription \"$SUBSCRIPTION_ID\" \\\n      --query '[].name' --output json --only-show-errors >\"$workspace/secrets.json\" 2>\"$workspace/access.err\"; then\n      ready=false\n    elif ! kubectl --request-timeout=30s get gatewayclass approuting-istio -o json >\"$workspace/gatewayclass.json\" 2>\"$workspace/access.err\"; then\n      ready=false\n    elif ! jq -e 'any(.status.conditions[]?; .type == \"Accepted\" and .status == \"True\")' \"$workspace/gatewayclass.json\" >/dev/null; then\n      ready=false\n    else\n      for crd in gateways.gateway.networking.k8s.io httproutes.gateway.networking.k8s.io defaultdomaincertificates.approuting.kubernetes.azure.com; do\n        if ! kubectl --request-timeout=30s get crd \"$crd\" -o json >\"$workspace/crd.json\" 2>\"$workspace/access.err\" ||\n          ! jq -e 'any(.status.conditions[]?; .type == \"Established\" and .status == \"True\")' \"$workspace/crd.json\" >/dev/null; then\n          ready=false\n          break\n        fi\n      done\n    fi\n    [[ \"$ready\" != true ]] || return 0\n    if (( SECONDS >= deadline )); then\n      printf '%s\\n' 'Timed out waiting for Key Vault/AKS permissions and managed Gateway CRDs.' >&2\n      cat \"$workspace/access.err\" >&2\n      return 1\n    fi\n    printf '%s\\n' 'Waiting for Key Vault/AKS permissions and managed Gateway CRDs.' >&2\n    sleep 15\n  done\n}\n\nportal_write_outputs() {\n  local url status group\n  kubectl --namespace ethel get configmap azethel-release -o json >\"$workspace/release.json\"\n  url=$(jq -er '.data.url | select(test(\"^https://ethel\\\\.[a-f0-9]{24}\\\\.[a-z0-9]+\\\\.aksapp\\\\.io$\"))' \"$workspace/release.json\")\n  status=$(curl --fail --silent --show-error --proto '=https' --max-time 30 --output /dev/null \\\n    --write-out '%{http_code}' \"$url/readyz\")\n  [[ \"$status\" == 200 ]] || { printf 'Expected HTTP 200 from App readiness, got %s.\\n' \"$status\" >&2; return 1; }\n  group=$(printf '%s' \"$RESOURCE_GROUP\" | jq -sRr @uri)\n  jq -n --arg url \"$url\" --arg passwordUrl \"https://portal.azure.com/#@$TENANT_ID/resource/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$group/providers/Microsoft.KeyVault/vaults/$vault/secrets\" \\\n    '{appUrl:$url, adminUsername:\"ethelapp_admin\", adminPasswordUrl:$passwordUrl}' >\"$AZ_SCRIPTS_OUTPUT_PATH\"\n}\n\nportal_main() {\n  : \"${SUBSCRIPTION_ID:?}\" \"${TENANT_ID:?}\" \"${RESOURCE_GROUP:?}\" \"${ENVIRONMENT_NAME:?}\"\n  : \"${SOURCE_REVISION:?}\" \"${RUNNER_CLIENT_ID:?}\" \"${FOUNDATION_DEPLOYMENT:?}\"\n  : \"${AZD_VERSION:?}\" \"${KUBECTL_VERSION:?}\" \"${AZ_SCRIPTS_OUTPUT_PATH:?}\"\n  [[ \"$SOURCE_REVISION\" =~ ^[a-f0-9]{40}$ ]] || { printf '%s\\n' 'A full source commit is required.' >&2; return 2; }\n\n  workspace=$(mktemp -d)\n  checkout=\"$workspace/source\"\n  trap 'rm -rf -- \"$workspace\"' EXIT\n  stage='installing deployment tools'\n  trap 'printf \"Portal rollout failed while %s. Inspect Azure deployment operations and the ethel release lock before retrying. No rollback was attempted.\\n\" \"$stage\" >&2' ERR\n  export AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_DEV_COLLECT_TELEMETRY=no\n  tdnf install -y git gettext tar gzip openssl coreutils ca-certificates\n  mkdir \"$workspace/bin\" \"$checkout\"\n  curl --fail --silent --show-error --location \\\n    \"https://azuresdkartifacts.z5.web.core.windows.net/azd/standalone/release/$AZD_VERSION/azd-linux-amd64.tar.gz\" \\\n    --output \"$workspace/azd.tar.gz\"\n  tar -xzf \"$workspace/azd.tar.gz\" -C \"$workspace/bin\"\n  mv \"$workspace/bin/azd-linux-amd64\" \"$workspace/bin/azd\"\n  chmod 700 \"$workspace/bin/azd\"\n  export PATH=\"$workspace/bin:$PATH\"\n  az aks install-cli --client-version \"v$KUBECTL_VERSION\" --kubelogin-version v0.2.22 \\\n    --install-location \"$workspace/bin/kubectl\" --kubelogin-install-location \"$workspace/bin/kubelogin\" --only-show-errors\n  stage='fetching the immutable azEthel source'\n  git -C \"$checkout\" init --quiet\n  git -C \"$checkout\" remote add origin https://github.com/faxg/azEthel.git\n  git -C \"$checkout\" fetch --quiet --depth=1 origin \"$SOURCE_REVISION\"\n  git -C \"$checkout\" checkout --quiet --detach FETCH_HEAD\n  [[ \"$(git -C \"$checkout\" rev-parse HEAD)\" == \"$SOURCE_REVISION\" ]]\n\n  stage='importing the provisioned target into private azd state'\n  az account set --subscription \"$SUBSCRIPTION_ID\"\n  azd auth login --managed-identity --client-id \"$RUNNER_CLIENT_ID\" --no-prompt\n  portal_import_environment\n  stage='preparing PostgreSQL extensions and managed HTTPS'\n  portal_prepare_workloads\n  portal_wait_access\n  stage='checking and releasing the pinned workloads'\n  bash \"$checkout/azethel\" deploy --check --no-progress --no-color\n  bash \"$checkout/azethel\" deploy --yes --no-progress --no-color\n  stage='reading the verified release URL'\n  portal_write_outputs\n}\n\nif [[ \"${BASH_SOURCE[0]}\" == \"$0\" ]]; then\n  portal_main \"$@\"\nfi\n",
     "tools": "[variables('$fxv#0').features]",
     "platformSettings": "[variables('$fxv#1').data]",
     "token": "[uniqueString(resourceGroup().id, parameters('environmentName'))]",
     "administratorObjectId": "[deployer().objectId]",
     "runnerLocation": "[variables('platformSettings').DEFAULT_AZURE_LOCATION]",
-    "sourceRevision": "7831cd6d3bfe3e194adf42daaad749f57c2608a0"
+    "sourceRevision": "54670dcf804734b165cb97a720d2145457092637"
   },
   "resources": [
     {
@@ -444,6 +444,9 @@
           "kubernetesVersion": {
             "value": "[variables('platformSettings').DEFAULT_AKS_KUBERNETES_VERSION]"
           },
+          "enableManagedHttps": {
+            "value": true
+          },
           "clusterAdminPrincipalId": {
             "value": "[variables('administratorObjectId')]"
           },
@@ -500,7 +503,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.49.2.45890",
-              "templateHash": "11084726752022738763"
+              "templateHash": "16098770340395263237"
             }
           },
           "parameters": {
@@ -528,6 +531,13 @@
               "type": "string",
               "metadata": {
                 "description": "Explicit currently supported Kubernetes major.minor selected by the operator."
+              }
+            },
+            "enableManagedHttps": {
+              "type": "bool",
+              "defaultValue": false,
+              "metadata": {
+                "description": "Internal provisioning switch; requires the subscription-wide DefaultDomainPreview feature registration."
               }
             },
             "clusterAdminPrincipalId": {
@@ -596,6 +606,18 @@
             "inferenceCapacity": {
               "type": "int"
             },
+            "provisionBootstrapOnly": {
+              "type": "string",
+              "defaultValue": "false",
+              "allowedValues": [
+                "",
+                "false",
+                "true"
+              ],
+              "metadata": {
+                "description": "Internal bootstrap switch managed by azethel provision to deploy shared services (Key Vault) before workload infrastructure."
+              }
+            },
             "provisionPostgres": {
               "type": "string",
               "defaultValue": "false",
@@ -626,10 +648,12 @@
             }
           },
           "variables": {
-            "nameToken": "[toLower(format('{0}{1}', take(replace(parameters('environmentName'), '-', ''), 5), uniqueString(resourceGroup().id, parameters('environmentName'))))]"
+            "nameToken": "[toLower(format('{0}{1}', take(replace(parameters('environmentName'), '-', ''), 5), uniqueString(resourceGroup().id, parameters('environmentName'))))]",
+            "deployWorkloadInfra": "[not(equals(parameters('provisionBootstrapOnly'), 'true'))]"
           },
           "resources": [
             {
+              "condition": "[variables('deployWorkloadInfra')]",
               "type": "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials",
               "apiVersion": "2023-01-31",
               "name": "[format('{0}/{1}', format('id-runtime-{0}', variables('nameToken')), 'ethel-runtime')]",
@@ -645,6 +669,7 @@
               ]
             },
             {
+              "condition": "[variables('deployWorkloadInfra')]",
               "type": "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials",
               "apiVersion": "2023-01-31",
               "name": "[format('{0}/{1}', format('id-bootstrap-{0}', variables('nameToken')), 'ethel-bootstrap')]",
@@ -660,6 +685,7 @@
               ]
             },
             {
+              "condition": "[variables('deployWorkloadInfra')]",
               "type": "Microsoft.Resources/deployments",
               "apiVersion": "2025-04-01",
               "name": "network",
@@ -1065,6 +1091,7 @@
               }
             },
             {
+              "condition": "[variables('deployWorkloadInfra')]",
               "type": "Microsoft.Resources/deployments",
               "apiVersion": "2025-04-01",
               "name": "identities",
@@ -1294,6 +1321,7 @@
               ]
             },
             {
+              "condition": "[variables('deployWorkloadInfra')]",
               "type": "Microsoft.Resources/deployments",
               "apiVersion": "2025-04-01",
               "name": "foundry",
@@ -1693,6 +1721,7 @@
               ]
             },
             {
+              "condition": "[variables('deployWorkloadInfra')]",
               "type": "Microsoft.Resources/deployments",
               "apiVersion": "2025-04-01",
               "name": "aks",
@@ -1710,6 +1739,9 @@
                   },
                   "kubernetesVersion": {
                     "value": "[parameters('kubernetesVersion')]"
+                  },
+                  "enableManagedHttps": {
+                    "value": "[parameters('enableManagedHttps')]"
                   },
                   "clusterAdminPrincipalId": {
                     "value": "[toLower(if(empty(parameters('clusterAdminPrincipalIdOverride')), parameters('clusterAdminPrincipalId'), parameters('clusterAdminPrincipalIdOverride')))]"
@@ -1743,7 +1775,7 @@
                     "_generator": {
                       "name": "bicep",
                       "version": "0.49.2.45890",
-                      "templateHash": "16769749298131811240"
+                      "templateHash": "16990151718580047031"
                     }
                   },
                   "parameters": {
@@ -1765,6 +1797,13 @@
                       "type": "string",
                       "metadata": {
                         "description": "Currently supported Kubernetes major.minor version explicitly selected by preflight."
+                      }
+                    },
+                    "enableManagedHttps": {
+                      "type": "bool",
+                      "defaultValue": false,
+                      "metadata": {
+                        "description": "Enable AKS managed Gateway API and the subscription-preview aksapp.io default domain."
                       }
                     },
                     "clusterAdminPrincipalId": {
@@ -1870,61 +1909,7 @@
                           "[format('{0}', parameters('clusterIdentityId'))]": {}
                         }
                       },
-                      "properties": {
-                        "kubernetesVersion": "[parameters('kubernetesVersion')]",
-                        "enableRBAC": true,
-                        "disableLocalAccounts": true,
-                        "aadProfile": {
-                          "managed": true,
-                          "enableAzureRBAC": true
-                        },
-                        "apiServerAccessProfile": {
-                          "subnetId": "[parameters('apiSubnetId')]"
-                        },
-                        "hostedSystemProfile": {
-                          "systemNodeSubnetID": "[parameters('systemSubnetId')]",
-                          "nodeSubnetID": "[parameters('userSubnetId')]"
-                        },
-                        "identityProfile": {
-                          "kubeletidentity": {
-                            "resourceId": "[parameters('kubeletIdentityId')]"
-                          }
-                        },
-                        "networkProfile": {
-                          "networkPlugin": "azure",
-                          "networkPluginMode": "overlay",
-                          "networkDataplane": "cilium",
-                          "outboundType": "loadBalancer",
-                          "podCidr": "10.244.0.0/16",
-                          "serviceCidr": "10.0.0.0/16",
-                          "dnsServiceIP": "10.0.0.10"
-                        },
-                        "nodeProvisioningProfile": {
-                          "mode": "Auto"
-                        },
-                        "addonProfiles": {
-                          "azureKeyvaultSecretsProvider": {
-                            "enabled": true,
-                            "config": {
-                              "enableSecretRotation": "true"
-                            }
-                          }
-                        },
-                        "oidcIssuerProfile": {
-                          "enabled": true
-                        },
-                        "securityProfile": {
-                          "workloadIdentity": {
-                            "enabled": true
-                          }
-                        },
-                        "azureMonitorProfile": {
-                          "containerInsights": {
-                            "enabled": true,
-                            "logAnalyticsWorkspaceResourceId": "[parameters('logAnalyticsWorkspaceId')]"
-                          }
-                        }
-                      }
+                      "properties": "[shallowMerge(createArray(createObject('kubernetesVersion', parameters('kubernetesVersion'), 'enableRBAC', true(), 'disableLocalAccounts', true(), 'aadProfile', createObject('managed', true(), 'enableAzureRBAC', true()), 'apiServerAccessProfile', createObject('subnetId', parameters('apiSubnetId')), 'hostedSystemProfile', createObject('systemNodeSubnetID', parameters('systemSubnetId'), 'nodeSubnetID', parameters('userSubnetId')), 'identityProfile', createObject('kubeletidentity', createObject('resourceId', parameters('kubeletIdentityId'))), 'networkProfile', createObject('networkPlugin', 'azure', 'networkPluginMode', 'overlay', 'networkDataplane', 'cilium', 'outboundType', 'loadBalancer', 'podCidr', '10.244.0.0/16', 'serviceCidr', '10.0.0.0/16', 'dnsServiceIP', '10.0.0.10'), 'nodeProvisioningProfile', createObject('mode', 'Auto')), if(parameters('enableManagedHttps'), createObject('ingressProfile', createObject('gatewayAPI', createObject('installation', 'Standard'), 'webAppRouting', createObject('enabled', true(), 'defaultDomain', createObject('enabled', true()), 'nginx', createObject('defaultIngressControllerType', 'None'), 'gatewayAPIImplementations', createObject('appRoutingIstio', createObject('mode', 'Enabled'))))), createObject()), createObject('addonProfiles', createObject('azureKeyvaultSecretsProvider', createObject('enabled', true(), 'config', createObject('enableSecretRotation', 'true'))), 'oidcIssuerProfile', createObject('enabled', true()), 'securityProfile', createObject('workloadIdentity', createObject('enabled', true())), 'azureMonitorProfile', createObject('containerInsights', createObject('enabled', true(), 'logAnalyticsWorkspaceResourceId', parameters('logAnalyticsWorkspaceId'))))))]"
                     },
                     {
                       "type": "Microsoft.Authorization/roleAssignments",
@@ -1967,7 +1952,7 @@
               ]
             },
             {
-              "condition": "[equals(parameters('provisionPostgres'), 'true')]",
+              "condition": "[and(variables('deployWorkloadInfra'), equals(parameters('provisionPostgres'), 'true'))]",
               "type": "Microsoft.Resources/deployments",
               "apiVersion": "2025-04-01",
               "name": "postgres",
@@ -2215,11 +2200,11 @@
           "outputs": {
             "AKS_CLUSTER_NAME": {
               "type": "string",
-              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'aks'), '2025-04-01').outputs.clusterName.value]"
+              "value": "[if(variables('deployWorkloadInfra'), reference(resourceId('Microsoft.Resources/deployments', 'aks'), '2025-04-01').outputs.clusterName.value, '')]"
             },
             "AKS_CLUSTER_ID": {
               "type": "string",
-              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'aks'), '2025-04-01').outputs.clusterId.value]"
+              "value": "[if(variables('deployWorkloadInfra'), reference(resourceId('Microsoft.Resources/deployments', 'aks'), '2025-04-01').outputs.clusterId.value, '')]"
             },
             "ACR_NAME": {
               "type": "string",
@@ -2247,51 +2232,51 @@
             },
             "POSTGRES_SERVER_NAME": {
               "type": "string",
-              "value": "[if(equals(parameters('provisionPostgres'), 'true'), format('pg-{0}', variables('nameToken')), '')]"
+              "value": "[if(and(variables('deployWorkloadInfra'), equals(parameters('provisionPostgres'), 'true')), format('pg-{0}', variables('nameToken')), '')]"
             },
             "POSTGRES_FQDN": {
               "type": "string",
-              "value": "[if(equals(parameters('provisionPostgres'), 'true'), format('pg-{0}.postgres.database.azure.com', variables('nameToken')), '')]"
+              "value": "[if(and(variables('deployWorkloadInfra'), equals(parameters('provisionPostgres'), 'true')), format('pg-{0}.postgres.database.azure.com', variables('nameToken')), '')]"
             },
             "RUNTIME_IDENTITY_CLIENT_ID": {
               "type": "string",
-              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'identities'), '2025-04-01').outputs.runtimeIdentityClientId.value]"
+              "value": "[if(variables('deployWorkloadInfra'), reference(resourceId('Microsoft.Resources/deployments', 'identities'), '2025-04-01').outputs.runtimeIdentityClientId.value, '')]"
             },
             "BOOTSTRAP_IDENTITY_CLIENT_ID": {
               "type": "string",
-              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'identities'), '2025-04-01').outputs.bootstrapIdentityClientId.value]"
+              "value": "[if(variables('deployWorkloadInfra'), reference(resourceId('Microsoft.Resources/deployments', 'identities'), '2025-04-01').outputs.bootstrapIdentityClientId.value, '')]"
             },
             "AI_ACCOUNT_ID": {
               "type": "string",
-              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.foundryAccountId.value]"
+              "value": "[if(variables('deployWorkloadInfra'), reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.foundryAccountId.value, '')]"
             },
             "AI_ACCOUNT_NAME": {
               "type": "string",
-              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.foundryAccountName.value]"
+              "value": "[if(variables('deployWorkloadInfra'), reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.foundryAccountName.value, '')]"
             },
             "AI_ACCOUNT_ENDPOINT": {
               "type": "string",
-              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.foundryAccountEndpoint.value]"
+              "value": "[if(variables('deployWorkloadInfra'), reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.foundryAccountEndpoint.value, '')]"
             },
             "AI_PROJECT_ID": {
               "type": "string",
-              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.foundryProjectId.value]"
+              "value": "[if(variables('deployWorkloadInfra'), reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.foundryProjectId.value, '')]"
             },
             "AI_PROJECT_NAME": {
               "type": "string",
-              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.foundryProjectName.value]"
+              "value": "[if(variables('deployWorkloadInfra'), reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.foundryProjectName.value, '')]"
             },
             "AI_EMBEDDING_DEPLOYMENT_NAME": {
               "type": "string",
-              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.embeddingDeploymentName.value]"
+              "value": "[if(variables('deployWorkloadInfra'), reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.embeddingDeploymentName.value, '')]"
             },
             "AI_INFERENCE_DEPLOYMENT_NAME": {
               "type": "string",
-              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.inferenceDeploymentName.value]"
+              "value": "[if(variables('deployWorkloadInfra'), reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.inferenceDeploymentName.value, '')]"
             },
             "AI_PRIVATE_ENDPOINT_ID": {
               "type": "string",
-              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.privateEndpointId.value]"
+              "value": "[if(variables('deployWorkloadInfra'), reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.privateEndpointId.value, '')]"
             }
           }
         }

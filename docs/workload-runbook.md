@@ -15,22 +15,25 @@ source refs, Azure resource state, secret metadata, and AKS capabilities using
 a private temporary Entra kubeconfig. It does not write Azure/Kubernetes
 state, call models, or verify image builds/pulls and pod dependency access.
 
-Check or enable these prerequisites separately from rollout, using the
-selected environment's targets:
+`./azethel provision` prepares the managed AKS ingress and PostgreSQL extension
+allowlist as part of infrastructure provisioning. `./azethel deploy --check`
+then verifies them read-only before rollout, using the selected environment's
+targets:
 
 | Prerequisite | Setup and readback |
 |---|---|
-| Private PostgreSQL | Read `az postgres flexible-server parameter show --name azure.extensions` for the targeted server. After approval, set `azure.extensions` to the **merged** list including `uuid-ossp` and `vector`; read it back and check pending restart. Preserve other extensions. |
-| Managed Gateway API | Check the Gateway and HTTPRoute CRDs and an Accepted `approuting-istio` GatewayClass. For missing capabilities, see [AKS application routing](https://learn.microsoft.com/azure/aks/app-routing-gateway-api) and `az aks update --enable-gateway-api --enable-app-routing-istio`. |
-| Managed `aksapp.io` DNS and TLS | Obtain explicit preview consent. Follow the [existing-cluster procedure](https://learn.microsoft.com/azure/aks/app-routing-default-domain#enable-on-an-existing-cluster), verify CLI/extension support, and use `--nginx None` when enabling the add-on. Verify `az aks approuting defaultdomain show` and an Established `DefaultDomainCertificate` CRD. Stop if unavailable; the CLI has no customer-domain or HTTP fallback. |
+| Private PostgreSQL | Provision reads `azure.extensions`, preserves existing entries, adds `uuid-ossp` and `vector` if missing, then reads the value back and verifies no restart is pending. |
+| Managed Gateway API | Provision declares Gateway API and the `approuting-istio` implementation in the AKS resource; deploy preflight checks the Gateway/HTTPRoute CRDs and an Accepted `approuting-istio` GatewayClass. |
+| Managed `aksapp.io` DNS and TLS | Provision's confirmation covers `DefaultDomainPreview` registration, which is subscription-wide, only when needed. The AKS resource enables the managed default domain without nginx; deploy preflight verifies the domain and an Established `DefaultDomainCertificate` CRD. Stop if preflight fails; there is no customer-domain or HTTP fallback. |
 | Foundry | Require both deployments, private networking, and enabled Key Vault key metadata. See [Foundry integration](foundry-integration.md). |
 | Image licensing | Before public access or image distribution, verify the licenses of the exact [source pins](../config/sources.json). The reviewed pins use AGPLv3; retain notices and make corresponding source available as required, including the applied Flow patch. |
 
 For managed domains, use Azure CLI 2.86.0+ and `aks-preview` 19.0.0b26+.
-If the check fails, run the printed read-only `az aks approuting defaultdomain
-show` command and inspect permissions, connectivity, and CLI support before
-assuming the domain is disabled. Preview registration and enablement require
-separate consent; they are not part of `deploy --check`.
+If the check fails, rerun `./azethel provision` to reconcile infrastructure,
+then run the printed read-only `az aks approuting defaultdomain show` command
+and inspect permissions, connectivity, and CLI support. Preview registration
+requires explicit provisioning consent; neither registration nor resource
+changes occur in `validate`, `diagnose`, or `deploy --check`.
 
 The initial App password needs no manual setup. See
 [administrator setup](#initial-ethelapp-administrator) for an

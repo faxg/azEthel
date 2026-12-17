@@ -67,7 +67,7 @@ settings_load() {
   settings_defaults_load
   local -A azd_values=()
   local -a allowed=("${setting_names[@]}" AZURE_ENV_NAME AZURE_SUBSCRIPTION_ID AZURE_TENANT_ID AZURE_RESOURCE_GROUP
-    AZETHEL_PENDING_RESOURCE_GROUP KEY_VAULT_NAME PROVISION_POSTGRES POSTGRES_ADMIN_PASSWORD
+    AZETHEL_PENDING_RESOURCE_GROUP KEY_VAULT_NAME ENABLE_MANAGED_HTTPS GRANT_FOUNDRY_USER_ROLE PROVISION_BOOTSTRAP_ONLY PROVISION_POSTGRES POSTGRES_ADMIN_PASSWORD
     AKS_CLUSTER_ADMIN_PRINCIPAL_ID ETHELAPP_ADMIN_PASSWORD AKS_CLUSTER_NAME ACR_NAME ACR_LOGIN_SERVER
     STORAGE_ACCOUNT_NAME DOCUMENT_CONTAINER_NAME POSTGRES_SERVER_NAME POSTGRES_FQDN
     RUNTIME_IDENTITY_CLIENT_ID BOOTSTRAP_IDENTITY_CLIENT_ID AI_ACCOUNT_NAME
@@ -159,7 +159,7 @@ settings_check_cluster_admin_override() {
 }
 
 settings_write_infrastructure_parameters() {
-  local postgres=$1 destination=$2
+  local postgres=$1 destination=$2 enable_managed_https=${3:-false} grant_foundry_user_role=${4:-true}
   local principal_id
   principal_id=$(jq -er '.oid | strings | select(test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))' \
     "$work/preflight-az-principal.json") || return 1
@@ -172,6 +172,8 @@ settings_write_infrastructure_parameters() {
   jq -n --arg name "${env_values[AZURE_ENV_NAME]}" \
     --arg location "${settings[AZURE_LOCATION]}" --arg aks "${settings[AKS_KUBERNETES_VERSION]}" \
     --arg principal_id "$principal_id" --arg admin_override "${env_values[AKS_CLUSTER_ADMIN_PRINCIPAL_ID]-}" \
+    --arg enable_managed_https "$enable_managed_https" \
+    --arg grant_foundry_user_role "$grant_foundry_user_role" \
     --arg ai_location "${settings[AZURE_AI_LOCATION]}" \
     --arg embedding_deployment "${settings[AZURE_AI_EMBEDDING_DEPLOYMENT_NAME]}" \
     --arg embedding_model "${settings[AZURE_AI_EMBEDDING_MODEL_NAME]}" \
@@ -194,6 +196,9 @@ settings_write_infrastructure_parameters() {
           embeddingCapacity:$embedding_capacity, inferenceDeploymentName:$inference_deployment,
           inferenceModelName:$inference_model, inferenceModelVersion:$inference_version,
           inferenceSkuName:$inference_sku, inferenceCapacity:$inference_capacity,
+          enableManagedHttps:($enable_managed_https == "true"),
+          grantFoundryUserRole:($grant_foundry_user_role == "true"),
+          provisionBootstrapOnly:"false",
           provisionPostgres:$pg,
           postgresAdminPassword:(if $pg == "true" then "PreviewOnly123!NotARealPassword" else "" end)
         } | to_entries | map({key:.key,value:{value:

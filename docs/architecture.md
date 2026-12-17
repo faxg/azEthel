@@ -202,7 +202,7 @@ terminal UI with `bash scripts/build-tui.sh` (Go 1.26+).
 | `estimate` | Read-only | Look up an approximate, partial monthly USD Azure retail estimate |
 | `validate` | Read-only (saves missing target only on interactive confirmation) | Validate Bicep parameters against Azure; `--deployed` verifies live foundation resources |
 | `create-or-use <group>` | Creates named group only on confirmation | Create or reuse a resource group and save it as the `azd` target |
-| `provision` | **Billable** (confirms first) | Provision AKS, Foundry, Key Vault, ACR, Storage, and optional PostgreSQL (`--skip-postgres`) |
+| `provision` | **Billable** (confirms first) | Provision AKS, Foundry, Key Vault, ACR, Storage, and optional PostgreSQL; configure managed HTTPS/Gateway API and the required PostgreSQL extensions (`--skip-postgres` omits PostgreSQL) |
 | `deploy --check` | Read-only | Verify saved foundation outputs, secret metadata, AKS Gateway/domain readiness, and source pins |
 | `deploy` | **Billable** (confirms first) | Build pinned images, prepare databases/credentials, roll out App and Flow, and publish HTTPS (`--reset-admin-password` resets login only) |
 | `deprovision` | **Destructive** (typed group name) | Delete the entire selected resource group and all its data (`--purge` removes eligible soft-deleted vaults and Cognitive Services/Foundry accounts) |
@@ -218,7 +218,11 @@ terminal UI with `bash scripts/build-tui.sh` (Go 1.26+).
 - **Infrastructure options:** `--skip-postgres` omits PostgreSQL (and never
   deletes an existing server). `diagnose` validates both `--location` and
   `--ai-location` against [config/eu-data-boundary-regions.txt](../config/eu-data-boundary-regions.txt);
-  `diagnose --managed-domain` adds a preview-registration check. `validate`
+  `diagnose --managed-domain` adds a read-only preview-registration check.
+  `provision` requests explicit confirmation before registering the
+  subscription-wide AKS preview feature when needed, then configures managed
+  HTTPS/Gateway API and merges PostgreSQL `uuid-ossp`/`vector` allowlisting
+  without removing existing extensions. `validate`
   compiles Bicep with an inert password and can select/save missing targets
   after confirmation; `validate --deployed` checks resource existence and
   provisioning state, not workloads or full drift. `create-or-use <group>`

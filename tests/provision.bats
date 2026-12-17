@@ -58,9 +58,12 @@ case "$*" in
   'provision --no-prompt')
     [[ "$AZURE_RESOURCE_GROUP" == "${EXPECTED_GROUP:-$(jq -r .AZURE_RESOURCE_GROUP "$AZD_STATE")}" && "$AZURE_ENV_NAME" == test ]]
     PROVISION_POSTGRES=$(jq -er '.PROVISION_POSTGRES' "$AZD_STATE")
+    PROVISION_BOOTSTRAP_ONLY=$(jq -r '.PROVISION_BOOTSTRAP_ONLY // "false"' "$AZD_STATE")
     printf 'cluster admin principal=%s\n' "$AZURE_PRINCIPAL_ID" >>"$TOOL_LOG"
     printf 'cluster admin override=%s\n' "$AKS_CLUSTER_ADMIN_PRINCIPAL_ID" >>"$TOOL_LOG"
+    printf 'managed HTTPS=%s\n' "$ENABLE_MANAGED_HTTPS" >>"$TOOL_LOG"
     if [[ -n "${PROVISION_DELAY:-}" ]]; then sleep "$PROVISION_DELAY"; fi
+    printf 'provision bootstrap=%s phase=%s\n' "$PROVISION_BOOTSTRAP_ONLY" "$PROVISION_POSTGRES" >>"$TOOL_LOG"
     printf 'provision phase=%s\n' "$PROVISION_POSTGRES" >>"$TOOL_LOG"
     printf 'postgres params=%s,%s,%s secret=%s\n' "$POSTGRES_VERSION" "$POSTGRES_SKU_NAME" "$POSTGRES_SKU_TIER" "${POSTGRES_ADMIN_PASSWORD:+present}" >>"$TOOL_LOG"
     if [[ -n "${TRANSIENT_PROVISION_FAILURES:-}" ]]; then
@@ -78,8 +81,36 @@ case "$*" in
       printf '%s' "${PROVISION_STDERR:-}" >&2
       exit 7
     fi
-    jq '.KEY_VAULT_NAME="kv-fixture"' "$AZD_STATE" >"$AZD_STATE.next"
-    mv "$AZD_STATE.next" "$AZD_STATE" ;;
+    if [[ "${OMIT_AZD_OUTPUTS:-}" != true ]]; then
+      jq --arg boot "$PROVISION_BOOTSTRAP_ONLY" --arg pg "$PROVISION_POSTGRES" \
+        --arg omit_pg "${OMIT_POSTGRES_OUTPUTS:-false}" '
+        . + {
+          ACR_NAME: "acrfixture",
+          ACR_LOGIN_SERVER: "acrfixture.azurecr.io",
+          KEY_VAULT_NAME: "kv-fixture",
+          KEY_VAULT_ID: "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.Example/resources/vaultId",
+          STORAGE_ACCOUNT_NAME: "stfixture",
+          DOCUMENT_CONTAINER_NAME: "documents"
+        } + (if $boot == "true" then {} else {
+          AKS_CLUSTER_NAME: "aks-fixture",
+          AKS_CLUSTER_ID: "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.Example/resources/clusterId",
+          RUNTIME_IDENTITY_CLIENT_ID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+          BOOTSTRAP_IDENTITY_CLIENT_ID: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+          AI_ACCOUNT_ID: "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.Example/resources/foundryAccountId",
+          AI_ACCOUNT_NAME: "ai-fixture",
+          AI_ACCOUNT_ENDPOINT: "https://ai-fixture.openai.azure.com/",
+          AI_PROJECT_ID: "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.Example/resources/foundryProjectId",
+          AI_PROJECT_NAME: "ethel",
+          AI_EMBEDDING_DEPLOYMENT_NAME: "ethel-embedding",
+          AI_INFERENCE_DEPLOYMENT_NAME: "ethel-reasoning",
+          AI_PRIVATE_ENDPOINT_ID: "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.Example/resources/privateEndpointId"
+        } + (if $pg == "true" and $omit_pg != "true" then {
+          POSTGRES_SERVER_NAME: "pg-fixture",
+          POSTGRES_FQDN: "pg-fixture.postgres.database.azure.com"
+        } else {} end) end)
+      ' "$AZD_STATE" >"$AZD_STATE.next"
+      mv "$AZD_STATE.next" "$AZD_STATE"
+    fi ;;
   *) exit 9 ;;
 esac
 STUB
@@ -104,12 +135,36 @@ case "$*" in
   'provider show '*)
     jq -n --arg namespace "$4" --arg state "${PROVIDER_SHOW_STATE:-Registered}" \
       '{namespace:$namespace,registrationState:$state}' ;;
+  'feature show --namespace Microsoft.ContainerService --name DefaultDomainPreview --subscription '*)
+    if [[ -f "$TEST_ROOT/default-domain-registered" ]]; then printf 'Registered\n'
+    else printf '%s\n' "${FEATURE_STATE:-Registered}"; fi ;;
+  'feature register --namespace Microsoft.ContainerService --name DefaultDomainPreview --subscription '*)
+    [[ "${FAIL_FEATURE_REGISTER:-}" != true ]] || exit 7
+    touch "$TEST_ROOT/default-domain-registered" ;;
   'bicep build '*) printf '{}\n' ;;
   'bicep version') printf 'Bicep fixture\n' ;;
   'aks get-versions '*) jq -c .aks "$NODE_RESPONSES" ;;
   'postgres flexible-server list-skus '*)
     if [[ "${FAIL_POSTGRES_SKU:-}" == true ]]; then printf '[]\n'
     else jq -c '.postgres + [{name:"Standard_D4s_v3",tier:"GeneralPurpose"}]' "$NODE_RESPONSES"; fi ;;
+  'postgres flexible-server parameter show '*)
+    [[ "${FAIL_POSTGRES_EXTENSION_READ:-}" != true ]] || exit 7
+    extensions='hstore,vector'
+    [[ ! -f "$TEST_ROOT/postgres-extensions" ]] || extensions=$(<"$TEST_ROOT/postgres-extensions")
+    jq -n --arg value "$extensions" '{value:$value,allowedValues:"hstore,uuid-ossp,vector,pg_trgm",isConfigPendingRestart:false}' ;;
+  'postgres flexible-server parameter set '*)
+    [[ "${FAIL_POSTGRES_EXTENSION_SET:-}" != true ]] || exit 7
+    while (( $# )); do
+      if [[ "$1" == --value ]]; then printf '%s' "$2" >"$TEST_ROOT/postgres-extensions"; break; fi
+      shift
+    done ;;
+  'aks show '*)
+    [[ "${FAIL_AKS_INGRESS_READ:-}" != true ]] || exit 7
+    jq -n '{properties:{provisioningState:"Succeeded"},
+      ingressProfile:{gatewayApi:{installation:"Standard"},
+        webAppRouting:{enabled:true,defaultDomain:{enabled:true},
+          nginx:{defaultIngressControllerType:"None"},
+          gatewayAPIImplementations:{appRoutingIstio:{mode:"Enabled"}}}}}' ;;
   'rest '*) printf '{"value":[{"actions":["*"],"notActions":[]}]}\n' ;;
   'group show '*)
     if [[ "${GROUP_SHOW_NOT_FOUND:-}" == true ]]; then
@@ -136,20 +191,44 @@ case "$*" in
     [[ "${FAIL_VALIDATE:-}" != true ]] || exit 7
     if [[ -n "${VALIDATE_RESPONSE+x}" ]]; then printf '%s\n' "$VALIDATE_RESPONSE"
     else printf '{"properties":{"provisioningState":"Succeeded"}}\n'; fi ;;
+  'deployment group list '*)
+    if [[ -n "${ACTIVE_DEPLOYMENTS_COUNT:-}" ]]; then
+      count=0
+      [[ ! -f "$TEST_ROOT/active-deployment-polls" ]] || read -r count <"$TEST_ROOT/active-deployment-polls"
+      printf '%s\n' "$((count + 1))" >"$TEST_ROOT/active-deployment-polls"
+      if (( count < ACTIVE_DEPLOYMENTS_COUNT )); then
+        printf '%s\n' "${ACTIVE_DEPLOYMENTS:-[\"aks\",\"postgres\"]}"
+      else
+        printf '[]\n'
+      fi
+    else
+      printf '%s\n' "${ACTIVE_DEPLOYMENTS:-[]}"
+    fi ;;
   'deployment group show '*)
     [[ "${FAIL_DEPLOYED_MODULE:-}" != "$5" ]] || exit 7
     principal="${AKS_CLUSTER_ADMIN_PRINCIPAL_ID:-${AZURE_PRINCIPAL_ID:-33333333-3333-3333-3333-333333333333}}"
     jq -n --arg principal "${DEPLOYED_ADMIN_PRINCIPAL_ID:-${principal,,}}" \
-      --arg postgres "$(jq -r '.PROVISION_POSTGRES' "$AZD_STATE")" '{properties:{provisioningState:"Succeeded",outputs:(
+      --arg postgres "$(jq -r '.PROVISION_POSTGRES' "$AZD_STATE")" \
+      --arg missing_output "${MISSING_MODULE_OUTPUT:-}" '{properties:{provisioningState:"Succeeded",outputs:(
       (["vnetId","postgresDnsZoneId","postgresDnsLinkId","registryId","vaultId","storageId","workspaceId",
         "clusterIdentityId","kubeletIdentityId","runtimeIdentityId","bootstrapIdentityId",
         "clusterId","serverId","bootstrapAdministratorId","foundryAccountId","foundryProjectId",
         "embeddingDeploymentId","inferenceDeploymentId","privateEndpointId","privateDnsZoneGroupId"] | map({key:.,value:{value:
           (if $postgres == "false" and startswith("postgresDns") then "" else
             "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.Example/resources/" + . end)}}) | from_entries)
-        + {clusterAdminPrincipalId:{value:$principal},
+        + {registryName:{value:"acrfixture"},registryLoginServer:{value:"acrfixture.azurecr.io"},
+          vaultName:{value:"kv-fixture"},storageName:{value:"stfixture"},documentContainerName:{value:"documents"},
+          runtimeIdentityClientId:{value:"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"},
+          bootstrapIdentityClientId:{value:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"},
+          clusterName:{value:"aks-fixture"},
+          foundryAccountName:{value:"ai-fixture"},foundryAccountEndpoint:{value:"https://ai-fixture.openai.azure.com/"},
+          foundryProjectName:{value:"ethel"},embeddingDeploymentName:{value:"ethel-embedding"},
+          inferenceDeploymentName:{value:"ethel-reasoning"},
+          serverName:{value:"pg-fixture"},fqdn:{value:"pg-fixture.postgres.database.azure.com"},
+          clusterAdminPrincipalId:{value:$principal},
           privateDnsZoneIds:{value:["/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.Network/privateDnsZones/privatelink.openai.azure.com"]},
-          privateDnsLinkIds:{value:["/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.Network/privateDnsZones/privatelink.openai.azure.com/virtualNetworkLinks/aks-network"]}})}}' ;;
+          privateDnsLinkIds:{value:["/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.Network/privateDnsZones/privatelink.openai.azure.com/virtualNetworkLinks/aks-network"]}}
+        | if $missing_output != "" then del(.[$missing_output]) else . end)}}' ;;
   'resource show '*)
     jq -n --arg id "$4" --arg state "${RESOURCE_STATE:-Succeeded}" '{id:$id,properties:{provisioningState:$state}}' ;;
   'group exists '*)
@@ -183,6 +262,15 @@ case "$*" in
     [[ "${FAIL_ACCESS_POLICY:-}" != true ]] || { printf 'AuthorizationFailed: access policy write denied\n' >&2; exit 7; }
     touch "$ROLE_ASSIGNED" ;;
   'cognitiveservices account keys list '*)
+    if [[ -n "${TRANSIENT_AI_KEY_FAILURES:-}" ]]; then
+      count=0
+      [[ ! -f "$TEST_ROOT/ai-key-attempts" ]] || read -r count <"$TEST_ROOT/ai-key-attempts"
+      printf '%s\n' "$((count + 1))" >"$TEST_ROOT/ai-key-attempts"
+      if (( count < TRANSIENT_AI_KEY_FAILURES )); then
+        printf '%s\n' "${AI_KEY_STDERR:-AccountProvisioningStateNotSucceeded: provisioning state is Updating}" >&2
+        exit 7
+      fi
+    fi
     printf '{"key1":"fixture-model-api-key","key2":"unused-model-api-key"}\n' ;;
   'cognitiveservices account list-deleted '*)
     [[ "${FAIL_DELETED_COGNITIVE_QUERY:-}" != true ]] || exit 7
@@ -665,15 +753,16 @@ STUB
   run "$CLI" provision --yes --no-progress --verbose
   [ "$status" -eq 0 ]
   [[ "$output" == *'Applications were not deployed.'*'./azethel deploy --check'* ]]
-  [[ "$output" == *'Validating infrastructure parameters'*'Deploying network, shared services, identities and AKS'*'Provisioning infrastructure including PostgreSQL'*'Checking the completed postgres deployment'* ]]
+  [[ "$output" == *'Validating infrastructure parameters'*'Deploying shared services (Key Vault) before PostgreSQL'*'Provisioning infrastructure including PostgreSQL'*'Checking the completed postgres deployment'* ]]
   [[ "$output" != *'|  + '* && "$output" != *'|  > '* ]]
   [[ "$output" == *'Azure portal: https://portal.azure.com/#browse/resourcegroups'* ]]
-  [[ "$output" == *'Deploying network, shared services, identities and AKS (without PostgreSQL)'* ]]
+  [[ "$output" == *'Deploying shared services (Key Vault) before PostgreSQL'* ]]
   jq -e '.AZURE_LOCATION == "swedencentral" and .AKS_KUBERNETES_VERSION == "1.36" and
     .AZURE_AI_LOCATION == "swedencentral" and
     .AZURE_AI_ACTIVE_KEY == "key1" and
     .AZURE_AI_EMBEDDING_MODEL_NAME == "text-embedding-3-large" and
     .AZURE_AI_INFERENCE_MODEL_NAME == "gpt-5.4-mini" and
+    .PROVISION_BOOTSTRAP_ONLY == "false" and
     .PROVISION_POSTGRES == "true" and
     .POSTGRES_ADMIN_PASSWORD == "akvs://11111111-1111-1111-1111-111111111111/kv-fixture/postgres-admin-password"' "$AZD_STATE"
   jq -e '.parameters.aiLocation.value == "swedencentral" and
@@ -681,6 +770,7 @@ STUB
     .parameters.embeddingCapacity.value == 10 and
     .parameters.inferenceModelName.value == "gpt-5.4-mini" and
     .parameters.inferenceCapacity.value == 10' "$TEST_ROOT/validated-parameters.json"
+  [ "$(grep '^provision bootstrap=' "$TOOL_LOG")" = "$(printf 'provision bootstrap=true phase=false\nprovision bootstrap=false phase=true')" ]
   [ "$(grep '^provision phase=' "$TOOL_LOG")" = "$(printf 'provision phase=false\nprovision phase=true')" ]
   awk '/az deployment group validate/ { validate=NR } /azd env set AZURE_LOCATION/ { save=NR }
     /phase=false/ { core=NR } /az role assignment create/ { grant=NR }
@@ -729,8 +819,8 @@ STUB
   run "$CLI" provision --yes --no-progress
   [ "$status" -eq 1 ]
   [[ "$output" == *"$PROVISION_STDOUT"* && "$output" == *"$PROVISION_STDERR"* ]]
-  [[ "$output" == *'|  ! Deploy network, shared services, identities and AKS (interrupted or failed)'* ]]
-  [[ "$output" != *'|  + Deploy network, shared services, identities and AKS'* && "$output" != *'|  + Verify deployed resources'* ]]
+  [[ "$output" == *'|  ! Deploy shared services (Key Vault) (interrupted or failed)'* ]]
+  [[ "$output" != *'|  + Deploy shared services (Key Vault)'* && "$output" != *'|  + Verify deployed resources'* ]]
   [[ "$output" == *'azd exited with code 7'* && "$output" == *'No further lifecycle steps were attempted'* ]]
   [ "$(grep '^provision phase=' "$TOOL_LOG")" = 'provision phase=false' ]
   ! grep -q 'keyvault secret\|deployment group show' "$TOOL_LOG"
@@ -1443,6 +1533,85 @@ STUB
   [ "$status" -eq 2 ]
   [[ "$output" == *'no existing group was adopted'* ]]
   ! grep -Eq '^az group create|^azd (env set|provision)' "$TOOL_LOG"
+}
+
+@test "compiled infrastructure gates workload modules on provisionBootstrapOnly while keeping shared unconditional" {
+  command -v bicep >/dev/null || skip "Standalone Bicep CLI is required for template regression checks."
+  run bicep build "$TEST_ROOT/infra/main.bicep" --stdout
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | jq -e '
+    . as $root |
+    ([$root.resources[] | select(.name == "shared")] | length == 1 and (.[0] | has("condition") | not)) and
+    (["network","identities","foundry","aks","postgres"] | all(. as $mod |
+      any($root.resources[]; .name == $mod and (.condition | strings | contains("deployWorkloadInfra"))))) and
+    ([$root.resources[] | select(.type == "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials")] |
+      length == 2 and all(.[]; .condition | strings | contains("deployWorkloadInfra")))
+  '
+  jq -e '.parameters.provisionBootstrapOnly.value == "${PROVISION_BOOTSTRAP_ONLY}"' "$TEST_ROOT/infra/main.parameters.json"
+}
+
+@test "provision registers managed-domain preview, enables declarative ingress, and merges PostgreSQL extensions idempotently" {
+  export FEATURE_STATE=NotRegistered
+  run "$CLI" provision --yes --no-progress
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Infrastructure provisioning completed.'* ]]
+  [ "$(grep -c '^az feature register --namespace Microsoft.ContainerService --name DefaultDomainPreview ' "$TOOL_LOG")" -eq 1 ]
+  [ "$(grep -c '^az provider register --namespace Microsoft.ContainerService ' "$TOOL_LOG")" -eq 1 ]
+  grep -q '^az postgres flexible-server parameter set --name azure.extensions --value hstore,vector,uuid-ossp ' "$TOOL_LOG"
+  grep -q '^managed HTTPS=true$' "$TOOL_LOG"
+  grep -q '^az aks show --name aks-fixture ' "$TOOL_LOG"
+  jq -e '.parameters.enableManagedHttps.value == true' "$TEST_ROOT/validated-parameters.json"
+  jq -e '.ENABLE_MANAGED_HTTPS == "true"' "$AZD_STATE"
+  [ "$(cat "$TEST_ROOT/postgres-extensions")" = 'hstore,vector,uuid-ossp' ]
+
+  : >"$TOOL_LOG"
+  run "$CLI" provision --yes --no-progress
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^az postgres flexible-server parameter set ' "$TOOL_LOG" || true)" -eq 0 ]
+  [ "$(grep -c '^az feature register ' "$TOOL_LOG" || true)" -eq 0 ]
+}
+
+@test "provision waits for in-flight Azure deployments and retries transient transport and Foundry key errors" {
+  cat >"$TOOLS/sleep" <<'STUB'
+#!/usr/bin/env bash
+printf 'wait %s\n' "$1" >>"$TOOL_LOG"
+STUB
+  chmod +x "$TOOLS/sleep"
+  export ACTIVE_DEPLOYMENTS_COUNT=2
+  export TRANSIENT_PROVISION_FAILURES=1
+  export PROVISION_STDERR="DeploymentActive: Post https://management.azure.com: unexpected EOF"
+  export TRANSIENT_AI_KEY_FAILURES=1
+  run "$CLI" provision --yes --no-progress --skip-postgres
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Waiting for in-flight Azure deployment(s) (aks, postgres) to finish...'* ]]
+  [[ "$output" == *'retrying provisioning in 30s (attempt 2/4)'* ]]
+  [[ "$output" == *'Foundry account still settling; retrying key sync in 10s (attempt 2/4).'* ]]
+  [[ "$output" == *'Infrastructure provisioning completed.'* ]]
+  [ "$(grep -c '^wait 15$' "$TOOL_LOG")" -eq 2 ]
+  [ "$(grep -c '^wait 30$' "$TOOL_LOG")" -eq 1 ]
+  [ "$(grep -c '^wait 10$' "$TOOL_LOG")" -eq 1 ]
+  [ "$(grep -c '^azd provision --no-prompt$' "$TOOL_LOG")" -eq 2 ]
+  [ "$(cat "$AI_VAULT_SECRET")" = fixture-model-api-key ]
+}
+
+@test "provision reconciles missing azd outputs from Azure module deployments and fails closed on missing outputs" {
+  export OMIT_POSTGRES_OUTPUTS=true
+  run "$CLI" provision --yes --no-progress
+  [ "$status" -eq 0 ]
+  jq -e '.POSTGRES_SERVER_NAME == "pg-fixture" and
+    .POSTGRES_FQDN == "pg-fixture.postgres.database.azure.com" and
+    .KEY_VAULT_NAME == "kv-fixture" and
+    .AI_ACCOUNT_NAME == "ai-fixture"' "$AZD_STATE"
+  grep -q '^azd --cwd .* env set POSTGRES_SERVER_NAME=pg-fixture POSTGRES_FQDN=pg-fixture.postgres.database.azure.com --environment test --no-prompt$' "$TOOL_LOG"
+
+  : >"$TOOL_LOG"
+  jq 'del(.POSTGRES_SERVER_NAME, .POSTGRES_FQDN)' "$AZD_STATE" >"$AZD_STATE.next"
+  mv "$AZD_STATE.next" "$AZD_STATE"
+  export MISSING_MODULE_OUTPUT=fqdn
+  run "$CLI" provision --yes --no-progress
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'The postgres deployment is missing the expected fqdn output.'* ]]
+  [[ "$output" != *'Infrastructure provisioning completed.'* ]]
 }
 
 @test "[heavy] failed core provisioning and metadata permissions never proceed to PostgreSQL or generate secrets" {

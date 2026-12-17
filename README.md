@@ -105,7 +105,10 @@ if a check reports `FAIL` or `UNKNOWN`:
 
 Review the target, regions, models, and AKS admin recipient, then confirm
 interactively to provision AKS, private PostgreSQL, Blob Storage, Key Vault,
-ACR, and Microsoft Foundry (application workloads are not deployed here):
+ACR, and Microsoft Foundry. Provisioning also merges and verifies the required
+PostgreSQL extensions, registers the subscription-wide AKS preview feature when
+needed, and enables managed HTTPS/Gateway API. Application workloads are not
+deployed here:
 
 ```bash
 ./azethel provision
@@ -114,9 +117,8 @@ ACR, and Microsoft Foundry (application workloads are not deployed here):
 
 ### 4. Deploy workloads
 
-Run the read-only preflight first (complete any flagged one-time items in
-[Workload prerequisites](docs/workload-runbook.md#prerequisites)), then confirm
-the billable rollout:
+Run the read-only preflight first to verify the provisioned prerequisites, then
+confirm the billable rollout:
 
 ```bash
 ./azethel deploy --check

@@ -25,7 +25,7 @@ portal_import_environment() {
 }
 
 portal_prepare_workloads() {
-  local extensions routing
+  local extensions
   extensions=$(az postgres flexible-server parameter show --name azure.extensions --server-name "$postgres" \
     --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION_ID" --query value --output tsv --only-show-errors)
   extensions=$(jq -nr --arg existing "$extensions" '
@@ -35,20 +35,6 @@ portal_prepare_workloads() {
     --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION_ID" --output none --only-show-errors
 
   az extension add --name aks-preview --version 19.0.0b26 --allow-preview true --yes --only-show-errors
-  routing=$(az aks show --name "$cluster" --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION_ID" \
-    --query ingressProfile.webAppRouting.enabled --output tsv --only-show-errors)
-  if [[ "$routing" == true ]]; then
-    az aks approuting update --name "$cluster" --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION_ID" \
-      --enable-default-domain --output none --only-show-errors
-  elif [[ -z "$routing" || "$routing" == false ]]; then
-    az aks approuting enable --name "$cluster" --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION_ID" \
-      --enable-default-domain --nginx None --output none --only-show-errors
-  else
-    printf 'Unexpected application routing state: %s\n' "$routing" >&2
-    return 1
-  fi
-  az aks update --name "$cluster" --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION_ID" \
-    --enable-app-routing-istio --enable-gateway-api --output none --only-show-errors
 }
 
 portal_wait_access() {

@@ -11,6 +11,9 @@ param location string
 @description('Currently supported Kubernetes major.minor version explicitly selected by preflight.')
 param kubernetesVersion string
 
+@description('Enable AKS managed Gateway API and the subscription-preview aksapp.io default domain.')
+param enableManagedHttps bool = false
+
 @description('Entra object ID to grant cluster administration.')
 param clusterAdminPrincipalId string
 
@@ -75,6 +78,27 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2026-06-02-preview'
     nodeProvisioningProfile: {
       mode: 'Auto'
     }
+    ...(enableManagedHttps ? {
+      ingressProfile: {
+        gatewayAPI: {
+          installation: 'Standard'
+        }
+        webAppRouting: {
+          enabled: true
+          defaultDomain: {
+            enabled: true
+          }
+          nginx: {
+            defaultIngressControllerType: 'None'
+          }
+          gatewayAPIImplementations: {
+            appRoutingIstio: {
+              mode: 'Enabled'
+            }
+          }
+        }
+      }
+    } : {})
     addonProfiles: {
       azureKeyvaultSecretsProvider: {
         enabled: true

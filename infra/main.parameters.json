@@ -14,6 +14,12 @@
     "kubernetesVersion": {
       "value": "${AKS_KUBERNETES_VERSION}"
     },
+    "enableManagedHttps": {
+      "value": "${ENABLE_MANAGED_HTTPS}"
+    },
+    "grantFoundryUserRole": {
+      "value": "${GRANT_FOUNDRY_USER_ROLE}"
+    },
     "clusterAdminPrincipalId": {
       "value": "${AZURE_PRINCIPAL_ID}"
     },
@@ -58,6 +64,9 @@
     },
     "inferenceCapacity": {
       "value": "${AZURE_AI_INFERENCE_CAPACITY}"
+    },
+    "provisionBootstrapOnly": {
+      "value": "${PROVISION_BOOTSTRAP_ONLY}"
     },
     "provisionPostgres": {
       "value": "${PROVISION_POSTGRES}"

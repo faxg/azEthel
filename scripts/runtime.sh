@@ -20,6 +20,7 @@ runtime_init() {
   work=$(mktemp -d "${TMPDIR:-/tmp}/azethel.XXXXXXXX") || die 1 "Could not create a private temporary directory."
   trap runtime_cleanup EXIT
   trap 'printf "Interrupted.\n" >&2; exit 130' INT
+  trap 'exit 129' HUP
   trap 'exit 143' TERM
 }
 

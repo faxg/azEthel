@@ -51,6 +51,8 @@ setup() {
     .variables.administratorObjectId == "[deployer().objectId]" and
     ([.resources[] | select(.name == "portal-foundation") | .properties.parameters.clusterAdminPrincipalId.value] ==
       ["[variables('\''administratorObjectId'\'')]"]) and
+    ([.resources[] | select(.name == "portal-foundation") | .properties.parameters.enableManagedHttps.value] ==
+      [true]) and
     ([.resources[] | select(.name == "portal-workload-access") | .properties.parameters.administratorObjectId.value] ==
       ["[variables('\''administratorObjectId'\'')]"])
   ' "$REPO_ROOT/infra/portal/azuredeploy.json"
@@ -131,32 +133,24 @@ setup() {
   [[ "$output" != *'are registered'* ]]
 }
 
-@test "Portal merges extension allowlists and configures managed HTTPS without nginx" {
-  for routing in true false; do
-    run env ROUTING="$routing" bash -c '
-      set -euo pipefail
-      source "$REPO_ROOT/scripts/portal-deploy.sh"
-      RESOURCE_GROUP=group SUBSCRIPTION_ID=subscription postgres=postgres cluster=cluster
-      log="$BATS_TEST_TMPDIR/prepare-$ROUTING"
-      az() {
-        printf "%s\n" "$*" >>"$log"
-        case "$*" in
-          "postgres flexible-server parameter show "*) printf "hstore, VECTOR\n" ;;
-          "aks show "*) printf "%s\n" "$ROUTING" ;;
-        esac
-      }
-      portal_prepare_workloads
-      grep -q -- "--value hstore,uuid-ossp,vector " "$log"
-      grep -q -- "--enable-app-routing-istio --enable-gateway-api " "$log"
-      if [[ "$ROUTING" == true ]]; then
-        grep -q "^aks approuting update " "$log"
-        ! grep -q "^aks approuting enable " "$log"
-      else
-        grep -q -- "--enable-default-domain --nginx None " "$log"
-      fi
-    '
-    [ "$status" -eq 0 ]
-  done
+@test "Portal preserves PostgreSQL extensions and relies on declarative managed HTTPS" {
+  run bash -c '
+    set -euo pipefail
+    source "$REPO_ROOT/scripts/portal-deploy.sh"
+    RESOURCE_GROUP=group SUBSCRIPTION_ID=subscription postgres=postgres cluster=cluster
+    log="$BATS_TEST_TMPDIR/prepare"
+    az() {
+      printf "%s\n" "$*" >>"$log"
+      case "$*" in
+        "postgres flexible-server parameter show "*) printf "hstore, VECTOR\n" ;;
+      esac
+    }
+    portal_prepare_workloads
+    grep -q -- "--value hstore,uuid-ossp,vector " "$log"
+    grep -q "^extension add --name aks-preview " "$log"
+    ! grep -Eq "^aks (update|approuting)" "$log"
+  '
+  [ "$status" -eq 0 ]
 }
 
 @test "Portal imports actual foundation outputs into the explicitly selected azd environment" {

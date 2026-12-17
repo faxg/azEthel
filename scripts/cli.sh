@@ -56,8 +56,9 @@ HELP
           printf '    --yes                           Confirm provisioning, including AKS admin and any needed Key Vault access grant\n'
           printf '    --fix-key-vault-access=false    Disable automatic Key Vault RBAC repair for the deployer\n'
           printf '    --fix-key-vault-access          Also allow repair on a legacy access-policy vault\n'
+          printf '    --skip-foundry-user-role        Do not grant the deployer Foundry User on the Foundry project\n'
           printf '\nWithout --create-resource-group, provision requires an existing selected resource group.\n'
-          printf '\nProvision saves settings, validates and deploys Foundry, models, private DNS/endpoint, AKS and optional PostgreSQL. It syncs the account key to Key Vault; application workloads are not deployed.\n'
+          printf '\nProvision saves settings, validates and deploys Foundry, models, private DNS/endpoint, AKS and optional PostgreSQL. By default, it grants the deployer Foundry User on the project and syncs the account key to Key Vault; application workloads are not deployed.\n'
         else
           printf '    --deployed                      Also check deployed resource existence/provisioning state\n\nValidation requires an existing group and changes no Azure resources. In a terminal, missing targets can be selected and saved with confirmation. Secret access and application health are not checked.\n'
         fi
@@ -132,7 +133,7 @@ cli_command_options() {
     refs) printf '%s\n' '--app-ref --flow-ref' ;;
     estimate) printf '%s\n' '--location --postgres-sku-name --postgres-sku-tier' ;;
     create-or-use) printf '%s\n' '--location --yes' ;;
-    provision) printf '%s\n' '--location --ai-location --kubernetes-version --postgres-version --postgres-sku-name --postgres-sku-tier --skip-postgres --yes --create-resource-group --project-prefix --fix-key-vault-access' ;;
+    provision) printf '%s\n' '--location --ai-location --kubernetes-version --postgres-version --postgres-sku-name --postgres-sku-tier --skip-postgres --skip-foundry-user-role --yes --create-resource-group --project-prefix --fix-key-vault-access' ;;
     validate) printf '%s\n' '--location --ai-location --kubernetes-version --postgres-version --postgres-sku-name --postgres-sku-tier --skip-postgres --deployed' ;;
     deploy) printf '%s\n' '--check --reset-admin-password --admin-password-file --app-ref --flow-ref --yes' ;;
     deprovision) printf '%s\n' '--yes --purge' ;;
@@ -150,7 +151,7 @@ cli_parse() {
   command_name='' output=text help=false no_progress=false verbose=false
   managed_domain=false check_deploy=false reset_admin=false
   admin_password_file=''
-  skip_postgres=false skip_postgres_set=false yes=false deployed=false purge=false fix_key_vault_access=auto
+  skip_postgres=false skip_postgres_set=false skip_foundry_user_role=false yes=false deployed=false purge=false fix_key_vault_access=auto
   create_resource_group=false
   app_ref_set=false flow_ref_set=false app_ref='' flow_ref=''
   declare -gA overrides=()
@@ -167,7 +168,7 @@ cli_parse() {
         reset_admin=true
         domain_flags+=("$flag")
         shift ;;
-      --no-color|--no-progress|--verbose|--check|--check-refs|--check-azure|--managed-domain|--skip-postgres|--yes|--deployed|--purge|--create-resource-group|--fix-key-vault-access)
+      --no-color|--no-progress|--verbose|--check|--check-refs|--check-azure|--managed-domain|--skip-postgres|--skip-foundry-user-role|--yes|--deployed|--purge|--create-resource-group|--fix-key-vault-access)
         value=true
         [[ "$1" != *=* ]] || value=${1#*=}
         [[ "$value" == true || "$value" == false ]] || die 2 "$flag expects true or false."
@@ -181,6 +182,7 @@ cli_parse() {
             domain_flags+=("$flag") ;;
           --managed-domain) managed_domain=$value; domain_flags+=("$flag") ;;
           --skip-postgres) skip_postgres=$value; skip_postgres_set=true; domain_flags+=("$flag") ;;
+          --skip-foundry-user-role) skip_foundry_user_role=$value; domain_flags+=("$flag") ;;
           --yes) yes=$value; domain_flags+=("$flag") ;;
           --deployed) deployed=$value; domain_flags+=("$flag") ;;
           --purge) purge=$value; domain_flags+=("$flag") ;;

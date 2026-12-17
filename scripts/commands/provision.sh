@@ -25,10 +25,12 @@ target|Check Azure target and settings
 keyvault|Check Key Vault access
 validate|Validate infrastructure
 providers|Register required Azure resource providers
+features|Enable AKS managed HTTPS
 settings|Save deployment settings
-dependencies|Deploy network, Foundry, shared services, identities and AKS
+dependencies|Deploy shared services (Key Vault)
 secret|Prepare PostgreSQL secret
 deploy|Provision infrastructure
+extensions|Enable PostgreSQL extensions
 ai-key|Sync Foundry API key to Key Vault
 verify|Verify deployed resources
 STEPS
@@ -57,6 +59,35 @@ provision_timeline_exit() {
   fi
 }
 
+provision_wait_active_deployments() {
+  local deadline=$1 group='' remaining names
+  if declare -p env_values >/dev/null 2>&1; then
+    group=${env_values[AZURE_RESOURCE_GROUP]:-}
+  fi
+  [[ -n "$group" && -n "${subscription:-}" ]] || return 0
+  while true; do
+    remaining=$((deadline - SECONDS))
+    (( remaining > 0 )) || return 1
+    if ! RUN_TITLE='Checking for in-flight Azure deployments' run_capture "$work/active-deployments.json" \
+      "$(( remaining < 60 ? remaining : 60 ))" az deployment group list \
+      --resource-group "$group" --subscription "$subscription" \
+      --query "[?properties.provisioningState=='Running' || properties.provisioningState=='Accepted'].name" \
+      --output json --only-show-errors; then
+      return 0
+    fi
+    names=$(jq -r 'if type == "array" and length > 0 then join(", ") else "" end' "$work/active-deployments.json" 2>/dev/null || true)
+    [[ -n "$names" ]] || return 0
+    remaining=$((deadline - SECONDS))
+    (( remaining > 15 )) || return 1
+    printf 'Waiting for in-flight Azure deployment(s) (%s) to finish...\n' "$names" >&2
+    if [[ -n "${AZETHEL_TUI_SOCKET:-}" ]]; then
+      provision_timeline_event detail "${timeline_id:-}" "Waiting for in-flight Azure deployment(s): $names"
+    fi
+    RUN_TITLE='Waiting for in-flight Azure deployments' run_capture "$work/active-wait.out" 20 sleep 15 ||
+      die 1 "Could not wait for in-flight Azure deployments: $RUN_ERROR"
+  done
+}
+
 provision_run() {
   local seconds=$1 title=$2 stream status attempt=1 delay=30 started=$SECONDS remaining
   shift 2
@@ -66,6 +97,12 @@ provision_run() {
     printf '%s\n' "$title"
   fi
   while true; do
+    if [[ "$1" == azd && "${2:-}" == provision ]]; then
+      if ! provision_wait_active_deployments $((started + seconds)); then
+        RUN_ERROR="In-flight Azure deployments did not finish within ${seconds}s."
+        break
+      fi
+    fi
     remaining=$((seconds - SECONDS + started))
     if (( remaining <= 0 )); then
       RUN_ERROR="$1 exceeded its ${seconds}s total time limit."
@@ -80,8 +117,8 @@ provision_run() {
       "$status" != 126 && "$status" != 127 && "$status" != 130 && "$status" != 143 ]] &&
       (( attempt < 4 && seconds - SECONDS + started > delay )) &&
       ! grep -Eiq 'AuthorizationFailed|Forbidden|BadRequest|InvalidTemplate|InvalidParameter|MissingRequiredParameter|QuotaExceeded|InsufficientQuota|RequestDisallowedByPolicy' "$work/provision.out" "$work/command.err" &&
-      grep -Eiq 'RequestConflict|AnotherOperationInProgress|AccountOperationInProgress|AccountProvisioningStateNotSucceeded|another operation.*(in progress|ongoing)|provisioning state.*(Accepted|Creating|Updating)' "$work/provision.out" "$work/command.err"; then
-      printf 'Azure operation still in progress; retrying provisioning in %ss (attempt %s/4).\n' "$delay" "$((attempt + 1))" >&2
+      grep -Eiq 'RequestConflict|DeploymentActive|AnotherOperationInProgress|AccountOperationInProgress|AccountProvisioningStateNotSucceeded|another operation.*(in progress|ongoing)|provisioning state.*(Accepted|Creating|Updating)|TooManyRequests|HTTP.?429|ServiceUnavailable|BadGateway|GatewayTimeout|InternalServerError|connection reset|unexpected EOF|(^|[^[:alnum:]])EOF([^[:alnum:]]|$)|TLS handshake timeout|i/o timeout|temporary failure in name resolution|context deadline exceeded|dial tcp' "$work/provision.out" "$work/command.err"; then
+      printf 'Azure operation still in progress or transiently interrupted; retrying provisioning in %ss (attempt %s/4).\n' "$delay" "$((attempt + 1))" >&2
       if [[ -n "${AZETHEL_TUI_SOCKET:-}" ]]; then
         provision_timeline_event detail "${timeline_id:-}" "Waiting ${delay}s before provisioning retry $((attempt + 1))/4"
       fi
@@ -146,7 +183,8 @@ provision_clear_outputs() {
   local key
   for key in AKS_CLUSTER_NAME AKS_CLUSTER_ID ACR_NAME ACR_LOGIN_SERVER KEY_VAULT_NAME KEY_VAULT_ID \
     STORAGE_ACCOUNT_NAME DOCUMENT_CONTAINER_NAME POSTGRES_SERVER_NAME POSTGRES_FQDN \
-    RUNTIME_IDENTITY_CLIENT_ID BOOTSTRAP_IDENTITY_CLIENT_ID POSTGRES_ADMIN_PASSWORD PROVISION_POSTGRES \
+    RUNTIME_IDENTITY_CLIENT_ID BOOTSTRAP_IDENTITY_CLIENT_ID POSTGRES_ADMIN_PASSWORD \
+    PROVISION_BOOTSTRAP_ONLY PROVISION_POSTGRES \
     AI_ACCOUNT_ID AI_ACCOUNT_NAME AI_ACCOUNT_ENDPOINT AI_PROJECT_ID AI_PROJECT_NAME \
     AI_EMBEDDING_DEPLOYMENT_NAME AI_INFERENCE_DEPLOYMENT_NAME AI_PRIVATE_ENDPOINT_ID; do
     provision_set "$key" ""
@@ -301,18 +339,113 @@ provision_read_vault_secret_metadata() {
   done
 }
 
+provision_read_env_outputs() {
+  local line key raw decoded
+  provision_run 20 "Reading selected azd settings" azd --cwd "$root" env get-values \
+    --environment "${env_values[AZURE_ENV_NAME]}" --no-prompt
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" == *=* ]] || continue
+    key=${line%%=*}
+    raw=${line#*=}
+    raw=${raw%$'\r'}
+    if [[ "$raw" == \"* ]]; then
+      decoded=$(printf '%s\n' "$raw" | jq -er 'if type == "string" then . else error("expected string") end' 2>/dev/null) ||
+        die 1 "The selected azd environment contains an invalid quoted value."
+    elif [[ "$raw" == \'*\' ]]; then decoded=${raw:1:${#raw}-2}
+    else decoded=$raw; fi
+    saved_outputs[$key]=$decoded
+  done <"$work/provision.out"
+}
+
+provision_sync_outputs() {
+  local scope=${1:-full} module spec env_key out_key value need_module
+  local -A saved_outputs=()
+  local -a modules=(shared) specs=() assignments=()
+  if [[ "$scope" != shared-only ]]; then
+    modules+=(identities aks foundry)
+    [[ "$skip_postgres" == true ]] || modules+=(postgres)
+  fi
+  provision_read_env_outputs
+  for module in "${modules[@]}"; do
+    case "$module" in
+      shared)
+        specs=(
+          ACR_NAME:registryName ACR_LOGIN_SERVER:registryLoginServer
+          KEY_VAULT_NAME:vaultName KEY_VAULT_ID:vaultId
+          STORAGE_ACCOUNT_NAME:storageName DOCUMENT_CONTAINER_NAME:documentContainerName
+        ) ;;
+      identities)
+        specs=(
+          RUNTIME_IDENTITY_CLIENT_ID:runtimeIdentityClientId
+          BOOTSTRAP_IDENTITY_CLIENT_ID:bootstrapIdentityClientId
+        ) ;;
+      aks)
+        specs=(AKS_CLUSTER_NAME:clusterName AKS_CLUSTER_ID:clusterId) ;;
+      foundry)
+        specs=(
+          AI_ACCOUNT_ID:foundryAccountId AI_ACCOUNT_NAME:foundryAccountName
+          AI_ACCOUNT_ENDPOINT:foundryAccountEndpoint AI_PROJECT_ID:foundryProjectId
+          AI_PROJECT_NAME:foundryProjectName AI_EMBEDDING_DEPLOYMENT_NAME:embeddingDeploymentName
+          AI_INFERENCE_DEPLOYMENT_NAME:inferenceDeploymentName AI_PRIVATE_ENDPOINT_ID:privateEndpointId
+        ) ;;
+      postgres)
+        specs=(POSTGRES_SERVER_NAME:serverName POSTGRES_FQDN:fqdn) ;;
+    esac
+    need_module=false
+    for spec in "${specs[@]}"; do
+      env_key=${spec%%:*}
+      if [[ -z "${saved_outputs[$env_key]:-}" ]]; then
+        need_module=true
+        break
+      fi
+      env_values[$env_key]=${saved_outputs[$env_key]}
+    done
+    [[ "$need_module" == true ]] || continue
+    provision_run 60 "Checking the completed $module deployment" \
+      az deployment group show --name "$module" --subscription "${env_values[AZURE_SUBSCRIPTION_ID]}" \
+      --resource-group "${env_values[AZURE_RESOURCE_GROUP]}" --output json --only-show-errors
+    jq -e '.properties.provisioningState == "Succeeded" and
+      (.properties.outputs | type == "object")' "$work/provision.out" >/dev/null ||
+      die 1 "The $module deployment has not succeeded; inspect its Azure deployment operations."
+    cp "$work/provision.out" "$work/sync-module.json"
+    for spec in "${specs[@]}"; do
+      env_key=${spec%%:*}
+      out_key=${spec#*:}
+      if [[ -n "${saved_outputs[$env_key]:-}" ]]; then
+        env_values[$env_key]=${saved_outputs[$env_key]}
+        continue
+      fi
+      value=$(jq -er --arg key "$out_key" '.properties.outputs[$key].value | strings | select(length > 0)' "$work/sync-module.json") ||
+        die 1 "The $module deployment is missing the expected $out_key output."
+      assignments+=("$env_key=$value")
+      env_values[$env_key]=$value
+      saved_outputs[$env_key]=$value
+    done
+  done
+  if (( ${#assignments[@]} > 0 )); then
+    provision_run 30 "Syncing deployment outputs into the selected azd environment" \
+      azd --cwd "$root" env set "${assignments[@]}" --environment "${env_values[AZURE_ENV_NAME]}" --no-prompt
+  fi
+}
+
 provision_sync_ai_provider_key() {
-  local vault=$1 account_name failure_kind
+  local vault=$1 account_name failure_kind attempt=1 delay=10
+  if [[ -z "$vault" ]]; then
+    vault=${env_values[KEY_VAULT_NAME]:-}
+  fi
   if [[ -z "$vault" ]]; then
     local RUN_TITLE='Reading the provisioned Key Vault name'
     run_capture "$work/ai-vault-name" 30 azd env get-value KEY_VAULT_NAME ||
       die 1 "Cannot read KEY_VAULT_NAME from the selected azd environment; the Foundry account key was not retrieved."
     vault=$(<"$work/ai-vault-name")
   fi
-  local RUN_TITLE='Reading the provisioned Foundry account name'
-  run_capture "$work/ai-account-name" 30 azd env get-value AI_ACCOUNT_NAME ||
-    die 1 "Cannot read AI_ACCOUNT_NAME from the selected azd environment; the Foundry account key was not retrieved."
-  account_name=$(<"$work/ai-account-name")
+  account_name=${env_values[AI_ACCOUNT_NAME]:-}
+  if [[ -z "$account_name" ]]; then
+    local RUN_TITLE='Reading the provisioned Foundry account name'
+    run_capture "$work/ai-account-name" 30 azd env get-value AI_ACCOUNT_NAME ||
+      die 1 "Cannot read AI_ACCOUNT_NAME from the selected azd environment; the Foundry account key was not retrieved."
+    account_name=$(<"$work/ai-account-name")
+  fi
   [[ "$account_name" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]{1,62}[a-zA-Z0-9]$ ]] ||
     die 1 "The selected environment has no valid AI_ACCOUNT_NAME; the Foundry account key was not retrieved."
   [[ -n "$vault" ]] ||
@@ -323,10 +456,24 @@ provision_sync_ai_provider_key() {
   fi
 
   local RUN_TITLE='Retrieving the Foundry API key securely'
-  run_capture "$work/ai-account-keys.json" 60 az cognitiveservices account keys list \
-    --name "$account_name" --resource-group "${env_values[AZURE_RESOURCE_GROUP]}" \
-    --subscription "$subscription" --output json --only-show-errors ||
+  while true; do
+    if run_capture "$work/ai-account-keys.json" 60 az cognitiveservices account keys list \
+      --name "$account_name" --resource-group "${env_values[AZURE_RESOURCE_GROUP]}" \
+      --subscription "$subscription" --output json --only-show-errors; then
+      break
+    fi
+    if (( attempt < 4 )) &&
+      ! grep -Eiq 'AuthorizationFailed|Forbidden|ResourceNotFound|AccountNotFound|BadRequest' "$work/command.err" &&
+      grep -Eiq 'RequestConflict|AnotherOperationInProgress|AccountOperationInProgress|AccountProvisioningStateNotSucceeded|provisioning state.*(Accepted|Creating|Updating)|TooManyRequests|HTTP.?429|ServiceUnavailable|BadGateway|GatewayTimeout|InternalServerError|connection reset|unexpected EOF|(^|[^[:alnum:]])EOF([^[:alnum:]]|$)|timeout' "$work/command.err"; then
+      printf 'Foundry account still settling; retrying key sync in %ss (attempt %s/4).\n' "$delay" "$((attempt + 1))" >&2
+      RUN_TITLE='Waiting for Foundry account to settle' run_capture "$work/ai-key-wait.out" "$((delay + 5))" sleep "$delay" ||
+        die 1 "Could not wait for the Foundry key retry: $RUN_ERROR"
+      attempt=$((attempt + 1))
+      delay=$((delay * 2))
+      continue
+    fi
     die 1 "Could not retrieve the Foundry API key; no key was written to Key Vault or application settings."
+  done
   jq -ej --arg key "${settings[AZURE_AI_ACTIVE_KEY]}" '.[$key] | strings | select(length > 0)' \
     "$work/ai-account-keys.json" >"$work/ai-provider-key" ||
     die 1 "Azure returned no usable ${settings[AZURE_AI_ACTIVE_KEY]} Foundry account key; no key was written to Key Vault or application settings."
@@ -405,7 +552,7 @@ provision_context() {
 provision_confirm() {
   local action='Create billable infrastructure'
   [[ "$1" != true ]] || action='Create the resource group and billable infrastructure'
-  local prompt="$action in ${env_values[AZURE_RESOURCE_GROUP]} (${env_values[AZURE_SUBSCRIPTION_ID]}; app: ${settings[AZURE_LOCATION]}, AI: ${settings[AZURE_AI_LOCATION]}, models: ${settings[AZURE_AI_EMBEDDING_MODEL_NAME]} (${settings[AZURE_AI_EMBEDDING_SKU_NAME]}/${settings[AZURE_AI_EMBEDDING_CAPACITY]}) and ${settings[AZURE_AI_INFERENCE_MODEL_NAME]} (${settings[AZURE_AI_INFERENCE_SKU_NAME]}/${settings[AZURE_AI_INFERENCE_CAPACITY]}); model usage is metered separately; grant AKS cluster-admin access to $cluster_admin_id ($cluster_admin_source); applications are not deployed)?"
+  local prompt="$action in ${env_values[AZURE_RESOURCE_GROUP]} (${env_values[AZURE_SUBSCRIPTION_ID]}; app: ${settings[AZURE_LOCATION]}, AI: ${settings[AZURE_AI_LOCATION]}, models: ${settings[AZURE_AI_EMBEDDING_MODEL_NAME]} (${settings[AZURE_AI_EMBEDDING_SKU_NAME]}/${settings[AZURE_AI_EMBEDDING_CAPACITY]}) and ${settings[AZURE_AI_INFERENCE_MODEL_NAME]} (${settings[AZURE_AI_INFERENCE_SKU_NAME]}/${settings[AZURE_AI_INFERENCE_CAPACITY]}); model usage is metered separately; grant AKS cluster-admin access to $cluster_admin_id ($cluster_admin_source); configure PostgreSQL extensions and AKS managed HTTPS/Gateway API; register subscription-wide DefaultDomainPreview only if needed; applications are not deployed)?"
   [[ "$yes" != true && "${confirmed:-false}" != true ]] || return 0
   [[ -n "${AZETHEL_TUI_SOCKET:-}" || ( "$rich" == true && -t 0 ) ]] ||
     die 2 "$prompt Run interactively or rerun with --yes to confirm."
@@ -480,8 +627,8 @@ provision_group_preflight() {
 }
 
 provision_validate() {
-  local postgres=$1
-  settings_write_infrastructure_parameters "$postgres" "$work/validation-parameters.json" ||
+  local postgres=$1 enable_managed_https=${2:-false}
+  settings_write_infrastructure_parameters "$postgres" "$work/validation-parameters.json" "$enable_managed_https" ||
     die 1 "Cannot prepare infrastructure validation parameters."
   provision_run 180 "Validating infrastructure parameters and Azure deployment permissions (PostgreSQL: $postgres)" \
     az deployment group validate --subscription "${env_values[AZURE_SUBSCRIPTION_ID]}" \
@@ -490,6 +637,103 @@ provision_validate() {
   jq -e 'type == "object" and .error == null and .properties.error == null and
     .properties.provisioningState == "Succeeded"' "$work/provision.out" >/dev/null ||
     die 1 "Azure did not return a successful infrastructure validation; no further steps were attempted."
+}
+
+provision_managed_domain_feature_state() {
+  provision_run 60 "Checking AKS DefaultDomainPreview feature registration" \
+    az feature show --namespace Microsoft.ContainerService --name DefaultDomainPreview \
+    --subscription "$subscription" --query properties.state --output tsv --only-show-errors
+  local state
+  state=$(<"$work/provision.out")
+  case "$state" in
+    Registered|NotRegistered|Unregistered|Registering|Pending|Failed) printf '%s' "$state" ;;
+    *) die 1 "Azure returned an unexpected DefaultDomainPreview feature state; no feature registration or infrastructure deployment was attempted." ;;
+  esac
+}
+
+provision_enable_managed_domain() {
+  local register=$1 state deadline=$((SECONDS + 1800))
+  if [[ "$register" == true ]]; then
+    provision_run 60 "Registering subscription-wide AKS DefaultDomainPreview" \
+      az feature register --namespace Microsoft.ContainerService --name DefaultDomainPreview \
+      --subscription "$subscription" --output none --only-show-errors
+  fi
+  while true; do
+    provision_run 60 "Checking AKS DefaultDomainPreview registration" \
+      az feature show --namespace Microsoft.ContainerService --name DefaultDomainPreview \
+      --subscription "$subscription" --query properties.state --output tsv --only-show-errors
+    state=$(<"$work/provision.out")
+    [[ "$state" == Registered ]] && break
+    case "$state" in
+      NotRegistered|Unregistered|Registering|Pending|Failed) ;;
+      *) die 1 "Azure returned an unexpected DefaultDomainPreview feature state; AKS provisioning was not attempted." ;;
+    esac
+    (( SECONDS < deadline )) ||
+      die 1 "Timed out waiting for subscription-wide DefaultDomainPreview registration. Inspect the feature state and retry."
+    RUN_TITLE='Waiting for AKS DefaultDomainPreview registration' run_capture "$work/provision-wait.out" 20 sleep 15 ||
+      die 1 "Could not wait for DefaultDomainPreview registration: $RUN_ERROR"
+  done
+  provision_run 3600 "Refreshing Microsoft.ContainerService provider registration for AKS managed HTTPS" \
+    az provider register --namespace Microsoft.ContainerService --subscription "$subscription" --wait
+  provision_run 120 "Verifying Microsoft.ContainerService provider registration" \
+    az provider show --namespace Microsoft.ContainerService --subscription "$subscription" --output json --only-show-errors
+  jq -e '(.namespace | ascii_downcase) == "microsoft.containerservice" and
+    .registrationState == "Registered"' "$work/provision.out" >/dev/null ||
+    die 1 "Azure did not confirm Microsoft.ContainerService registration after enabling DefaultDomainPreview."
+}
+
+provision_configure_postgres_extensions() {
+  local server=${env_values[POSTGRES_SERVER_NAME]:-} current merged
+  [[ -n "$server" ]] || die 1 "The selected azd environment is missing POSTGRES_SERVER_NAME after provisioning."
+  provision_timeline_start extensions 'Enable PostgreSQL extensions'
+  provision_run 60 "Reading PostgreSQL extension allowlist" \
+    az postgres flexible-server parameter show --name azure.extensions --server-name "$server" \
+    --resource-group "${env_values[AZURE_RESOURCE_GROUP]}" --subscription "$subscription" \
+    --output json --only-show-errors
+  jq -e '(.value | type == "string") and
+    (.allowedValues |
+      (if type == "array" then map(strings) else strings | split(",") end) |
+      map(gsub("^\\s+|\\s+$"; "") | ascii_downcase) |
+      index("uuid-ossp") != null and index("vector") != null)' "$work/provision.out" >/dev/null ||
+    die 1 "Azure did not confirm that PostgreSQL supports both uuid-ossp and vector; no extension configuration was changed."
+  current=$(jq -er '.value' "$work/provision.out")
+  merged=$(jq -nr --arg current "$current" '
+    ($current | split(",") | map(gsub("^\\s+|\\s+$"; "") | select(length > 0))) as $existing |
+    reduce ["uuid-ossp", "vector"][] as $required
+      ($existing; if any(.[]; ascii_downcase == $required) then . else . + [$required] end) |
+    join(",")') ||
+    die 1 "Could not safely merge the PostgreSQL extension allowlist."
+  if [[ "${current//[[:space:]]/}" != "${merged//[[:space:]]/}" ]]; then
+    provision_run 120 "Allowlisting PostgreSQL uuid-ossp and vector extensions" \
+      az postgres flexible-server parameter set --name azure.extensions --value "$merged" \
+      --server-name "$server" --resource-group "${env_values[AZURE_RESOURCE_GROUP]}" \
+      --subscription "$subscription" --output none --only-show-errors
+  fi
+  provision_run 60 "Verifying PostgreSQL extension allowlist" \
+    az postgres flexible-server parameter show --name azure.extensions --server-name "$server" \
+    --resource-group "${env_values[AZURE_RESOURCE_GROUP]}" --subscription "$subscription" \
+    --output json --only-show-errors
+  jq -e '(.value | split(",") | map(gsub("^\\s+|\\s+$"; "") | ascii_downcase)) as $extensions |
+    (["uuid-ossp", "vector"] | all(. as $required | any($extensions[]; . == $required))) and
+    .isConfigPendingRestart == false' "$work/provision.out" >/dev/null ||
+    die 1 "PostgreSQL did not confirm both required extensions are enabled without a pending restart."
+  provision_timeline_done
+}
+
+provision_verify_managed_aks() {
+  provision_run 120 "Verifying AKS managed HTTPS and Gateway API configuration" \
+    az aks show --name "${env_values[AKS_CLUSTER_NAME]}" --resource-group "${env_values[AZURE_RESOURCE_GROUP]}" \
+    --subscription "$subscription" --output json --only-show-errors
+  jq -e '
+    (.ingressProfile.gatewayApi // .ingressProfile.gatewayAPI) as $gateway |
+    ((.provisioningState // .properties.provisioningState) == "Succeeded") and
+    $gateway.installation == "Standard" and
+    .ingressProfile.webAppRouting.enabled == true and
+    .ingressProfile.webAppRouting.defaultDomain.enabled == true and
+    .ingressProfile.webAppRouting.nginx.defaultIngressControllerType == "None" and
+    .ingressProfile.webAppRouting.gatewayAPIImplementations.appRoutingIstio.mode == "Enabled"
+  ' "$work/provision.out" >/dev/null ||
+    die 1 "AKS did not confirm the requested managed HTTPS, Gateway API and Istio application-routing configuration."
 }
 
 provision_register_providers() {
@@ -584,6 +828,8 @@ command_provision() {
   local key reference vault='' confirmed=false
   local subscription group group_missing=false postgres=true
   local secret_metadata_checked=false provisioning_principal_type=''
+  local managed_domain_state='' managed_domain_enabled=false managed_domain_needs_registration=false
+  local managed_domain_register=false
   local -a required_vault_secrets=()
   local deployer_id cluster_admin_id cluster_admin_source='deployment identity'
   local timeline_id='' timeline_label=''
@@ -613,6 +859,7 @@ command_provision() {
   cluster_admin_id=${env_values[AKS_CLUSTER_ADMIN_PRINCIPAL_ID]:-$deployer_id}
   cluster_admin_id=${cluster_admin_id,,}
   if [[ -n "${env_values[AKS_CLUSTER_ADMIN_PRINCIPAL_ID]-}" ]]; then cluster_admin_source='override'; fi
+  subscription=${env_values[AZURE_SUBSCRIPTION_ID]}
   if [[ "$command_name" == provision ]]; then
     printf 'AKS RBAC Cluster Admin recipient: %s (%s); deployer: %s.\n' "$cluster_admin_id" "$cluster_admin_source" "$deployer_id"
   fi
@@ -629,6 +876,15 @@ command_provision() {
     include "checks"; (if length == 1 then .[0] else null end) | provider_states' \
     "$work/provision.out" >"$work/provider-registration.json" ||
     die 2 "Cannot interpret Azure resource provider registration state; no registrations or resource deployments were attempted."
+  managed_domain_state=$(provision_managed_domain_feature_state)
+  case "$managed_domain_state" in
+    Registered) managed_domain_enabled=true ;;
+    NotRegistered|Unregistered|Registering|Pending|Failed)
+      managed_domain_needs_registration=true
+      case "$managed_domain_state" in
+        NotRegistered|Unregistered|Failed) managed_domain_register=true ;;
+      esac ;;
+  esac
   if [[ "$command_name" == validate ]] && ! jq -e 'all(.[]; .registrationState == "Registered")' \
     "$work/provider-registration.json" >/dev/null; then
     die 2 "One or more required Azure resource providers are not registered. Run ./azethel provision to register them after confirmation, or use ./azethel az provider register for a separate explicit registration."
@@ -716,6 +972,15 @@ command_provision() {
     provision_timeline_done
     provision_timeline_start validate 'Validate infrastructure'
   fi
+  if [[ "$command_name" == provision && "$managed_domain_needs_registration" == true ]]; then
+    provision_confirm "$group_missing"
+    provision_timeline_start features 'Enable AKS managed HTTPS'
+    provision_enable_managed_domain "$managed_domain_register"
+    managed_domain_enabled=true
+    provision_timeline_done
+  else
+    provision_timeline_skip features 'Enable AKS managed HTTPS'
+  fi
   if [[ "$group_missing" == true ]]; then
     # Provider validation needs a resource group. Keep creation behind the same consent as deployment.
     provision_confirm true
@@ -734,7 +999,7 @@ command_provision() {
   if [[ "$command_name" == provision ]]; then
     provision_group_preflight "${env_values[AZURE_RESOURCE_GROUP]}"
   fi
-  provision_validate "$postgres"
+  provision_validate "$postgres" "$managed_domain_enabled"
   provision_timeline_done
   if [[ "$command_name" == validate ]]; then
     if [[ "$deployed" == true ]]; then provision_deployed; fi
@@ -766,13 +1031,16 @@ command_provision() {
     # azd loads environment variables before its .env; keep both sources aligned.
     export "$key=${settings[$key]}"
   done
+  provision_set ENABLE_MANAGED_HTTPS "$managed_domain_enabled"
+  export ENABLE_MANAGED_HTTPS="$managed_domain_enabled"
   provision_timeline_done
   if [[ "$skip_postgres" == true ]]; then
-    provision_timeline_skip dependencies 'Deploy network, shared services, identities and AKS'
+    provision_timeline_skip dependencies 'Deploy shared services (Key Vault)'
     provision_timeline_skip secret 'Prepare PostgreSQL secret'
     provision_timeline_start deploy 'Provision infrastructure'
+    provision_set PROVISION_BOOTSTRAP_ONLY false
     provision_set PROVISION_POSTGRES false
-    export PROVISION_POSTGRES=false POSTGRES_ADMIN_PASSWORD=''
+    export PROVISION_BOOTSTRAP_ONLY=false PROVISION_POSTGRES=false POSTGRES_ADMIN_PASSWORD=''
     export POSTGRES_VERSION="${setting_defaults[POSTGRES_VERSION]}" POSTGRES_SKU_NAME="${setting_defaults[POSTGRES_SKU_NAME]}"
     export POSTGRES_SKU_TIER="${setting_defaults[POSTGRES_SKU_TIER]}"
     provision_run 3600 "Provisioning infrastructure without PostgreSQL" azd provision --no-prompt
@@ -780,19 +1048,22 @@ command_provision() {
     if [[ -z "$reference" ]]; then
       vault=${env_values[KEY_VAULT_NAME]-}
       if [[ -z "$vault" ]]; then
-        # PostgreSQL needs an azd Key Vault reference, so deploy the vault and
-        # core infrastructure first before generating and storing the secret.
-        provision_timeline_start dependencies 'Deploy network, shared services, identities and AKS'
+        # PostgreSQL needs an azd Key Vault reference, so bootstrap shared services
+        # (including Key Vault) first before provisioning AKS, Foundry and PostgreSQL once.
+        provision_timeline_start dependencies 'Deploy shared services (Key Vault)'
+        provision_set PROVISION_BOOTSTRAP_ONLY true
         provision_set PROVISION_POSTGRES false
         provision_set POSTGRES_ADMIN_PASSWORD ""
-        export PROVISION_POSTGRES=false POSTGRES_ADMIN_PASSWORD=''
-        provision_run 3600 "Deploying network, shared services, identities and AKS (without PostgreSQL)" azd provision --no-prompt
+        export PROVISION_BOOTSTRAP_ONLY=true PROVISION_POSTGRES=false POSTGRES_ADMIN_PASSWORD=''
+        provision_run 3600 "Deploying shared services (Key Vault) before PostgreSQL" azd provision --no-prompt
+        provision_set PROVISION_BOOTSTRAP_ONLY false
         provision_set PROVISION_POSTGRES true
-        provision_run 30 "Reading the provisioned Key Vault name" azd env get-value KEY_VAULT_NAME
-        vault=$(cat "$work/provision.out")
+        export PROVISION_BOOTSTRAP_ONLY=false PROVISION_POSTGRES=true
+        provision_sync_outputs shared-only
+        vault=${env_values[KEY_VAULT_NAME]:-}
         provision_timeline_done
       else
-        provision_timeline_skip dependencies 'Deploy network, shared services, identities and AKS'
+        provision_timeline_skip dependencies 'Deploy shared services (Key Vault)'
       fi
       provision_timeline_start secret 'Prepare PostgreSQL secret'
       if [[ "$secret_metadata_checked" != true ]]; then
@@ -813,9 +1084,11 @@ command_provision() {
       fi
       reference="akvs://$subscription/$vault/postgres-admin-password"
     else
-      provision_timeline_skip dependencies 'Deploy network, shared services, identities and AKS'
+      provision_timeline_skip dependencies 'Deploy shared services (Key Vault)'
       provision_timeline_start secret 'Prepare PostgreSQL secret'
     fi
+    provision_set PROVISION_BOOTSTRAP_ONLY false
+    export PROVISION_BOOTSTRAP_ONLY=false
     provision_set POSTGRES_ADMIN_PASSWORD "$reference"
     export POSTGRES_ADMIN_PASSWORD="$reference"
     provision_set PROVISION_POSTGRES true
@@ -824,12 +1097,20 @@ command_provision() {
     provision_timeline_start deploy 'Provision infrastructure'
     provision_run 3600 "Provisioning infrastructure including PostgreSQL" azd provision --no-prompt
   fi
+  provision_sync_outputs full
+  vault=${vault:-${env_values[KEY_VAULT_NAME]:-}}
   provision_timeline_done
+  if [[ "$skip_postgres" != true ]]; then
+    provision_configure_postgres_extensions
+  else
+    provision_timeline_skip extensions 'Enable PostgreSQL extensions'
+  fi
   provision_timeline_start ai-key 'Sync Foundry API key to Key Vault'
   provision_sync_ai_provider_key "$vault"
   provision_timeline_done
   provision_timeline_start verify 'Verify deployed resources'
   provision_deployed
+  provision_verify_managed_aks
   provision_timeline_done
   printf 'Assigned AKS RBAC Cluster Admin to %s (%s).\n' "$cluster_admin_id" "$cluster_admin_source"
   printf '%s\n' 'Infrastructure provisioning completed. Applications were not deployed.'

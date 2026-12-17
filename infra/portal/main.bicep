@@ -97,6 +97,8 @@ module foundation '../main.bicep' = {
     location: applicationRegion
     aiLocation: aiRegion
     kubernetesVersion: platformSettings.DEFAULT_AKS_KUBERNETES_VERSION
+    enableManagedHttps: true
+    grantFoundryUserRole: true
     clusterAdminPrincipalId: administratorObjectId
     postgresVersion: platformSettings.DEFAULT_POSTGRES_VERSION
     postgresSkuName: platformSettings.DEFAULT_POSTGRES_SKU_NAME

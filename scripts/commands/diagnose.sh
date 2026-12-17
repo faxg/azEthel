@@ -46,7 +46,7 @@ diagnose_preview() {
     return
   fi
   [[ "$skip_postgres" != true ]] || postgres=false
-  settings_write_infrastructure_parameters "$postgres" "$work/preview-parameters.json" ||
+  settings_write_infrastructure_parameters "$postgres" "$work/preview-parameters.json" false ||
     die 1 "Cannot prepare infrastructure what-if parameters."
   if ! run_capture "$work/preview.json" 180 env AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no \
     AZURE_CORE_COLLECT_TELEMETRY=no az deployment group what-if \
