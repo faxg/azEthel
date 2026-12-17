@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "10255683553506403292"
+      "templateHash": "16040368437756770050"
     },
     "workloadSources": [
       {
@@ -99,7 +99,7 @@
         "I agree"
       ],
       "metadata": {
-        "description": "Dev/test only. Creates billable resources, builds images, calls models, registers providers and the subscription-wide AKS DefaultDomainPreview, and exposes EthelApp over public HTTPS. Review source licenses. Pinned GitLab tags: deploy-ethelapp-prod-20261122T204717Z, deploy-ethelflow-prod-20261122T204637Z."
+        "description": "Dev/test only. Creates billable resources, builds images, calls models, registers providers and the subscription-wide AKS DefaultDomainPreview, grants the administrator Foundry User on the project, and exposes EthelApp over public HTTPS. Review source licenses. Pinned GitLab tags: deploy-ethelapp-prod-20261122T204717Z, deploy-ethelflow-prod-20261122T204637Z."
       }
     }
   },
@@ -201,7 +201,7 @@
     "token": "[uniqueString(resourceGroup().id, parameters('environmentName'))]",
     "administratorObjectId": "[deployer().objectId]",
     "runnerLocation": "[variables('platformSettings').DEFAULT_AZURE_LOCATION]",
-    "sourceRevision": "54670dcf804734b165cb97a720d2145457092637"
+    "sourceRevision": "e0b6b233e651326c4bc9d7cfd24152bd979aa43a"
   },
   "resources": [
     {
@@ -447,6 +447,9 @@
           "enableManagedHttps": {
             "value": true
           },
+          "grantFoundryUserRole": {
+            "value": true
+          },
           "clusterAdminPrincipalId": {
             "value": "[variables('administratorObjectId')]"
           },
@@ -503,7 +506,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.49.2.45890",
-              "templateHash": "16098770340395263237"
+              "templateHash": "17214757851459181531"
             }
           },
           "parameters": {
@@ -538,6 +541,13 @@
               "defaultValue": false,
               "metadata": {
                 "description": "Internal provisioning switch; requires the subscription-wide DefaultDomainPreview feature registration."
+              }
+            },
+            "grantFoundryUserRole": {
+              "type": "bool",
+              "defaultValue": true,
+              "metadata": {
+                "description": "Grant the deploying identity Foundry User on the Foundry project."
               }
             },
             "clusterAdminPrincipalId": {
@@ -1343,6 +1353,9 @@
                   "adminPrincipalId": {
                     "value": "[toLower(parameters('clusterAdminPrincipalId'))]"
                   },
+                  "grantFoundryUserRole": {
+                    "value": "[parameters('grantFoundryUserRole')]"
+                  },
                   "vnetId": {
                     "value": "[reference(resourceId('Microsoft.Resources/deployments', 'network'), '2025-04-01').outputs.vnetId.value]"
                   },
@@ -1390,7 +1403,7 @@
                     "_generator": {
                       "name": "bicep",
                       "version": "0.49.2.45890",
-                      "templateHash": "11661349965308403436"
+                      "templateHash": "7303352664198154718"
                     }
                   },
                   "parameters": {
@@ -1418,6 +1431,13 @@
                       "type": "string",
                       "metadata": {
                         "description": "Entra object ID of the deployment identity to grant model access."
+                      }
+                    },
+                    "grantFoundryUserRole": {
+                      "type": "bool",
+                      "defaultValue": true,
+                      "metadata": {
+                        "description": "Grant the deployment identity Foundry User on the project."
                       }
                     },
                     "vnetId": {
@@ -1474,6 +1494,7 @@
                     "accountName": "[format('ai{0}', parameters('nameToken'))]",
                     "projectName": "ethel",
                     "openAIUserRole": "5e0bd9bd-7b93-4f28-af87-19fc36ad61bd",
+                    "foundryUserRole": "53ca6127-db72-4b80-b1b0-d745d6d5456d",
                     "privateDnsZoneNames": [
                       "privatelink.openai.azure.com"
                     ]
@@ -1532,6 +1553,20 @@
                       "dependsOn": [
                         "[resourceId('Microsoft.CognitiveServices/accounts', variables('accountName'))]",
                         "[resourceId('Microsoft.Network/privateEndpoints', format('pe-ai-{0}', parameters('nameToken')))]"
+                      ]
+                    },
+                    {
+                      "condition": "[parameters('grantFoundryUserRole')]",
+                      "type": "Microsoft.Authorization/roleAssignments",
+                      "apiVersion": "2022-04-01",
+                      "scope": "[resourceId('Microsoft.CognitiveServices/accounts/projects', variables('accountName'), variables('projectName'))]",
+                      "name": "[guid(resourceId('Microsoft.CognitiveServices/accounts/projects', variables('accountName'), variables('projectName')), parameters('adminPrincipalId'), variables('foundryUserRole'))]",
+                      "properties": {
+                        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('foundryUserRole'))]",
+                        "principalId": "[parameters('adminPrincipalId')]"
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.CognitiveServices/accounts/projects', variables('accountName'), variables('projectName'))]"
                       ]
                     },
                     {

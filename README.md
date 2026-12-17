@@ -108,7 +108,8 @@ interactively to provision AKS, private PostgreSQL, Blob Storage, Key Vault,
 ACR, and Microsoft Foundry. Provisioning also merges and verifies the required
 PostgreSQL extensions, registers the subscription-wide AKS preview feature when
 needed, and enables managed HTTPS/Gateway API. Application workloads are not
-deployed here:
+deployed here. It grants the deployer the project-scoped **Foundry User** role
+by default; append `--skip-foundry-user-role` to opt out:
 
 ```bash
 ./azethel provision

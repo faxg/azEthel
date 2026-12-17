@@ -629,21 +629,28 @@ STUB
   '
 }
 
-@test "compiled Foundry template grants the deployment identity OpenAI User at account scope" {
+@test "compiled Foundry template grants OpenAI User at account scope and optional Foundry User at project scope" {
   command -v bicep >/dev/null || skip "Standalone Bicep CLI is required for template regression checks."
   run bicep build "$TEST_ROOT/infra/main.bicep" --stdout
   [ "$status" -eq 0 ]
   printf '%s\n' "$output" | jq -e '
     .resources[] | select(.name == "foundry") | .properties |
     .parameters.adminPrincipalId.value == "[toLower(parameters('\''clusterAdminPrincipalId'\''))]" and
+    .parameters.grantFoundryUserRole.value == "[parameters('\''grantFoundryUserRole'\'')]" and
     (.template | .variables.openAIUserRole == "5e0bd9bd-7b93-4f28-af87-19fc36ad61bd" and
+      .variables.foundryUserRole == "53ca6127-db72-4b80-b1b0-d745d6d5456d" and
       ([.resources[] | select(.type == "Microsoft.Authorization/roleAssignments")] |
-        length == 1 and
-        (.[0].scope | contains("Microsoft.CognitiveServices/accounts")) and
-        (.[0].name | contains("adminPrincipalId")) and
-        .[0].properties.principalId == "[parameters('\''adminPrincipalId'\'')]" and
-        (.[0].properties.roleDefinitionId | contains("openAIUserRole")) and
-        (.[0].dependsOn | any(contains("Microsoft.CognitiveServices/accounts")))))
+        length == 2 and
+        any(.[]; (.scope | contains("Microsoft.CognitiveServices/accounts")) and
+          (.name | contains("adminPrincipalId")) and
+          .properties.principalId == "[parameters('\''adminPrincipalId'\'')]" and
+          (.properties.roleDefinitionId | contains("openAIUserRole"))) and
+        any(.[]; (.scope | contains("Microsoft.CognitiveServices/accounts/projects")) and
+          (.name | contains("adminPrincipalId")) and
+          .properties.principalId == "[parameters('\''adminPrincipalId'\'')]" and
+          (.properties.roleDefinitionId | contains("foundryUserRole")) and
+          .condition == "[parameters('\''grantFoundryUserRole'\'')]" and
+          (.dependsOn | any(contains("Microsoft.CognitiveServices/accounts/projects"))))))
   '
 }
 
@@ -1547,7 +1554,9 @@ STUB
     ([$root.resources[] | select(.type == "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials")] |
       length == 2 and all(.[]; .condition | strings | contains("deployWorkloadInfra")))
   '
-  jq -e '.parameters.provisionBootstrapOnly.value == "${PROVISION_BOOTSTRAP_ONLY}"' "$TEST_ROOT/infra/main.parameters.json"
+  jq -e '.parameters.provisionBootstrapOnly.value == "${PROVISION_BOOTSTRAP_ONLY}" and
+    .parameters.enableManagedHttps.value == "${ENABLE_MANAGED_HTTPS}" and
+    .parameters.grantFoundryUserRole.value == "${GRANT_FOUNDRY_USER_ROLE}"' "$TEST_ROOT/infra/main.parameters.json"
 }
 
 @test "provision registers managed-domain preview, enables declarative ingress, and merges PostgreSQL extensions idempotently" {
@@ -1569,6 +1578,18 @@ STUB
   [ "$status" -eq 0 ]
   [ "$(grep -c '^az postgres flexible-server parameter set ' "$TOOL_LOG" || true)" -eq 0 ]
   [ "$(grep -c '^az feature register ' "$TOOL_LOG" || true)" -eq 0 ]
+}
+
+@test "Foundry User role is granted by default and can be skipped for an environment" {
+  run "$CLI" provision --yes --no-progress --skip-postgres --skip-foundry-user-role
+  [ "$status" -eq 0 ]
+  jq -e '.parameters.grantFoundryUserRole.value == false' "$TEST_ROOT/validated-parameters.json"
+  jq -e '.GRANT_FOUNDRY_USER_ROLE == "false"' "$AZD_STATE"
+
+  run "$CLI" provision --yes --no-progress --skip-postgres
+  [ "$status" -eq 0 ]
+  jq -e '.parameters.grantFoundryUserRole.value == true' "$TEST_ROOT/validated-parameters.json"
+  jq -e '.GRANT_FOUNDRY_USER_ROLE == "true"' "$AZD_STATE"
 }
 
 @test "provision waits for in-flight Azure deployments and retries transient transport and Foundry key errors" {

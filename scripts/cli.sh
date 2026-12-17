@@ -11,7 +11,7 @@ usage() {
     refs           Fetch and verify App and Flow source refs
     estimate       Look up an approximate, partial monthly Azure retail estimate
     create-or-use  Create or reuse a named resource group and save it as the azd target
-    provision      Provision infrastructure; manage PostgreSQL dependencies internally
+    provision      Provision infrastructure and manage access prerequisites internally
     validate       Validate Bicep/current settings against Azure without deploying
     deploy         Deploy the App and Flow workloads to the saved AKS target
     deprovision    Delete the selected resource group and ALL its resources/data
@@ -53,7 +53,7 @@ HELP
         if [[ "$command_name" == provision ]]; then
           printf '    --create-resource-group         Reuse the saved group; create rg-<prefix>-<unique> for a new lifetime\n'
           printf '    --project-prefix PREFIX         Prefix for a new lifetime only (default: ethel; existing targets unchanged)\n'
-          printf '    --yes                           Confirm provisioning, including AKS admin and any needed Key Vault access grant\n'
+          printf '    --yes                           Confirm provisioning, including the default Foundry User grant and any needed preview/Key Vault changes\n'
           printf '    --fix-key-vault-access=false    Disable automatic Key Vault RBAC repair for the deployer\n'
           printf '    --fix-key-vault-access          Also allow repair on a legacy access-policy vault\n'
           printf '    --skip-foundry-user-role        Do not grant the deployer Foundry User on the Foundry project\n'

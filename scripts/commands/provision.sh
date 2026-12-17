@@ -551,8 +551,10 @@ provision_context() {
 
 provision_confirm() {
   local action='Create billable infrastructure'
+  local foundry_access='grant Foundry User to the deployment identity'
   [[ "$1" != true ]] || action='Create the resource group and billable infrastructure'
-  local prompt="$action in ${env_values[AZURE_RESOURCE_GROUP]} (${env_values[AZURE_SUBSCRIPTION_ID]}; app: ${settings[AZURE_LOCATION]}, AI: ${settings[AZURE_AI_LOCATION]}, models: ${settings[AZURE_AI_EMBEDDING_MODEL_NAME]} (${settings[AZURE_AI_EMBEDDING_SKU_NAME]}/${settings[AZURE_AI_EMBEDDING_CAPACITY]}) and ${settings[AZURE_AI_INFERENCE_MODEL_NAME]} (${settings[AZURE_AI_INFERENCE_SKU_NAME]}/${settings[AZURE_AI_INFERENCE_CAPACITY]}); model usage is metered separately; grant AKS cluster-admin access to $cluster_admin_id ($cluster_admin_source); configure PostgreSQL extensions and AKS managed HTTPS/Gateway API; register subscription-wide DefaultDomainPreview only if needed; applications are not deployed)?"
+  [[ "${skip_foundry_user_role:-false}" != true ]] || foundry_access='skip the Foundry User role grant'
+  local prompt="$action in ${env_values[AZURE_RESOURCE_GROUP]} (${env_values[AZURE_SUBSCRIPTION_ID]}; app: ${settings[AZURE_LOCATION]}, AI: ${settings[AZURE_AI_LOCATION]}, models: ${settings[AZURE_AI_EMBEDDING_MODEL_NAME]} (${settings[AZURE_AI_EMBEDDING_SKU_NAME]}/${settings[AZURE_AI_EMBEDDING_CAPACITY]}) and ${settings[AZURE_AI_INFERENCE_MODEL_NAME]} (${settings[AZURE_AI_INFERENCE_SKU_NAME]}/${settings[AZURE_AI_INFERENCE_CAPACITY]}); model usage is metered separately; grant AKS cluster-admin access to $cluster_admin_id ($cluster_admin_source); $foundry_access; configure PostgreSQL extensions and AKS managed HTTPS/Gateway API; register subscription-wide DefaultDomainPreview only if needed; applications are not deployed)?"
   [[ "$yes" != true && "${confirmed:-false}" != true ]] || return 0
   [[ -n "${AZETHEL_TUI_SOCKET:-}" || ( "$rich" == true && -t 0 ) ]] ||
     die 2 "$prompt Run interactively or rerun with --yes to confirm."
@@ -627,8 +629,9 @@ provision_group_preflight() {
 }
 
 provision_validate() {
-  local postgres=$1 enable_managed_https=${2:-false}
-  settings_write_infrastructure_parameters "$postgres" "$work/validation-parameters.json" "$enable_managed_https" ||
+  local postgres=$1 enable_managed_https=${2:-false} grant_foundry_user_role=${3:-true}
+  settings_write_infrastructure_parameters "$postgres" "$work/validation-parameters.json" \
+    "$enable_managed_https" "$grant_foundry_user_role" ||
     die 1 "Cannot prepare infrastructure validation parameters."
   provision_run 180 "Validating infrastructure parameters and Azure deployment permissions (PostgreSQL: $postgres)" \
     az deployment group validate --subscription "${env_values[AZURE_SUBSCRIPTION_ID]}" \
@@ -829,11 +832,12 @@ command_provision() {
   local subscription group group_missing=false postgres=true
   local secret_metadata_checked=false provisioning_principal_type=''
   local managed_domain_state='' managed_domain_enabled=false managed_domain_needs_registration=false
-  local managed_domain_register=false
+  local managed_domain_register=false grant_foundry_user_role=true
   local -a required_vault_secrets=()
   local deployer_id cluster_admin_id cluster_admin_source='deployment identity'
   local timeline_id='' timeline_label=''
   provision_timeline_init
+  if [[ "${skip_foundry_user_role:-false}" == true ]]; then grant_foundry_user_role=false; fi
   provision_timeline_start target 'Check Azure target and settings'
   provision_context
   vault=${env_values[KEY_VAULT_NAME]:-}
@@ -999,7 +1003,7 @@ command_provision() {
   if [[ "$command_name" == provision ]]; then
     provision_group_preflight "${env_values[AZURE_RESOURCE_GROUP]}"
   fi
-  provision_validate "$postgres" "$managed_domain_enabled"
+  provision_validate "$postgres" "$managed_domain_enabled" "$grant_foundry_user_role"
   provision_timeline_done
   if [[ "$command_name" == validate ]]; then
     if [[ "$deployed" == true ]]; then provision_deployed; fi
@@ -1033,6 +1037,8 @@ command_provision() {
   done
   provision_set ENABLE_MANAGED_HTTPS "$managed_domain_enabled"
   export ENABLE_MANAGED_HTTPS="$managed_domain_enabled"
+  provision_set GRANT_FOUNDRY_USER_ROLE "$grant_foundry_user_role"
+  export GRANT_FOUNDRY_USER_ROLE="$grant_foundry_user_role"
   provision_timeline_done
   if [[ "$skip_postgres" == true ]]; then
     provision_timeline_skip dependencies 'Deploy shared services (Key Vault)'

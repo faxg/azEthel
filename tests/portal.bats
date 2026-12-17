@@ -53,6 +53,8 @@ setup() {
       ["[variables('\''administratorObjectId'\'')]"]) and
     ([.resources[] | select(.name == "portal-foundation") | .properties.parameters.enableManagedHttps.value] ==
       [true]) and
+    ([.resources[] | select(.name == "portal-foundation") | .properties.parameters.grantFoundryUserRole.value] ==
+      [true]) and
     ([.resources[] | select(.name == "portal-workload-access") | .properties.parameters.administratorObjectId.value] ==
       ["[variables('\''administratorObjectId'\'')]"])
   ' "$REPO_ROOT/infra/portal/azuredeploy.json"

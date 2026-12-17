@@ -23,7 +23,7 @@ param postgresAdminPassword string
 @description('Leave as initial for a new deployment. Change only after inspecting a failed rollout and its release lock, or when deliberately repeating a release.')
 param rolloutId string = 'initial'
 
-@description('Dev/test only. Creates billable resources, builds images, calls models, registers providers and the subscription-wide AKS DefaultDomainPreview, and exposes EthelApp over public HTTPS. Review source licenses.')
+@description('Dev/test only. Creates billable resources, builds images, calls models, registers providers and the subscription-wide AKS DefaultDomainPreview, grants the administrator Foundry User on the project, and exposes EthelApp over public HTTPS. Review source licenses.')
 @allowed([
   'I agree'
 ])

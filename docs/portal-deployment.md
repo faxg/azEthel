@@ -27,7 +27,7 @@ the CLI workload release. It requires no local checkout or CLI.
 | AI Region | Independent Foundry/model region; defaults to Sweden Central |
 | Postgres Admin Password | Strong password, retained for retries; separate from the generated App password |
 | Rollout Id | Leave at `initial` except for a deliberate [retry or repeat release](#identity-persistence-and-recovery) |
-| Deployment Consent | Review the pinned GitLab tags; select `I agree` to accept costs, public HTTPS, provider registration, and the subscription-wide AKS `DefaultDomainPreview` |
+| Deployment Consent | Review the pinned GitLab tags; select `I agree` to accept costs, public HTTPS, provider registration, the subscription-wide AKS `DefaultDomainPreview`, and project-scoped Foundry User access for the administrator |
 
 This is a dev/test deployment subject to preview terms. Deleting its group
 does not undo subscription registrations. The [region allowlist](../config/eu-data-boundary-regions.txt)
