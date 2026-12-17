@@ -14,6 +14,34 @@ change processing residency: Regional Standard and EU Data Zone processing
 are not single-region guarantees. Verify the selected SKU, versions, quota,
 capacity, and residency policy before provisioning.
 
+## Request and credential paths
+
+```mermaid
+flowchart LR
+    Operator["Operator"] -->|Confirm provision| Account["Foundry account<br/>embedding + reasoning deployments"]
+    Operator -->|Synchronize selected account key| Vault["Key Vault<br/>ai-provider-api-key"]
+    subgraph AKS["AKS / ethel"]
+        SA["ethel-runtime ServiceAccount"]
+        Identity["Runtime managed identity"]
+        CSI["Key Vault CSI provider"]
+        Flow["Opted-in Flow pods"]
+        SA -->|OIDC federation| Identity
+        Identity --> CSI
+        CSI -->|Mount and sync Kubernetes Secret| Flow
+    end
+    Identity -->|Secrets User| Vault
+    Vault --> CSI
+    Flow -->|Normal OpenAI hostname<br/>API key over TLS| DNS["Linked private DNS"]
+    DNS --> PE["Private endpoint<br/>application VNet"]
+    PE -->|Private Link| Account
+```
+
+The DNS edge illustrates hostname resolution; the request goes from Flow to
+the resolved private endpoint, not through the DNS service. The identity
+authorizes Key Vault access; the model requests still use the account key.
+The [architecture guide](architecture.md#deployed-target-architecture) shows
+the wider application and network boundaries.
+
 ## Model contract
 
 [Shared settings](../config/settings.json) hold the defaults; the
@@ -65,6 +93,15 @@ refreshable token support in all pinned client paths; an RBAC role alone does
 not replace the account key.
 
 ## Rotation and model changes
+
+```mermaid
+flowchart LR
+    Select["Select other valid key<br/>in selected azd environment"] --> Provision["Confirm provision reconcile<br/>sync key to vault"]
+    Provision --> Sync["Wait for CSI synchronization"]
+    Sync --> Restart["Restart all opted-in Flow consumers"]
+    Restart --> Verify["Verify real model calls"]
+    Verify -->|Only after successful cutover| Regenerate["Regenerate old key"]
+```
 
 For rotation, save the other valid key selector (`AZURE_AI_ACTIVE_KEY=key1`
 or `key2`) in the selected azd environment and run a separately confirmed

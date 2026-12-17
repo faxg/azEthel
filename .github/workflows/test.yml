@@ -26,3 +26,8 @@ jobs:
           sudo install -m 0755 /tmp/gum_2.0.2_Linux_x86_64/gum /usr/local/bin/gum
       - name: Run fast tests
         run: bash tests/run.sh
+      - name: Check generated Portal template
+        run: |
+          version="$(jq -r '.features["ghcr.io/devcontainers/features/azure-cli:1.3.0"].bicepVersion' .devcontainer/devcontainer.json)"
+          az bicep install --version "$version"
+          bash scripts/build-portal.sh --check

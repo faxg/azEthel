@@ -50,7 +50,8 @@ fi
 mapfile -t scripts < <(find scripts .devcontainer -type f -name '*.sh' -print | sort)
 for script_file in "${scripts[@]}"; do bash -n "$script_file"; done
 # Analyze sourced modules together so their shared state is checked in context.
-shellcheck -x azethel tests/run.sh .devcontainer/setup.sh scripts/tui-task.sh scripts/build-tui.sh
+shellcheck -x azethel tests/run.sh .devcontainer/setup.sh scripts/tui-task.sh scripts/build-tui.sh \
+  scripts/build-portal.sh scripts/portal-prerequisites.sh scripts/portal-deploy.sh
 if [[ "$run_bootstrap_tests" == true ]]; then
   python3 -B tests/bootstrap_databases_test.py
 fi

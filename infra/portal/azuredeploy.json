@@ -1,0 +1,2489 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.49.2.45890",
+      "templateHash": "4734090077543780256"
+    }
+  },
+  "parameters": {
+    "deploymentConsent": {
+      "type": "string",
+      "allowedValues": [
+        "I agree"
+      ],
+      "metadata": {
+        "description": "Required consent: this bills Azure infrastructure, ACR builds and model checks, registers providers and the subscription-wide AKS DefaultDomainPreview, and exposes EthelApp over public HTTPS. Dev/test only; review source licenses."
+      }
+    },
+    "environmentName": {
+      "type": "string",
+      "defaultValue": "ethel",
+      "minLength": 1,
+      "maxLength": 20,
+      "metadata": {
+        "description": "Short environment name, using lowercase letters, digits and hyphens; start with a letter."
+      }
+    },
+    "location": {
+      "type": "string",
+      "metadata": {
+        "description": "Application/data region. Service availability and quota must be checked separately."
+      },
+      "defaultValue": "swedencentral",
+      "allowedValues": [
+        "austriaeast",
+        "belgiumcentral",
+        "denmarkeast",
+        "francecentral",
+        "germanywestcentral",
+        "italynorth",
+        "northeurope",
+        "norwayeast",
+        "polandcentral",
+        "spaincentral",
+        "swedencentral",
+        "switzerlandnorth",
+        "switzerlandwest",
+        "westeurope"
+      ]
+    },
+    "aiLocation": {
+      "type": "string",
+      "metadata": {
+        "description": "Independent Foundry/model region. Verify model availability and quota before deploying."
+      },
+      "defaultValue": "swedencentral",
+      "allowedValues": [
+        "austriaeast",
+        "belgiumcentral",
+        "denmarkeast",
+        "francecentral",
+        "germanywestcentral",
+        "italynorth",
+        "northeurope",
+        "norwayeast",
+        "polandcentral",
+        "spaincentral",
+        "swedencentral",
+        "switzerlandnorth",
+        "switzerlandwest",
+        "westeurope"
+      ]
+    },
+    "administratorObjectId": {
+      "type": "string",
+      "minLength": 36,
+      "maxLength": 36,
+      "metadata": {
+        "description": "Your Entra user object ID (not application/client ID). Grants AKS administration and Key Vault secret read access, including the generated App password."
+      }
+    },
+    "postgresAdminPassword": {
+      "type": "securestring",
+      "minLength": 12,
+      "maxLength": 128,
+      "metadata": {
+        "description": "PostgreSQL administrator password: 12-128 characters, with upper/lowercase letters, digits and symbols. Use the SAME password when retrying this environment. This is NOT the App login password."
+      }
+    },
+    "kubernetesVersion": {
+      "type": "string",
+      "metadata": {
+        "description": "Supported AKS version for the selected region."
+      },
+      "defaultValue": "1.36"
+    },
+    "postgresVersion": {
+      "type": "string",
+      "metadata": {},
+      "defaultValue": "16"
+    },
+    "postgresSkuName": {
+      "type": "string",
+      "metadata": {},
+      "defaultValue": "Standard_D2s_v3"
+    },
+    "postgresSkuTier": {
+      "type": "string",
+      "allowedValues": [
+        "Burstable",
+        "GeneralPurpose",
+        "MemoryOptimized"
+      ],
+      "metadata": {},
+      "defaultValue": "GeneralPurpose"
+    },
+    "embeddingDeploymentName": {
+      "type": "string",
+      "metadata": {},
+      "defaultValue": "ethel-embedding"
+    },
+    "embeddingModelName": {
+      "type": "string",
+      "metadata": {},
+      "defaultValue": "text-embedding-3-large"
+    },
+    "embeddingModelVersion": {
+      "type": "string",
+      "metadata": {},
+      "defaultValue": "1"
+    },
+    "embeddingSkuName": {
+      "type": "string",
+      "metadata": {},
+      "defaultValue": "Standard"
+    },
+    "embeddingCapacity": {
+      "type": "int",
+      "metadata": {},
+      "minValue": 1,
+      "defaultValue": 10
+    },
+    "inferenceDeploymentName": {
+      "type": "string",
+      "metadata": {},
+      "defaultValue": "ethel-reasoning"
+    },
+    "inferenceModelName": {
+      "type": "string",
+      "metadata": {},
+      "defaultValue": "gpt-5.4-mini"
+    },
+    "inferenceModelVersion": {
+      "type": "string",
+      "metadata": {},
+      "defaultValue": "2026-03-17"
+    },
+    "inferenceSkuName": {
+      "type": "string",
+      "metadata": {},
+      "defaultValue": "DataZoneStandard"
+    },
+    "inferenceCapacity": {
+      "type": "int",
+      "metadata": {},
+      "minValue": 1,
+      "defaultValue": 10
+    },
+    "sourceRevision": {
+      "type": "string",
+      "metadata": {
+        "description": "Immutable azEthel source commit. Filled and restricted by scripts/build-portal.sh; never use a branch or tag."
+      },
+      "defaultValue": "3cb7601d1deffd124cb8157f5063a22339b6f869",
+      "allowedValues": [
+        "3cb7601d1deffd124cb8157f5063a22339b6f869"
+      ]
+    },
+    "rolloutId": {
+      "type": "string",
+      "defaultValue": "initial",
+      "metadata": {
+        "description": "Change only after inspecting a failed rollout and its release lock, or when deliberately repeating a release. Unchanged successful scripts are not rerun."
+      }
+    },
+    "runnerLocation": {
+      "type": "string",
+      "metadata": {
+        "description": "Region for the temporary deployment-script containers; must support Azure Container Instances."
+      },
+      "defaultValue": "swedencentral"
+    }
+  },
+  "variables": {
+    "$fxv#0": {
+      "name": "azEthel",
+      "build": {
+        "dockerfile": "Dockerfile",
+        "context": ".."
+      },
+      "features": {
+        "ghcr.io/devcontainers/features/go:1": {
+          "version": "1.27.4"
+        },
+        "ghcr.io/devcontainers/features/azure-cli:1.3.0": {
+          "version": "2.94.0",
+          "installBicep": true,
+          "bicepVersion": "v0.49.2"
+        },
+        "ghcr.io/azure/azure-dev/azd:0.2.0": {
+          "version": "1.40.1"
+        },
+        "ghcr.io/devcontainers/features/kubectl-helm-minikube:1.3.2": {
+          "version": "1.36.7",
+          "helm": "none",
+          "minikube": "none"
+        }
+      },
+      "remoteUser": "vscode",
+      "mounts": [
+        "source=azethel-${devcontainerId}-azure,target=/home/vscode/.azure,type=volume",
+        "source=azethel-${devcontainerId}-azd,target=/home/vscode/.azd,type=volume"
+      ],
+      "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
+      "postCreateCommand": [
+        "bash",
+        ".devcontainer/setup.sh"
+      ],
+      "waitFor": "postCreateCommand",
+      "customizations": {
+        "vscode": {
+          "extensions": [
+            "GitHub.copilot",
+            "GitHub.copilot-chat",
+            "ms-azuretools.vscode-bicep",
+            "ms-kubernetes-tools.vscode-kubernetes-tools"
+          ]
+        }
+      }
+    },
+    "$fxv#1": "#!/usr/bin/env bash\nset -Eeuo pipefail\n\n[[ \"${DEPLOYMENT_CONSENT:-}\" == 'I agree' ]] || {\n  printf '%s\\n' 'Explicit consent to costs, public HTTPS and subscription preview registration is required.' >&2\n  exit 2\n}\n[[ \"${ENVIRONMENT_NAME:-}\" =~ ^[a-z][a-z0-9-]{0,19}$ ]] || {\n  printf '%s\\n' 'Environment name must start with a lowercase letter and contain only lowercase letters, digits and hyphens (at most 20 characters).' >&2\n  exit 2\n}\n: \"${SUBSCRIPTION_ID:?}\"\n\nstage='registering Azure prerequisites'\ntrap 'printf \"Portal prerequisite failure while %s. Inspect deployment-script logs; no rollback was attempted.\\n\" \"$stage\" >&2' ERR\naz account set --subscription \"$SUBSCRIPTION_ID\"\n\naccess_error=$(mktemp)\ntrap 'rm -f -- \"$access_error\"' EXIT\ndeadline=$((SECONDS + 600))\nuntil az provider show --namespace Microsoft.ContainerService --subscription \"$SUBSCRIPTION_ID\" \\\n  --query namespace --output tsv --only-show-errors >/dev/null 2>\"$access_error\"; do\n  if ! grep -Eq 'AuthorizationFailed|Forbidden' \"$access_error\" || (( SECONDS >= deadline )); then\n    cat \"$access_error\" >&2\n    printf '%s\\n' 'Cannot verify subscription registration access for the Portal identity.' >&2\n    exit 1\n  fi\n  printf '%s\\n' 'Waiting for the subscription registration role to propagate.' >&2\n  sleep 15\ndone\n\n# Include the foundation providers and the deployment-script container provider.\nproviders=(\n  Microsoft.Authorization Microsoft.Compute Microsoft.ContainerRegistry\n  Microsoft.ContainerService Microsoft.CognitiveServices Microsoft.DBforPostgreSQL\n  Microsoft.Insights Microsoft.KeyVault Microsoft.ManagedIdentity Microsoft.Network\n  Microsoft.OperationalInsights Microsoft.PolicyInsights Microsoft.Storage\n  Microsoft.ContainerInstance\n)\nfor provider in \"${providers[@]}\"; do\n  state=$(az provider show --namespace \"$provider\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --query registrationState --output tsv --only-show-errors)\n  case \"$state\" in\n    Registered) ;;\n    Registering|NotRegistered|Unregistered)\n      az provider register --namespace \"$provider\" --subscription \"$SUBSCRIPTION_ID\" --wait --output none --only-show-errors ;;\n    *)\n      printf 'Unexpected registration state for %s: %s\\n' \"$provider\" \"$state\" >&2\n      exit 1 ;;\n  esac\ndone\n\nstage='registering the subscription-wide AKS managed-domain preview'\naz feature register --namespace Microsoft.ContainerService --name DefaultDomainPreview \\\n  --subscription \"$SUBSCRIPTION_ID\" --output none --only-show-errors\ndeadline=$((SECONDS + 1800))\nwhile true; do\n  state=$(az feature show --namespace Microsoft.ContainerService --name DefaultDomainPreview \\\n    --subscription \"$SUBSCRIPTION_ID\" --query properties.state --output tsv --only-show-errors)\n  case \"$state\" in\n    Registered) break ;;\n    Registering|Pending)\n      (( SECONDS < deadline )) || {\n        printf '%s\\n' 'Timed out waiting for DefaultDomainPreview registration. Inspect the subscription feature before retrying.' >&2\n        exit 1\n      }\n      sleep 15 ;;\n    *)\n      printf 'Unexpected DefaultDomainPreview registration state: %s\\n' \"$state\" >&2\n      exit 1 ;;\n  esac\ndone\naz provider register --namespace Microsoft.ContainerService --subscription \"$SUBSCRIPTION_ID\" \\\n  --wait --output none --only-show-errors\nprintf '%s\\n' 'Azure providers and managed-domain preview are registered.'\n",
+    "$fxv#2": "#!/usr/bin/env bash\nset -Eeuo pipefail\numask 077\n\nportal_import_environment() {\n  local key value\n  az deployment group show --name \"$FOUNDATION_DEPLOYMENT\" --resource-group \"$RESOURCE_GROUP\" \\\n    --subscription \"$SUBSCRIPTION_ID\" --query properties.outputs --output json --only-show-errors >\"$workspace/foundation.json\"\n  jq -e 'type == \"object\" and length > 0 and all(.[]; .type == \"String\" and (.value | type == \"string\"))' \\\n    \"$workspace/foundation.json\" >/dev/null\n  azd --cwd \"$checkout\" env new \"$ENVIRONMENT_NAME\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --location \"$(az group show --name \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" --query location -o tsv)\" --no-prompt\n  while IFS= read -r key; do\n    value=$(jq -er --arg key \"$key\" '.[$key].value' \"$workspace/foundation.json\")\n    azd --cwd \"$checkout\" env set \"$key\" \"$value\" --environment \"$ENVIRONMENT_NAME\" --no-prompt\n  done < <(jq -r 'keys[]' \"$workspace/foundation.json\")\n  azd --cwd \"$checkout\" env set AZURE_RESOURCE_GROUP \"$RESOURCE_GROUP\" --environment \"$ENVIRONMENT_NAME\" --no-prompt\n  azd --cwd \"$checkout\" env set AZURE_TENANT_ID \"$TENANT_ID\" --environment \"$ENVIRONMENT_NAME\" --no-prompt\n  vault=$(jq -er '.KEY_VAULT_NAME.value' \"$workspace/foundation.json\")\n  cluster=$(jq -er '.AKS_CLUSTER_NAME.value' \"$workspace/foundation.json\")\n  postgres=$(jq -er '.POSTGRES_SERVER_NAME.value' \"$workspace/foundation.json\")\n  azd --cwd \"$checkout\" env set POSTGRES_ADMIN_PASSWORD \\\n    \"akvs://$SUBSCRIPTION_ID/$vault/postgres-admin-password\" --environment \"$ENVIRONMENT_NAME\" --no-prompt\n  azd --cwd \"$checkout\" env set PROVISION_POSTGRES true --environment \"$ENVIRONMENT_NAME\" --no-prompt\n}\n\nportal_prepare_workloads() {\n  local extensions routing\n  extensions=$(az postgres flexible-server parameter show --name azure.extensions --server-name \"$postgres\" \\\n    --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" --query value --output tsv --only-show-errors)\n  extensions=$(jq -nr --arg existing \"$extensions\" '\n    ($existing | split(\",\") | map(gsub(\"^\\\\s+|\\\\s+$\"; \"\") | ascii_downcase) | map(select(length > 0)))\n    + [\"uuid-ossp\", \"vector\"] | unique | join(\",\")')\n  az postgres flexible-server parameter set --name azure.extensions --value \"$extensions\" --server-name \"$postgres\" \\\n    --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" --output none --only-show-errors\n\n  az extension add --name aks-preview --version 19.0.0b26 --allow-preview true --yes --only-show-errors\n  routing=$(az aks show --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --query ingressProfile.webAppRouting.enabled --output tsv --only-show-errors)\n  if [[ \"$routing\" == true ]]; then\n    az aks approuting update --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n      --enable-default-domain --output none --only-show-errors\n  elif [[ -z \"$routing\" || \"$routing\" == false ]]; then\n    az aks approuting enable --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n      --enable-default-domain --nginx None --output none --only-show-errors\n  else\n    printf 'Unexpected application routing state: %s\\n' \"$routing\" >&2\n    return 1\n  fi\n  az aks update --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --enable-app-routing-istio --enable-gateway-api --output none --only-show-errors\n}\n\nportal_wait_access() {\n  local deadline=$((SECONDS + 600)) ready crd\n  az aks get-credentials --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --file \"$workspace/kubeconfig\" --format exec --overwrite-existing --only-show-errors\n  export KUBECONFIG=\"$workspace/kubeconfig\"\n  kubelogin convert-kubeconfig --login azurecli --kubeconfig \"$KUBECONFIG\"\n  while true; do\n    ready=true\n    if ! az keyvault secret list --vault-name \"$vault\" --subscription \"$SUBSCRIPTION_ID\" \\\n      --query '[].name' --output json --only-show-errors >\"$workspace/secrets.json\" 2>\"$workspace/access.err\"; then\n      ready=false\n    elif ! kubectl --request-timeout=30s get gatewayclass approuting-istio -o json >\"$workspace/gatewayclass.json\" 2>\"$workspace/access.err\"; then\n      ready=false\n    elif ! jq -e 'any(.status.conditions[]?; .type == \"Accepted\" and .status == \"True\")' \"$workspace/gatewayclass.json\" >/dev/null; then\n      ready=false\n    else\n      for crd in gateways.gateway.networking.k8s.io httproutes.gateway.networking.k8s.io defaultdomaincertificates.approuting.kubernetes.azure.com; do\n        if ! kubectl --request-timeout=30s get crd \"$crd\" -o json >\"$workspace/crd.json\" 2>\"$workspace/access.err\" ||\n          ! jq -e 'any(.status.conditions[]?; .type == \"Established\" and .status == \"True\")' \"$workspace/crd.json\" >/dev/null; then\n          ready=false\n          break\n        fi\n      done\n    fi\n    [[ \"$ready\" != true ]] || return 0\n    if (( SECONDS >= deadline )); then\n      printf '%s\\n' 'Timed out waiting for Key Vault/AKS permissions and managed Gateway CRDs.' >&2\n      cat \"$workspace/access.err\" >&2\n      return 1\n    fi\n    printf '%s\\n' 'Waiting for Key Vault/AKS permissions and managed Gateway CRDs.' >&2\n    sleep 15\n  done\n}\n\nportal_write_outputs() {\n  local url status group\n  kubectl --namespace ethel get configmap azethel-release -o json >\"$workspace/release.json\"\n  url=$(jq -er '.data.url | select(test(\"^https://ethel\\\\.[a-f0-9]{24}\\\\.[a-z0-9]+\\\\.aksapp\\\\.io$\"))' \"$workspace/release.json\")\n  status=$(curl --fail --silent --show-error --proto '=https' --max-time 30 --output /dev/null \\\n    --write-out '%{http_code}' \"$url/readyz\")\n  [[ \"$status\" == 200 ]] || { printf 'Expected HTTP 200 from App readiness, got %s.\\n' \"$status\" >&2; return 1; }\n  group=$(printf '%s' \"$RESOURCE_GROUP\" | jq -sRr @uri)\n  jq -n --arg url \"$url\" --arg passwordUrl \"https://portal.azure.com/#@$TENANT_ID/resource/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$group/providers/Microsoft.KeyVault/vaults/$vault/secrets\" \\\n    '{appUrl:$url, adminUsername:\"ethelapp_admin\", adminPasswordUrl:$passwordUrl}' >\"$AZ_SCRIPTS_OUTPUT_PATH\"\n}\n\nportal_main() {\n  : \"${SUBSCRIPTION_ID:?}\" \"${TENANT_ID:?}\" \"${RESOURCE_GROUP:?}\" \"${ENVIRONMENT_NAME:?}\"\n  : \"${SOURCE_REVISION:?}\" \"${RUNNER_CLIENT_ID:?}\" \"${FOUNDATION_DEPLOYMENT:?}\"\n  : \"${AZD_VERSION:?}\" \"${KUBECTL_VERSION:?}\" \"${AZ_SCRIPTS_OUTPUT_PATH:?}\"\n  [[ \"$SOURCE_REVISION\" =~ ^[a-f0-9]{40}$ ]] || { printf '%s\\n' 'A full source commit is required.' >&2; return 2; }\n\n  workspace=$(mktemp -d)\n  checkout=\"$workspace/source\"\n  trap 'rm -rf -- \"$workspace\"' EXIT\n  stage='installing deployment tools'\n  trap 'printf \"Portal rollout failed while %s. Inspect Azure deployment operations and the ethel release lock before retrying. No rollback was attempted.\\n\" \"$stage\" >&2' ERR\n  export AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_DEV_COLLECT_TELEMETRY=no\n  tdnf install -y git gettext tar gzip openssl coreutils ca-certificates\n  mkdir \"$workspace/bin\" \"$checkout\"\n  curl --fail --silent --show-error --location \\\n    \"https://azuresdkartifacts.z5.web.core.windows.net/azd/standalone/release/$AZD_VERSION/azd-linux-amd64.tar.gz\" \\\n    --output \"$workspace/azd.tar.gz\"\n  tar -xzf \"$workspace/azd.tar.gz\" -C \"$workspace/bin\"\n  mv \"$workspace/bin/azd-linux-amd64\" \"$workspace/bin/azd\"\n  chmod 700 \"$workspace/bin/azd\"\n  export PATH=\"$workspace/bin:$PATH\"\n  az aks install-cli --client-version \"v$KUBECTL_VERSION\" --kubelogin-version v0.2.22 \\\n    --install-location \"$workspace/bin/kubectl\" --kubelogin-install-location \"$workspace/bin/kubelogin\" --only-show-errors\n  stage='fetching the immutable azEthel source'\n  git -C \"$checkout\" init --quiet\n  git -C \"$checkout\" remote add origin https://github.com/faxg/azEthel.git\n  git -C \"$checkout\" fetch --quiet --depth=1 origin \"$SOURCE_REVISION\"\n  git -C \"$checkout\" checkout --quiet --detach FETCH_HEAD\n  [[ \"$(git -C \"$checkout\" rev-parse HEAD)\" == \"$SOURCE_REVISION\" ]]\n\n  stage='importing the provisioned target into private azd state'\n  az account set --subscription \"$SUBSCRIPTION_ID\"\n  azd auth login --managed-identity --client-id \"$RUNNER_CLIENT_ID\" --no-prompt\n  portal_import_environment\n  stage='preparing PostgreSQL extensions and managed HTTPS'\n  portal_prepare_workloads\n  portal_wait_access\n  stage='checking and releasing the pinned workloads'\n  bash \"$checkout/azethel\" deploy --check --no-progress --no-color\n  bash \"$checkout/azethel\" deploy --yes --no-progress --no-color\n  stage='reading the verified release URL'\n  portal_write_outputs\n}\n\nif [[ \"${BASH_SOURCE[0]}\" == \"$0\" ]]; then\n  portal_main \"$@\"\nfi\n",
+    "tools": "[variables('$fxv#0').features]",
+    "token": "[uniqueString(resourceGroup().id, parameters('environmentName'))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2023-01-31",
+      "name": "[format('id-portal-{0}', variables('token'))]",
+      "location": "[parameters('runnerLocation')]"
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceGroup().id, resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-portal-{0}', variables('token'))), 'portal-contributor')]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b24988ac-6180-42a0-ab88-20f7382dd24c')]",
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-portal-{0}', variables('token'))), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-portal-{0}', variables('token')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deploymentScripts",
+      "apiVersion": "2023-08-01",
+      "name": "azethel-portal-prerequisites",
+      "location": "[parameters('runnerLocation')]",
+      "kind": "AzureCLI",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-portal-{0}', variables('token'))))]": {}
+        }
+      },
+      "properties": {
+        "azCliVersion": "2.89.1",
+        "timeout": "PT1H",
+        "retentionInterval": "P1D",
+        "cleanupPreference": "OnSuccess",
+        "forceUpdateTag": "[parameters('rolloutId')]",
+        "environmentVariables": [
+          {
+            "name": "DEPLOYMENT_CONSENT",
+            "value": "[parameters('deploymentConsent')]"
+          },
+          {
+            "name": "SUBSCRIPTION_ID",
+            "value": "[subscription().subscriptionId]"
+          },
+          {
+            "name": "ENVIRONMENT_NAME",
+            "value": "[parameters('environmentName')]"
+          }
+        ],
+        "scriptContent": "[variables('$fxv#1')]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Authorization/roleAssignments', guid(resourceGroup().id, resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-portal-{0}', variables('token'))), 'portal-contributor'))]",
+        "[subscriptionResourceId('Microsoft.Resources/deployments', format('portal-registration-{0}', variables('token')))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-portal-{0}', variables('token')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deploymentScripts",
+      "apiVersion": "2023-08-01",
+      "name": "azethel-portal-rollout",
+      "location": "[parameters('runnerLocation')]",
+      "kind": "AzureCLI",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-portal-{0}', variables('token'))))]": {}
+        }
+      },
+      "properties": {
+        "azCliVersion": "2.89.1",
+        "timeout": "PT4H",
+        "retentionInterval": "P1D",
+        "cleanupPreference": "OnSuccess",
+        "forceUpdateTag": "[parameters('rolloutId')]",
+        "environmentVariables": [
+          {
+            "name": "SUBSCRIPTION_ID",
+            "value": "[subscription().subscriptionId]"
+          },
+          {
+            "name": "TENANT_ID",
+            "value": "[tenant().tenantId]"
+          },
+          {
+            "name": "RESOURCE_GROUP",
+            "value": "[resourceGroup().name]"
+          },
+          {
+            "name": "ENVIRONMENT_NAME",
+            "value": "[parameters('environmentName')]"
+          },
+          {
+            "name": "FOUNDATION_DEPLOYMENT",
+            "value": "portal-foundation"
+          },
+          {
+            "name": "RUNNER_CLIENT_ID",
+            "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-portal-{0}', variables('token'))), '2023-01-31').clientId]"
+          },
+          {
+            "name": "SOURCE_REVISION",
+            "value": "[parameters('sourceRevision')]"
+          },
+          {
+            "name": "AZD_VERSION",
+            "value": "[variables('tools')['ghcr.io/azure/azure-dev/azd:0.2.0'].version]"
+          },
+          {
+            "name": "KUBECTL_VERSION",
+            "value": "[variables('tools')['ghcr.io/devcontainers/features/kubectl-helm-minikube:1.3.2'].version]"
+          }
+        ],
+        "scriptContent": "[variables('$fxv#2')]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Authorization/roleAssignments', guid(resourceGroup().id, resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-portal-{0}', variables('token'))), 'portal-contributor'))]",
+        "[resourceId('Microsoft.Resources/deployments', 'portal-foundation')]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-portal-{0}', variables('token')))]",
+        "[resourceId('Microsoft.Resources/deployments', 'portal-workload-access')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "[format('portal-registration-{0}', variables('token'))]",
+      "subscriptionId": "[subscription().subscriptionId]",
+      "location": "[resourceGroup().location]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "principalId": {
+            "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-portal-{0}', variables('token'))), '2023-01-31').principalId]"
+          },
+          "identityId": {
+            "value": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-portal-{0}', variables('token')))]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "1888813779896005892"
+            }
+          },
+          "parameters": {
+            "principalId": {
+              "type": "string"
+            },
+            "identityId": {
+              "type": "string"
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Authorization/roleDefinitions",
+              "apiVersion": "2022-04-01",
+              "name": "[guid(parameters('identityId'), 'portal-registration')]",
+              "properties": {
+                "roleName": "[format('azEthel registration {0}', uniqueString(parameters('identityId')))]",
+                "description": "Register Azure resource providers and AKS preview features for the azEthel Portal deployment.",
+                "type": "CustomRole",
+                "assignableScopes": [
+                  "[subscription().id]"
+                ],
+                "permissions": [
+                  {
+                    "actions": [
+                      "Microsoft.Resources/subscriptions/read",
+                      "Microsoft.Resources/subscriptions/providers/read",
+                      "Microsoft.Features/providers/features/read",
+                      "*/register/action"
+                    ],
+                    "notActions": [],
+                    "dataActions": [],
+                    "notDataActions": []
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "name": "[guid(parameters('identityId'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', guid(parameters('identityId'), 'portal-registration')))]",
+              "properties": {
+                "principalId": "[parameters('principalId')]",
+                "principalType": "ServicePrincipal",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', guid(parameters('identityId'), 'portal-registration'))]"
+              },
+              "dependsOn": [
+                "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', guid(parameters('identityId'), 'portal-registration'))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "roleDefinitionId": {
+              "type": "string",
+              "value": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', guid(parameters('identityId'), 'portal-registration'))]"
+            },
+            "roleAssignmentId": {
+              "type": "string",
+              "value": "[subscriptionResourceId('Microsoft.Authorization/roleAssignments', guid(parameters('identityId'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', guid(parameters('identityId'), 'portal-registration'))))]"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-portal-{0}', variables('token')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "portal-foundation",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "environmentName": {
+            "value": "[parameters('environmentName')]"
+          },
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "aiLocation": {
+            "value": "[parameters('aiLocation')]"
+          },
+          "kubernetesVersion": {
+            "value": "[parameters('kubernetesVersion')]"
+          },
+          "clusterAdminPrincipalId": {
+            "value": "[parameters('administratorObjectId')]"
+          },
+          "postgresVersion": {
+            "value": "[parameters('postgresVersion')]"
+          },
+          "postgresSkuName": {
+            "value": "[parameters('postgresSkuName')]"
+          },
+          "postgresSkuTier": {
+            "value": "[parameters('postgresSkuTier')]"
+          },
+          "provisionPostgres": {
+            "value": "true"
+          },
+          "postgresAdminPassword": {
+            "value": "[parameters('postgresAdminPassword')]"
+          },
+          "embeddingDeploymentName": {
+            "value": "[parameters('embeddingDeploymentName')]"
+          },
+          "embeddingModelName": {
+            "value": "[parameters('embeddingModelName')]"
+          },
+          "embeddingModelVersion": {
+            "value": "[parameters('embeddingModelVersion')]"
+          },
+          "embeddingSkuName": {
+            "value": "[parameters('embeddingSkuName')]"
+          },
+          "embeddingCapacity": {
+            "value": "[parameters('embeddingCapacity')]"
+          },
+          "inferenceDeploymentName": {
+            "value": "[parameters('inferenceDeploymentName')]"
+          },
+          "inferenceModelName": {
+            "value": "[parameters('inferenceModelName')]"
+          },
+          "inferenceModelVersion": {
+            "value": "[parameters('inferenceModelVersion')]"
+          },
+          "inferenceSkuName": {
+            "value": "[parameters('inferenceSkuName')]"
+          },
+          "inferenceCapacity": {
+            "value": "[parameters('inferenceCapacity')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "17591969552377447571"
+            }
+          },
+          "parameters": {
+            "environmentName": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 20,
+              "metadata": {
+                "description": "azd environment name."
+              }
+            },
+            "location": {
+              "type": "string",
+              "metadata": {
+                "description": "Application and data region explicitly selected in the azd environment."
+              }
+            },
+            "aiLocation": {
+              "type": "string",
+              "metadata": {
+                "description": "Independent Foundry and model deployment region."
+              }
+            },
+            "kubernetesVersion": {
+              "type": "string",
+              "metadata": {
+                "description": "Explicit currently supported Kubernetes major.minor selected by the operator."
+              }
+            },
+            "clusterAdminPrincipalId": {
+              "type": "string",
+              "minLength": 36,
+              "maxLength": 36,
+              "metadata": {
+                "description": "Object ID of the current deployment identity, granted Foundry access and, by default, cluster-scoped Kubernetes administration."
+              }
+            },
+            "clusterAdminPrincipalIdOverride": {
+              "type": "string",
+              "defaultValue": "",
+              "maxLength": 36,
+              "metadata": {
+                "description": "Optional Entra object ID to grant AKS administration instead of the deployment identity."
+              }
+            },
+            "postgresVersion": {
+              "type": "string",
+              "metadata": {
+                "description": "Explicitly selected PostgreSQL version, SKU, and tier; no silent sizing default."
+              }
+            },
+            "postgresSkuName": {
+              "type": "string"
+            },
+            "postgresSkuTier": {
+              "type": "string",
+              "allowedValues": [
+                "Burstable",
+                "GeneralPurpose",
+                "MemoryOptimized"
+              ]
+            },
+            "embeddingDeploymentName": {
+              "type": "string",
+              "metadata": {
+                "description": "Foundry model deployment names, versions, SKUs and capacities."
+              }
+            },
+            "embeddingModelName": {
+              "type": "string"
+            },
+            "embeddingModelVersion": {
+              "type": "string"
+            },
+            "embeddingSkuName": {
+              "type": "string"
+            },
+            "embeddingCapacity": {
+              "type": "int"
+            },
+            "inferenceDeploymentName": {
+              "type": "string"
+            },
+            "inferenceModelName": {
+              "type": "string"
+            },
+            "inferenceModelVersion": {
+              "type": "string"
+            },
+            "inferenceSkuName": {
+              "type": "string"
+            },
+            "inferenceCapacity": {
+              "type": "int"
+            },
+            "provisionPostgres": {
+              "type": "string",
+              "defaultValue": "false",
+              "allowedValues": [
+                "false",
+                "true"
+              ],
+              "metadata": {
+                "description": "Internal provisioning switch managed by azethel provision; use --skip-postgres to omit the server."
+              }
+            },
+            "postgresAdminPassword": {
+              "type": "securestring",
+              "defaultValue": "",
+              "metadata": {
+                "description": "PostgreSQL administrator password read from an azd Key Vault secret reference."
+              }
+            },
+            "tags": {
+              "type": "object",
+              "defaultValue": {
+                "project": "azethel",
+                "environment": "[parameters('environmentName')]"
+              },
+              "metadata": {
+                "description": "Tags applied to all resources."
+              }
+            }
+          },
+          "variables": {
+            "nameToken": "[toLower(format('{0}{1}', take(replace(parameters('environmentName'), '-', ''), 5), uniqueString(resourceGroup().id, parameters('environmentName'))))]"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials",
+              "apiVersion": "2023-01-31",
+              "name": "[format('{0}/{1}', format('id-runtime-{0}', variables('nameToken')), 'ethel-runtime')]",
+              "properties": {
+                "issuer": "[reference(resourceId('Microsoft.Resources/deployments', 'aks'), '2025-04-01').outputs.oidcIssuerUrl.value]",
+                "subject": "system:serviceaccount:ethel:ethel-runtime",
+                "audiences": [
+                  "api://AzureADTokenExchange"
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', 'aks')]"
+              ]
+            },
+            {
+              "type": "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials",
+              "apiVersion": "2023-01-31",
+              "name": "[format('{0}/{1}', format('id-bootstrap-{0}', variables('nameToken')), 'ethel-bootstrap')]",
+              "properties": {
+                "issuer": "[reference(resourceId('Microsoft.Resources/deployments', 'aks'), '2025-04-01').outputs.oidcIssuerUrl.value]",
+                "subject": "system:serviceaccount:ethel:ethel-bootstrap",
+                "audiences": [
+                  "api://AzureADTokenExchange"
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', 'aks')]"
+              ]
+            },
+            {
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "name": "network",
+              "properties": {
+                "expressionEvaluationOptions": {
+                  "scope": "inner"
+                },
+                "mode": "Incremental",
+                "parameters": {
+                  "location": {
+                    "value": "[parameters('location')]"
+                  },
+                  "nameToken": {
+                    "value": "[variables('nameToken')]"
+                  },
+                  "provisionPostgres": {
+                    "value": "[equals(parameters('provisionPostgres'), 'true')]"
+                  },
+                  "tags": {
+                    "value": "[parameters('tags')]"
+                  }
+                },
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "metadata": {
+                    "_generator": {
+                      "name": "bicep",
+                      "version": "0.49.2.45890",
+                      "templateHash": "2667036924180976304"
+                    }
+                  },
+                  "parameters": {
+                    "location": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Azure region for the virtual network."
+                      }
+                    },
+                    "nameToken": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 40,
+                      "metadata": {
+                        "description": "Unique, non-secret resource naming token."
+                      }
+                    },
+                    "provisionPostgres": {
+                      "type": "bool",
+                      "metadata": {
+                        "description": "Whether PostgreSQL is included in this deployment."
+                      }
+                    },
+                    "tags": {
+                      "type": "object",
+                      "defaultValue": {},
+                      "metadata": {
+                        "description": "Tags applied to resources."
+                      }
+                    }
+                  },
+                  "resources": [
+                    {
+                      "type": "Microsoft.Network/virtualNetworks",
+                      "apiVersion": "2024-05-01",
+                      "name": "[format('vnet-{0}', parameters('nameToken'))]",
+                      "location": "[parameters('location')]",
+                      "tags": "[parameters('tags')]",
+                      "properties": {
+                        "addressSpace": {
+                          "addressPrefixes": [
+                            "10.77.0.0/16"
+                          ]
+                        },
+                        "subnets": [
+                          {
+                            "name": "aks-api",
+                            "properties": {
+                              "addressPrefix": "10.77.0.0/28",
+                              "delegations": [
+                                {
+                                  "name": "aks-apiserver",
+                                  "properties": {
+                                    "serviceName": "Microsoft.ContainerService/managedClusters"
+                                  }
+                                }
+                              ]
+                            }
+                          },
+                          {
+                            "name": "aks-system",
+                            "properties": {
+                              "addressPrefix": "10.77.0.64/26"
+                            }
+                          },
+                          {
+                            "name": "aks-user",
+                            "properties": {
+                              "addressPrefix": "10.77.1.0/24"
+                            }
+                          },
+                          {
+                            "name": "postgres",
+                            "properties": {
+                              "addressPrefix": "10.77.2.0/27",
+                              "delegations": [
+                                {
+                                  "name": "postgres-flexible",
+                                  "properties": {
+                                    "serviceName": "Microsoft.DBforPostgreSQL/flexibleServers"
+                                  }
+                                }
+                              ],
+                              "serviceEndpoints": [
+                                {
+                                  "service": "Microsoft.Storage"
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "condition": "[parameters('provisionPostgres')]",
+                      "type": "Microsoft.Network/privateDnsZones",
+                      "apiVersion": "2024-06-01",
+                      "name": "[format('azethel.{0}.postgres.database.azure.com', uniqueString(resourceGroup().id))]",
+                      "location": "global",
+                      "tags": "[parameters('tags')]"
+                    },
+                    {
+                      "condition": "[parameters('provisionPostgres')]",
+                      "type": "Microsoft.Network/privateDnsZones/virtualNetworkLinks",
+                      "apiVersion": "2024-06-01",
+                      "name": "[format('{0}/{1}', format('azethel.{0}.postgres.database.azure.com', uniqueString(resourceGroup().id)), 'aks-network')]",
+                      "location": "global",
+                      "properties": {
+                        "registrationEnabled": false,
+                        "virtualNetwork": {
+                          "id": "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', parameters('nameToken')))]"
+                        }
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.Network/privateDnsZones', format('azethel.{0}.postgres.database.azure.com', uniqueString(resourceGroup().id)))]",
+                        "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', parameters('nameToken')))]"
+                      ]
+                    }
+                  ],
+                  "outputs": {
+                    "vnetId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', parameters('nameToken')))]"
+                    },
+                    "apiSubnetId": {
+                      "type": "string",
+                      "value": "[format('{0}/subnets/aks-api', resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', parameters('nameToken'))))]"
+                    },
+                    "systemSubnetId": {
+                      "type": "string",
+                      "value": "[format('{0}/subnets/aks-system', resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', parameters('nameToken'))))]"
+                    },
+                    "userSubnetId": {
+                      "type": "string",
+                      "value": "[format('{0}/subnets/aks-user', resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', parameters('nameToken'))))]"
+                    },
+                    "postgresSubnetId": {
+                      "type": "string",
+                      "value": "[format('{0}/subnets/postgres', resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', parameters('nameToken'))))]"
+                    },
+                    "postgresDnsZoneId": {
+                      "type": "string",
+                      "value": "[if(parameters('provisionPostgres'), resourceId('Microsoft.Network/privateDnsZones', format('azethel.{0}.postgres.database.azure.com', uniqueString(resourceGroup().id))), '')]"
+                    },
+                    "postgresDnsLinkId": {
+                      "type": "string",
+                      "value": "[if(parameters('provisionPostgres'), resourceId('Microsoft.Network/privateDnsZones/virtualNetworkLinks', format('azethel.{0}.postgres.database.azure.com', uniqueString(resourceGroup().id)), 'aks-network'), '')]"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "name": "shared",
+              "properties": {
+                "expressionEvaluationOptions": {
+                  "scope": "inner"
+                },
+                "mode": "Incremental",
+                "parameters": {
+                  "location": {
+                    "value": "[parameters('location')]"
+                  },
+                  "nameToken": {
+                    "value": "[variables('nameToken')]"
+                  },
+                  "tags": {
+                    "value": "[parameters('tags')]"
+                  }
+                },
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "metadata": {
+                    "_generator": {
+                      "name": "bicep",
+                      "version": "0.49.2.45890",
+                      "templateHash": "3214477614767208025"
+                    }
+                  },
+                  "parameters": {
+                    "location": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Azure region for shared resources."
+                      }
+                    },
+                    "nameToken": {
+                      "type": "string",
+                      "minLength": 6,
+                      "maxLength": 18,
+                      "metadata": {
+                        "description": "Lowercase alphanumeric naming token, at most 18 characters."
+                      }
+                    },
+                    "tags": {
+                      "type": "object",
+                      "defaultValue": {},
+                      "metadata": {
+                        "description": "Tags applied to resources."
+                      }
+                    }
+                  },
+                  "variables": {
+                    "$fxv#0": {
+                      "apiVersion": "v1",
+                      "kind": "ConfigMap",
+                      "metadata": {
+                        "name": "azethel-platform-settings",
+                        "namespace": "ethel"
+                      },
+                      "data": {
+                        "DEFAULT_AZURE_LOCATION": "swedencentral",
+                        "DEFAULT_AZURE_AI_LOCATION": "swedencentral",
+                        "DEFAULT_AKS_KUBERNETES_VERSION": "1.36",
+                        "DEFAULT_POSTGRES_VERSION": "16",
+                        "DEFAULT_POSTGRES_SKU_NAME": "Standard_D2s_v3",
+                        "DEFAULT_POSTGRES_SKU_TIER": "GeneralPurpose",
+                        "DEFAULT_AZURE_AI_MODE": "managed",
+                        "DEFAULT_AZURE_AI_ACTIVE_KEY": "key1",
+                        "DEFAULT_AZURE_AI_EMBEDDING_DEPLOYMENT_NAME": "ethel-embedding",
+                        "DEFAULT_AZURE_AI_EMBEDDING_MODEL_NAME": "text-embedding-3-large",
+                        "DEFAULT_AZURE_AI_EMBEDDING_MODEL_VERSION": "1",
+                        "DEFAULT_AZURE_AI_EMBEDDING_SKU_NAME": "Standard",
+                        "DEFAULT_AZURE_AI_EMBEDDING_CAPACITY": "10",
+                        "DEFAULT_AZURE_AI_INFERENCE_DEPLOYMENT_NAME": "ethel-reasoning",
+                        "DEFAULT_AZURE_AI_INFERENCE_MODEL_NAME": "gpt-5.4-mini",
+                        "DEFAULT_AZURE_AI_INFERENCE_MODEL_VERSION": "2026-03-17",
+                        "DEFAULT_AZURE_AI_INFERENCE_SKU_NAME": "DataZoneStandard",
+                        "DEFAULT_AZURE_AI_INFERENCE_CAPACITY": "10",
+                        "DEFAULT_PROJECT_PREFIX": "ethel",
+                        "AKS_SKU_NAME": "Automatic",
+                        "AKS_SKU_TIER": "Standard",
+                        "ACR_SKU_NAME": "Basic",
+                        "KEY_VAULT_SKU_NAME": "standard",
+                        "KEY_VAULT_ENABLE_PURGE_PROTECTION": "false",
+                        "STORAGE_SKU_NAME": "Standard_LRS",
+                        "STORAGE_ACCESS_TIER": "Hot",
+                        "LOG_ANALYTICS_SKU_NAME": "PerGB2018",
+                        "APP_NODE_VM_SKU": "Standard_D4als_v6",
+                        "APP_NODE_VCPUS": "4",
+                        "APP_NODE_RETAIL_PRODUCT": "Virtual Machines Dalsv6 Series",
+                        "APP_NODE_RETAIL_METER": "D4als v6",
+                        "APP_NODE_REPLICAS": "1",
+                        "APP_NODE_MAX_NODES": "2",
+                        "POSTGRES_STORAGE_GB": "128"
+                      }
+                    },
+                    "platformSettings": "[variables('$fxv#0').data]"
+                  },
+                  "resources": [
+                    {
+                      "type": "Microsoft.ContainerRegistry/registries",
+                      "apiVersion": "2025-04-01",
+                      "name": "[format('acr{0}', parameters('nameToken'))]",
+                      "location": "[parameters('location')]",
+                      "tags": "[parameters('tags')]",
+                      "sku": {
+                        "name": "[variables('platformSettings').ACR_SKU_NAME]"
+                      },
+                      "properties": {
+                        "adminUserEnabled": false,
+                        "anonymousPullEnabled": false,
+                        "publicNetworkAccess": "Enabled"
+                      }
+                    },
+                    {
+                      "type": "Microsoft.KeyVault/vaults",
+                      "apiVersion": "2023-07-01",
+                      "name": "[format('kv-{0}', parameters('nameToken'))]",
+                      "location": "[parameters('location')]",
+                      "tags": "[parameters('tags')]",
+                      "properties": "[shallowMerge(createArray(createObject('tenantId', tenant().tenantId, 'sku', createObject('family', 'A', 'name', variables('platformSettings').KEY_VAULT_SKU_NAME), 'enableRbacAuthorization', true(), 'enableSoftDelete', true(), 'softDeleteRetentionInDays', 7), if(equals(variables('platformSettings').KEY_VAULT_ENABLE_PURGE_PROTECTION, 'true'), createObject('enablePurgeProtection', true()), createObject()), createObject('enabledForTemplateDeployment', true(), 'publicNetworkAccess', 'Enabled', 'accessPolicies', createArray())))]"
+                    },
+                    {
+                      "type": "Microsoft.Storage/storageAccounts",
+                      "apiVersion": "2023-05-01",
+                      "name": "[format('st{0}', parameters('nameToken'))]",
+                      "location": "[parameters('location')]",
+                      "tags": "[parameters('tags')]",
+                      "sku": {
+                        "name": "[variables('platformSettings').STORAGE_SKU_NAME]"
+                      },
+                      "kind": "StorageV2",
+                      "properties": {
+                        "accessTier": "[variables('platformSettings').STORAGE_ACCESS_TIER]",
+                        "allowBlobPublicAccess": false,
+                        "allowSharedKeyAccess": false,
+                        "minimumTlsVersion": "TLS1_2",
+                        "supportsHttpsTrafficOnly": true,
+                        "publicNetworkAccess": "Enabled"
+                      }
+                    },
+                    {
+                      "type": "Microsoft.Storage/storageAccounts/blobServices",
+                      "apiVersion": "2023-05-01",
+                      "name": "[format('{0}/{1}', format('st{0}', parameters('nameToken')), 'default')]",
+                      "dependsOn": [
+                        "[resourceId('Microsoft.Storage/storageAccounts', format('st{0}', parameters('nameToken')))]"
+                      ]
+                    },
+                    {
+                      "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+                      "apiVersion": "2023-05-01",
+                      "name": "[format('{0}/{1}/{2}', format('st{0}', parameters('nameToken')), 'default', 'documents')]",
+                      "properties": {
+                        "publicAccess": "None"
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.Storage/storageAccounts/blobServices', format('st{0}', parameters('nameToken')), 'default')]"
+                      ]
+                    },
+                    {
+                      "type": "Microsoft.OperationalInsights/workspaces",
+                      "apiVersion": "2023-09-01",
+                      "name": "[format('law-{0}', parameters('nameToken'))]",
+                      "location": "[parameters('location')]",
+                      "tags": "[parameters('tags')]",
+                      "properties": {
+                        "sku": {
+                          "name": "[variables('platformSettings').LOG_ANALYTICS_SKU_NAME]"
+                        },
+                        "retentionInDays": 30,
+                        "features": {
+                          "enableLogAccessUsingOnlyResourcePermissions": true
+                        },
+                        "publicNetworkAccessForIngestion": "Enabled",
+                        "publicNetworkAccessForQuery": "Enabled"
+                      }
+                    }
+                  ],
+                  "outputs": {
+                    "registryId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.ContainerRegistry/registries', format('acr{0}', parameters('nameToken')))]"
+                    },
+                    "registryName": {
+                      "type": "string",
+                      "value": "[format('acr{0}', parameters('nameToken'))]"
+                    },
+                    "registryLoginServer": {
+                      "type": "string",
+                      "value": "[reference(resourceId('Microsoft.ContainerRegistry/registries', format('acr{0}', parameters('nameToken'))), '2025-04-01').loginServer]"
+                    },
+                    "vaultId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.KeyVault/vaults', format('kv-{0}', parameters('nameToken')))]"
+                    },
+                    "vaultName": {
+                      "type": "string",
+                      "value": "[format('kv-{0}', parameters('nameToken'))]"
+                    },
+                    "storageId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.Storage/storageAccounts', format('st{0}', parameters('nameToken')))]"
+                    },
+                    "storageName": {
+                      "type": "string",
+                      "value": "[format('st{0}', parameters('nameToken'))]"
+                    },
+                    "documentContainerName": {
+                      "type": "string",
+                      "value": "documents"
+                    },
+                    "workspaceId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.OperationalInsights/workspaces', format('law-{0}', parameters('nameToken')))]"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "name": "identities",
+              "properties": {
+                "expressionEvaluationOptions": {
+                  "scope": "inner"
+                },
+                "mode": "Incremental",
+                "parameters": {
+                  "nameToken": {
+                    "value": "[variables('nameToken')]"
+                  },
+                  "vnetId": {
+                    "value": "[reference(resourceId('Microsoft.Resources/deployments', 'network'), '2025-04-01').outputs.vnetId.value]"
+                  },
+                  "vaultId": {
+                    "value": "[reference(resourceId('Microsoft.Resources/deployments', 'shared'), '2025-04-01').outputs.vaultId.value]"
+                  },
+                  "storageId": {
+                    "value": "[reference(resourceId('Microsoft.Resources/deployments', 'shared'), '2025-04-01').outputs.storageId.value]"
+                  },
+                  "registryId": {
+                    "value": "[reference(resourceId('Microsoft.Resources/deployments', 'shared'), '2025-04-01').outputs.registryId.value]"
+                  }
+                },
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "metadata": {
+                    "_generator": {
+                      "name": "bicep",
+                      "version": "0.49.2.45890",
+                      "templateHash": "13094155359963008677"
+                    }
+                  },
+                  "parameters": {
+                    "nameToken": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 40,
+                      "metadata": {
+                        "description": "Unique, non-secret resource naming token."
+                      }
+                    },
+                    "vnetId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource IDs for VNet, Key Vault, Storage account, and ACR."
+                      }
+                    },
+                    "vaultId": {
+                      "type": "string"
+                    },
+                    "storageId": {
+                      "type": "string"
+                    },
+                    "registryId": {
+                      "type": "string"
+                    }
+                  },
+                  "variables": {
+                    "networkContributorRole": "4d97b98b-1d4f-4787-a291-c67834d212e7",
+                    "blobDataContributorRole": "ba92f5b4-2d11-453d-a403-e96b0029c9fe",
+                    "acrPullRole": "7f951dda-4ed3-4680-a7ca-43fe172d538d",
+                    "keyVaultSecretsUserRole": "4633458b-17de-408a-b874-0445c86b69e6",
+                    "keyVaultSecretsOfficerRole": "b86a8fe4-44ce-4948-aee5-eccb2c155cd7",
+                    "managedIdentityOperatorRole": "f1a07417-d97a-45cb-824c-7a7467783830"
+                  },
+                  "resources": [
+                    {
+                      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+                      "apiVersion": "2023-01-31",
+                      "name": "[format('id-aks-{0}', parameters('nameToken'))]",
+                      "location": "[resourceGroup().location]"
+                    },
+                    {
+                      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+                      "apiVersion": "2023-01-31",
+                      "name": "[format('id-runtime-{0}', parameters('nameToken'))]",
+                      "location": "[resourceGroup().location]"
+                    },
+                    {
+                      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+                      "apiVersion": "2023-01-31",
+                      "name": "[format('id-bootstrap-{0}', parameters('nameToken'))]",
+                      "location": "[resourceGroup().location]"
+                    },
+                    {
+                      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+                      "apiVersion": "2023-01-31",
+                      "name": "[format('id-kubelet-{0}', parameters('nameToken'))]",
+                      "location": "[resourceGroup().location]"
+                    },
+                    {
+                      "type": "Microsoft.Authorization/roleAssignments",
+                      "apiVersion": "2022-04-01",
+                      "scope": "[resourceId('Microsoft.Network/virtualNetworks', last(split(parameters('vnetId'), '/')))]",
+                      "name": "[guid(resourceId('Microsoft.Network/virtualNetworks', last(split(parameters('vnetId'), '/'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-aks-{0}', parameters('nameToken'))), variables('networkContributorRole'))]",
+                      "properties": {
+                        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('networkContributorRole'))]",
+                        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-aks-{0}', parameters('nameToken'))), '2023-01-31').principalId]",
+                        "principalType": "ServicePrincipal"
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-aks-{0}', parameters('nameToken')))]"
+                      ]
+                    },
+                    {
+                      "type": "Microsoft.Authorization/roleAssignments",
+                      "apiVersion": "2022-04-01",
+                      "scope": "[resourceId('Microsoft.Storage/storageAccounts', last(split(parameters('storageId'), '/')))]",
+                      "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', last(split(parameters('storageId'), '/'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-runtime-{0}', parameters('nameToken'))), variables('blobDataContributorRole'))]",
+                      "properties": {
+                        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('blobDataContributorRole'))]",
+                        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-runtime-{0}', parameters('nameToken'))), '2023-01-31').principalId]",
+                        "principalType": "ServicePrincipal"
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-runtime-{0}', parameters('nameToken')))]"
+                      ]
+                    },
+                    {
+                      "type": "Microsoft.Authorization/roleAssignments",
+                      "apiVersion": "2022-04-01",
+                      "scope": "[resourceId('Microsoft.KeyVault/vaults', last(split(parameters('vaultId'), '/')))]",
+                      "name": "[guid(resourceId('Microsoft.KeyVault/vaults', last(split(parameters('vaultId'), '/'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-runtime-{0}', parameters('nameToken'))), variables('keyVaultSecretsUserRole'))]",
+                      "properties": {
+                        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('keyVaultSecretsUserRole'))]",
+                        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-runtime-{0}', parameters('nameToken'))), '2023-01-31').principalId]",
+                        "principalType": "ServicePrincipal"
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-runtime-{0}', parameters('nameToken')))]"
+                      ]
+                    },
+                    {
+                      "type": "Microsoft.Authorization/roleAssignments",
+                      "apiVersion": "2022-04-01",
+                      "scope": "[resourceId('Microsoft.KeyVault/vaults', last(split(parameters('vaultId'), '/')))]",
+                      "name": "[guid(resourceId('Microsoft.KeyVault/vaults', last(split(parameters('vaultId'), '/'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-bootstrap-{0}', parameters('nameToken'))), variables('keyVaultSecretsOfficerRole'))]",
+                      "properties": {
+                        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('keyVaultSecretsOfficerRole'))]",
+                        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-bootstrap-{0}', parameters('nameToken'))), '2023-01-31').principalId]",
+                        "principalType": "ServicePrincipal"
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-bootstrap-{0}', parameters('nameToken')))]"
+                      ]
+                    },
+                    {
+                      "type": "Microsoft.Authorization/roleAssignments",
+                      "apiVersion": "2022-04-01",
+                      "scope": "[resourceId('Microsoft.ContainerRegistry/registries', last(split(parameters('registryId'), '/')))]",
+                      "name": "[guid(resourceId('Microsoft.ContainerRegistry/registries', last(split(parameters('registryId'), '/'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-kubelet-{0}', parameters('nameToken'))), variables('acrPullRole'))]",
+                      "properties": {
+                        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('acrPullRole'))]",
+                        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-kubelet-{0}', parameters('nameToken'))), '2023-01-31').principalId]",
+                        "principalType": "ServicePrincipal"
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-kubelet-{0}', parameters('nameToken')))]"
+                      ]
+                    },
+                    {
+                      "type": "Microsoft.Authorization/roleAssignments",
+                      "apiVersion": "2022-04-01",
+                      "scope": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-kubelet-{0}', parameters('nameToken')))]",
+                      "name": "[guid(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-kubelet-{0}', parameters('nameToken'))), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-aks-{0}', parameters('nameToken'))), variables('managedIdentityOperatorRole'))]",
+                      "properties": {
+                        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('managedIdentityOperatorRole'))]",
+                        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-aks-{0}', parameters('nameToken'))), '2023-01-31').principalId]",
+                        "principalType": "ServicePrincipal"
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-aks-{0}', parameters('nameToken')))]",
+                        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-kubelet-{0}', parameters('nameToken')))]"
+                      ]
+                    }
+                  ],
+                  "outputs": {
+                    "clusterIdentityId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-aks-{0}', parameters('nameToken')))]"
+                    },
+                    "clusterIdentityPrincipalId": {
+                      "type": "string",
+                      "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-aks-{0}', parameters('nameToken'))), '2023-01-31').principalId]"
+                    },
+                    "runtimeIdentityId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-runtime-{0}', parameters('nameToken')))]"
+                    },
+                    "runtimeIdentityClientId": {
+                      "type": "string",
+                      "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-runtime-{0}', parameters('nameToken'))), '2023-01-31').clientId]"
+                    },
+                    "runtimeIdentityPrincipalId": {
+                      "type": "string",
+                      "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-runtime-{0}', parameters('nameToken'))), '2023-01-31').principalId]"
+                    },
+                    "bootstrapIdentityId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-bootstrap-{0}', parameters('nameToken')))]"
+                    },
+                    "bootstrapIdentityName": {
+                      "type": "string",
+                      "value": "[format('id-bootstrap-{0}', parameters('nameToken'))]"
+                    },
+                    "bootstrapIdentityClientId": {
+                      "type": "string",
+                      "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-bootstrap-{0}', parameters('nameToken'))), '2023-01-31').clientId]"
+                    },
+                    "bootstrapIdentityPrincipalId": {
+                      "type": "string",
+                      "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-bootstrap-{0}', parameters('nameToken'))), '2023-01-31').principalId]"
+                    },
+                    "kubeletIdentityId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-kubelet-{0}', parameters('nameToken')))]"
+                    }
+                  }
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', 'network')]",
+                "[resourceId('Microsoft.Resources/deployments', 'shared')]"
+              ]
+            },
+            {
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "name": "foundry",
+              "properties": {
+                "expressionEvaluationOptions": {
+                  "scope": "inner"
+                },
+                "mode": "Incremental",
+                "parameters": {
+                  "aiLocation": {
+                    "value": "[parameters('aiLocation')]"
+                  },
+                  "networkLocation": {
+                    "value": "[parameters('location')]"
+                  },
+                  "nameToken": {
+                    "value": "[variables('nameToken')]"
+                  },
+                  "adminPrincipalId": {
+                    "value": "[toLower(parameters('clusterAdminPrincipalId'))]"
+                  },
+                  "vnetId": {
+                    "value": "[reference(resourceId('Microsoft.Resources/deployments', 'network'), '2025-04-01').outputs.vnetId.value]"
+                  },
+                  "privateEndpointSubnetId": {
+                    "value": "[reference(resourceId('Microsoft.Resources/deployments', 'network'), '2025-04-01').outputs.userSubnetId.value]"
+                  },
+                  "embeddingDeploymentName": {
+                    "value": "[parameters('embeddingDeploymentName')]"
+                  },
+                  "embeddingModelName": {
+                    "value": "[parameters('embeddingModelName')]"
+                  },
+                  "embeddingModelVersion": {
+                    "value": "[parameters('embeddingModelVersion')]"
+                  },
+                  "embeddingSkuName": {
+                    "value": "[parameters('embeddingSkuName')]"
+                  },
+                  "embeddingCapacity": {
+                    "value": "[parameters('embeddingCapacity')]"
+                  },
+                  "inferenceDeploymentName": {
+                    "value": "[parameters('inferenceDeploymentName')]"
+                  },
+                  "inferenceModelName": {
+                    "value": "[parameters('inferenceModelName')]"
+                  },
+                  "inferenceModelVersion": {
+                    "value": "[parameters('inferenceModelVersion')]"
+                  },
+                  "inferenceSkuName": {
+                    "value": "[parameters('inferenceSkuName')]"
+                  },
+                  "inferenceCapacity": {
+                    "value": "[parameters('inferenceCapacity')]"
+                  },
+                  "tags": {
+                    "value": "[parameters('tags')]"
+                  }
+                },
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "metadata": {
+                    "_generator": {
+                      "name": "bicep",
+                      "version": "0.49.2.45890",
+                      "templateHash": "11661349965308403436"
+                    }
+                  },
+                  "parameters": {
+                    "aiLocation": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Region for the Foundry account and its model deployments."
+                      }
+                    },
+                    "networkLocation": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Region containing the AKS VNet and private endpoint subnet."
+                      }
+                    },
+                    "nameToken": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 40,
+                      "metadata": {
+                        "description": "Unique, non-secret resource naming token."
+                      }
+                    },
+                    "adminPrincipalId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Entra object ID of the deployment identity to grant model access."
+                      }
+                    },
+                    "vnetId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "AKS VNet resource ID and existing nondelegated application subnet."
+                      }
+                    },
+                    "privateEndpointSubnetId": {
+                      "type": "string"
+                    },
+                    "embeddingDeploymentName": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Model deployment names, model versions, SKUs and capacities."
+                      }
+                    },
+                    "embeddingModelName": {
+                      "type": "string"
+                    },
+                    "embeddingModelVersion": {
+                      "type": "string"
+                    },
+                    "embeddingSkuName": {
+                      "type": "string"
+                    },
+                    "embeddingCapacity": {
+                      "type": "int"
+                    },
+                    "inferenceDeploymentName": {
+                      "type": "string"
+                    },
+                    "inferenceModelName": {
+                      "type": "string"
+                    },
+                    "inferenceModelVersion": {
+                      "type": "string"
+                    },
+                    "inferenceSkuName": {
+                      "type": "string"
+                    },
+                    "inferenceCapacity": {
+                      "type": "int"
+                    },
+                    "tags": {
+                      "type": "object",
+                      "defaultValue": {},
+                      "metadata": {
+                        "description": "Tags applied to resources."
+                      }
+                    }
+                  },
+                  "variables": {
+                    "accountName": "[format('ai{0}', parameters('nameToken'))]",
+                    "projectName": "ethel",
+                    "openAIUserRole": "5e0bd9bd-7b93-4f28-af87-19fc36ad61bd",
+                    "privateDnsZoneNames": [
+                      "privatelink.openai.azure.com"
+                    ]
+                  },
+                  "resources": [
+                    {
+                      "type": "Microsoft.CognitiveServices/accounts",
+                      "apiVersion": "2026-09-01",
+                      "name": "[variables('accountName')]",
+                      "location": "[parameters('aiLocation')]",
+                      "kind": "AIServices",
+                      "sku": {
+                        "name": "S0"
+                      },
+                      "tags": "[parameters('tags')]",
+                      "identity": {
+                        "type": "SystemAssigned"
+                      },
+                      "properties": {
+                        "customSubDomainName": "[variables('accountName')]",
+                        "allowProjectManagement": true,
+                        "disableLocalAuth": false,
+                        "publicNetworkAccess": "Disabled",
+                        "networkAcls": {
+                          "defaultAction": "Deny",
+                          "bypass": "None"
+                        }
+                      }
+                    },
+                    {
+                      "type": "Microsoft.Authorization/roleAssignments",
+                      "apiVersion": "2022-04-01",
+                      "scope": "[resourceId('Microsoft.CognitiveServices/accounts', variables('accountName'))]",
+                      "name": "[guid(resourceId('Microsoft.CognitiveServices/accounts', variables('accountName')), parameters('adminPrincipalId'), variables('openAIUserRole'))]",
+                      "properties": {
+                        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('openAIUserRole'))]",
+                        "principalId": "[parameters('adminPrincipalId')]"
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.CognitiveServices/accounts', variables('accountName'))]"
+                      ]
+                    },
+                    {
+                      "type": "Microsoft.CognitiveServices/accounts/projects",
+                      "apiVersion": "2026-09-01",
+                      "name": "[format('{0}/{1}', variables('accountName'), variables('projectName'))]",
+                      "location": "[parameters('aiLocation')]",
+                      "tags": "[parameters('tags')]",
+                      "identity": {
+                        "type": "SystemAssigned"
+                      },
+                      "properties": {
+                        "displayName": "azEthel",
+                        "description": "Development project for the azEthel model deployments."
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.CognitiveServices/accounts', variables('accountName'))]",
+                        "[resourceId('Microsoft.Network/privateEndpoints', format('pe-ai-{0}', parameters('nameToken')))]"
+                      ]
+                    },
+                    {
+                      "type": "Microsoft.CognitiveServices/accounts/deployments",
+                      "apiVersion": "2026-09-01",
+                      "name": "[format('{0}/{1}', variables('accountName'), parameters('embeddingDeploymentName'))]",
+                      "sku": {
+                        "name": "[parameters('embeddingSkuName')]",
+                        "capacity": "[parameters('embeddingCapacity')]"
+                      },
+                      "properties": {
+                        "model": {
+                          "format": "OpenAI",
+                          "name": "[parameters('embeddingModelName')]",
+                          "version": "[parameters('embeddingModelVersion')]"
+                        }
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.CognitiveServices/accounts', variables('accountName'))]"
+                      ]
+                    },
+                    {
+                      "type": "Microsoft.CognitiveServices/accounts/deployments",
+                      "apiVersion": "2026-09-01",
+                      "name": "[format('{0}/{1}', variables('accountName'), parameters('inferenceDeploymentName'))]",
+                      "sku": {
+                        "name": "[parameters('inferenceSkuName')]",
+                        "capacity": "[parameters('inferenceCapacity')]"
+                      },
+                      "properties": {
+                        "model": {
+                          "format": "OpenAI",
+                          "name": "[parameters('inferenceModelName')]",
+                          "version": "[parameters('inferenceModelVersion')]"
+                        }
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.CognitiveServices/accounts', variables('accountName'))]",
+                        "[resourceId('Microsoft.CognitiveServices/accounts/deployments', variables('accountName'), parameters('embeddingDeploymentName'))]"
+                      ]
+                    },
+                    {
+                      "copy": {
+                        "name": "privateDnsZones",
+                        "count": "[length(variables('privateDnsZoneNames'))]"
+                      },
+                      "type": "Microsoft.Network/privateDnsZones",
+                      "apiVersion": "2024-06-01",
+                      "name": "[variables('privateDnsZoneNames')[copyIndex()]]",
+                      "location": "global",
+                      "tags": "[parameters('tags')]"
+                    },
+                    {
+                      "copy": {
+                        "name": "privateDnsLinks",
+                        "count": "[length(variables('privateDnsZoneNames'))]"
+                      },
+                      "type": "Microsoft.Network/privateDnsZones/virtualNetworkLinks",
+                      "apiVersion": "2024-06-01",
+                      "name": "[format('{0}/{1}', variables('privateDnsZoneNames')[copyIndex()], 'aks-network')]",
+                      "location": "global",
+                      "properties": {
+                        "registrationEnabled": false,
+                        "virtualNetwork": {
+                          "id": "[parameters('vnetId')]"
+                        }
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.Network/privateDnsZones', variables('privateDnsZoneNames')[copyIndex()])]"
+                      ]
+                    },
+                    {
+                      "type": "Microsoft.Network/privateEndpoints",
+                      "apiVersion": "2024-05-01",
+                      "name": "[format('pe-ai-{0}', parameters('nameToken'))]",
+                      "location": "[parameters('networkLocation')]",
+                      "tags": "[parameters('tags')]",
+                      "properties": {
+                        "subnet": {
+                          "id": "[parameters('privateEndpointSubnetId')]"
+                        },
+                        "privateLinkServiceConnections": [
+                          {
+                            "name": "foundry-account",
+                            "properties": {
+                              "privateLinkServiceId": "[resourceId('Microsoft.CognitiveServices/accounts', variables('accountName'))]",
+                              "groupIds": [
+                                "account"
+                              ]
+                            }
+                          }
+                        ]
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.CognitiveServices/accounts', variables('accountName'))]",
+                        "[resourceId('Microsoft.CognitiveServices/accounts/deployments', variables('accountName'), parameters('inferenceDeploymentName'))]"
+                      ]
+                    },
+                    {
+                      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+                      "apiVersion": "2024-05-01",
+                      "name": "[format('{0}/{1}', format('pe-ai-{0}', parameters('nameToken')), 'default')]",
+                      "properties": {
+                        "copy": [
+                          {
+                            "name": "privateDnsZoneConfigs",
+                            "count": "[length(variables('privateDnsZoneNames'))]",
+                            "input": {
+                              "name": "[replace(replace(variables('privateDnsZoneNames')[copyIndex('privateDnsZoneConfigs')], '.', '-'), 'privatelink-', '')]",
+                              "properties": {
+                                "privateDnsZoneId": "[resourceId('Microsoft.Network/privateDnsZones', variables('privateDnsZoneNames')[copyIndex('privateDnsZoneConfigs')])]"
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      "dependsOn": [
+                        "privateDnsZones",
+                        "[resourceId('Microsoft.Network/privateEndpoints', format('pe-ai-{0}', parameters('nameToken')))]"
+                      ]
+                    }
+                  ],
+                  "outputs": {
+                    "foundryAccountId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.CognitiveServices/accounts', variables('accountName'))]"
+                    },
+                    "foundryAccountName": {
+                      "type": "string",
+                      "value": "[variables('accountName')]"
+                    },
+                    "foundryAccountEndpoint": {
+                      "type": "string",
+                      "value": "[format('https://{0}.openai.azure.com/', variables('accountName'))]"
+                    },
+                    "foundryProjectId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.CognitiveServices/accounts/projects', variables('accountName'), variables('projectName'))]"
+                    },
+                    "foundryProjectName": {
+                      "type": "string",
+                      "value": "[variables('projectName')]"
+                    },
+                    "embeddingDeploymentId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.CognitiveServices/accounts/deployments', variables('accountName'), parameters('embeddingDeploymentName'))]"
+                    },
+                    "inferenceDeploymentId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.CognitiveServices/accounts/deployments', variables('accountName'), parameters('inferenceDeploymentName'))]"
+                    },
+                    "embeddingDeploymentName": {
+                      "type": "string",
+                      "value": "[parameters('embeddingDeploymentName')]"
+                    },
+                    "inferenceDeploymentName": {
+                      "type": "string",
+                      "value": "[parameters('inferenceDeploymentName')]"
+                    },
+                    "privateEndpointId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.Network/privateEndpoints', format('pe-ai-{0}', parameters('nameToken')))]"
+                    },
+                    "privateDnsZoneGroupId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.Network/privateEndpoints/privateDnsZoneGroups', format('pe-ai-{0}', parameters('nameToken')), 'default')]"
+                    },
+                    "privateDnsZoneIds": {
+                      "type": "array",
+                      "copy": {
+                        "count": "[length(variables('privateDnsZoneNames'))]",
+                        "input": "[resourceId('Microsoft.Network/privateDnsZones', variables('privateDnsZoneNames')[copyIndex()])]"
+                      }
+                    },
+                    "privateDnsLinkIds": {
+                      "type": "array",
+                      "copy": {
+                        "count": "[length(variables('privateDnsZoneNames'))]",
+                        "input": "[resourceId('Microsoft.Network/privateDnsZones/virtualNetworkLinks', variables('privateDnsZoneNames')[copyIndex()], 'aks-network')]"
+                      }
+                    }
+                  }
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', 'network')]"
+              ]
+            },
+            {
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "name": "aks",
+              "properties": {
+                "expressionEvaluationOptions": {
+                  "scope": "inner"
+                },
+                "mode": "Incremental",
+                "parameters": {
+                  "clusterName": {
+                    "value": "[format('aks-{0}', variables('nameToken'))]"
+                  },
+                  "location": {
+                    "value": "[parameters('location')]"
+                  },
+                  "kubernetesVersion": {
+                    "value": "[parameters('kubernetesVersion')]"
+                  },
+                  "clusterAdminPrincipalId": {
+                    "value": "[toLower(if(empty(parameters('clusterAdminPrincipalIdOverride')), parameters('clusterAdminPrincipalId'), parameters('clusterAdminPrincipalIdOverride')))]"
+                  },
+                  "apiSubnetId": {
+                    "value": "[reference(resourceId('Microsoft.Resources/deployments', 'network'), '2025-04-01').outputs.apiSubnetId.value]"
+                  },
+                  "systemSubnetId": {
+                    "value": "[reference(resourceId('Microsoft.Resources/deployments', 'network'), '2025-04-01').outputs.systemSubnetId.value]"
+                  },
+                  "userSubnetId": {
+                    "value": "[reference(resourceId('Microsoft.Resources/deployments', 'network'), '2025-04-01').outputs.userSubnetId.value]"
+                  },
+                  "clusterIdentityId": {
+                    "value": "[reference(resourceId('Microsoft.Resources/deployments', 'identities'), '2025-04-01').outputs.clusterIdentityId.value]"
+                  },
+                  "kubeletIdentityId": {
+                    "value": "[reference(resourceId('Microsoft.Resources/deployments', 'identities'), '2025-04-01').outputs.kubeletIdentityId.value]"
+                  },
+                  "logAnalyticsWorkspaceId": {
+                    "value": "[reference(resourceId('Microsoft.Resources/deployments', 'shared'), '2025-04-01').outputs.workspaceId.value]"
+                  },
+                  "tags": {
+                    "value": "[parameters('tags')]"
+                  }
+                },
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "metadata": {
+                    "_generator": {
+                      "name": "bicep",
+                      "version": "0.49.2.45890",
+                      "templateHash": "12541307051211288069"
+                    }
+                  },
+                  "parameters": {
+                    "clusterName": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 63,
+                      "metadata": {
+                        "description": "AKS Automatic cluster name."
+                      }
+                    },
+                    "location": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Azure region for the cluster."
+                      }
+                    },
+                    "kubernetesVersion": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Currently supported Kubernetes major.minor version explicitly selected by preflight."
+                      }
+                    },
+                    "clusterAdminPrincipalId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Entra object ID to grant cluster administration."
+                      }
+                    },
+                    "apiSubnetId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource IDs for VNet subnets and the AKS control-plane/kubelet identities."
+                      }
+                    },
+                    "systemSubnetId": {
+                      "type": "string"
+                    },
+                    "userSubnetId": {
+                      "type": "string"
+                    },
+                    "clusterIdentityId": {
+                      "type": "string"
+                    },
+                    "kubeletIdentityId": {
+                      "type": "string"
+                    },
+                    "logAnalyticsWorkspaceId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Log Analytics workspace for Container Insights."
+                      }
+                    },
+                    "tags": {
+                      "type": "object",
+                      "defaultValue": {},
+                      "metadata": {
+                        "description": "Tags applied to resources."
+                      }
+                    }
+                  },
+                  "variables": {
+                    "$fxv#0": {
+                      "apiVersion": "v1",
+                      "kind": "ConfigMap",
+                      "metadata": {
+                        "name": "azethel-platform-settings",
+                        "namespace": "ethel"
+                      },
+                      "data": {
+                        "DEFAULT_AZURE_LOCATION": "swedencentral",
+                        "DEFAULT_AZURE_AI_LOCATION": "swedencentral",
+                        "DEFAULT_AKS_KUBERNETES_VERSION": "1.36",
+                        "DEFAULT_POSTGRES_VERSION": "16",
+                        "DEFAULT_POSTGRES_SKU_NAME": "Standard_D2s_v3",
+                        "DEFAULT_POSTGRES_SKU_TIER": "GeneralPurpose",
+                        "DEFAULT_AZURE_AI_MODE": "managed",
+                        "DEFAULT_AZURE_AI_ACTIVE_KEY": "key1",
+                        "DEFAULT_AZURE_AI_EMBEDDING_DEPLOYMENT_NAME": "ethel-embedding",
+                        "DEFAULT_AZURE_AI_EMBEDDING_MODEL_NAME": "text-embedding-3-large",
+                        "DEFAULT_AZURE_AI_EMBEDDING_MODEL_VERSION": "1",
+                        "DEFAULT_AZURE_AI_EMBEDDING_SKU_NAME": "Standard",
+                        "DEFAULT_AZURE_AI_EMBEDDING_CAPACITY": "10",
+                        "DEFAULT_AZURE_AI_INFERENCE_DEPLOYMENT_NAME": "ethel-reasoning",
+                        "DEFAULT_AZURE_AI_INFERENCE_MODEL_NAME": "gpt-5.4-mini",
+                        "DEFAULT_AZURE_AI_INFERENCE_MODEL_VERSION": "2026-03-17",
+                        "DEFAULT_AZURE_AI_INFERENCE_SKU_NAME": "DataZoneStandard",
+                        "DEFAULT_AZURE_AI_INFERENCE_CAPACITY": "10",
+                        "DEFAULT_PROJECT_PREFIX": "ethel",
+                        "AKS_SKU_NAME": "Automatic",
+                        "AKS_SKU_TIER": "Standard",
+                        "ACR_SKU_NAME": "Basic",
+                        "KEY_VAULT_SKU_NAME": "standard",
+                        "KEY_VAULT_ENABLE_PURGE_PROTECTION": "false",
+                        "STORAGE_SKU_NAME": "Standard_LRS",
+                        "STORAGE_ACCESS_TIER": "Hot",
+                        "LOG_ANALYTICS_SKU_NAME": "PerGB2018",
+                        "APP_NODE_VM_SKU": "Standard_D4als_v6",
+                        "APP_NODE_VCPUS": "4",
+                        "APP_NODE_RETAIL_PRODUCT": "Virtual Machines Dalsv6 Series",
+                        "APP_NODE_RETAIL_METER": "D4als v6",
+                        "APP_NODE_REPLICAS": "1",
+                        "APP_NODE_MAX_NODES": "2",
+                        "POSTGRES_STORAGE_GB": "128"
+                      }
+                    },
+                    "platformSettings": "[variables('$fxv#0').data]",
+                    "clusterAdminRole": "b1ff04bb-8a4e-4dc4-8eb5-8693973ce19b"
+                  },
+                  "resources": [
+                    {
+                      "type": "Microsoft.ContainerService/managedClusters",
+                      "apiVersion": "2026-06-02-preview",
+                      "name": "[parameters('clusterName')]",
+                      "location": "[parameters('location')]",
+                      "tags": "[parameters('tags')]",
+                      "sku": {
+                        "name": "[variables('platformSettings').AKS_SKU_NAME]",
+                        "tier": "[variables('platformSettings').AKS_SKU_TIER]"
+                      },
+                      "identity": {
+                        "type": "UserAssigned",
+                        "userAssignedIdentities": {
+                          "[format('{0}', parameters('clusterIdentityId'))]": {}
+                        }
+                      },
+                      "properties": {
+                        "kubernetesVersion": "[parameters('kubernetesVersion')]",
+                        "enableRBAC": true,
+                        "disableLocalAccounts": true,
+                        "aadProfile": {
+                          "managed": true,
+                          "enableAzureRBAC": true
+                        },
+                        "apiServerAccessProfile": {
+                          "subnetId": "[parameters('apiSubnetId')]"
+                        },
+                        "hostedSystemProfile": {
+                          "systemNodeSubnetID": "[parameters('systemSubnetId')]",
+                          "nodeSubnetID": "[parameters('userSubnetId')]"
+                        },
+                        "identityProfile": {
+                          "kubeletidentity": {
+                            "resourceId": "[parameters('kubeletIdentityId')]"
+                          }
+                        },
+                        "networkProfile": {
+                          "networkPlugin": "azure",
+                          "networkPluginMode": "overlay",
+                          "networkDataplane": "cilium",
+                          "outboundType": "loadBalancer",
+                          "podCidr": "10.244.0.0/16",
+                          "serviceCidr": "10.0.0.0/16",
+                          "dnsServiceIP": "10.0.0.10"
+                        },
+                        "nodeProvisioningProfile": {
+                          "mode": "Auto"
+                        },
+                        "addonProfiles": {
+                          "azureKeyvaultSecretsProvider": {
+                            "enabled": true,
+                            "config": {
+                              "enableSecretRotation": "true"
+                            }
+                          }
+                        },
+                        "oidcIssuerProfile": {
+                          "enabled": true
+                        },
+                        "securityProfile": {
+                          "workloadIdentity": {
+                            "enabled": true
+                          }
+                        },
+                        "azureMonitorProfile": {
+                          "containerInsights": {
+                            "enabled": true,
+                            "logAnalyticsWorkspaceResourceId": "[parameters('logAnalyticsWorkspaceId')]"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "type": "Microsoft.Authorization/roleAssignments",
+                      "apiVersion": "2022-04-01",
+                      "scope": "[resourceId('Microsoft.ContainerService/managedClusters', parameters('clusterName'))]",
+                      "name": "[guid(resourceId('Microsoft.ContainerService/managedClusters', parameters('clusterName')), parameters('clusterAdminPrincipalId'), variables('clusterAdminRole'))]",
+                      "properties": {
+                        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('clusterAdminRole'))]",
+                        "principalId": "[parameters('clusterAdminPrincipalId')]"
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.ContainerService/managedClusters', parameters('clusterName'))]"
+                      ]
+                    }
+                  ],
+                  "outputs": {
+                    "clusterId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.ContainerService/managedClusters', parameters('clusterName'))]"
+                    },
+                    "clusterName": {
+                      "type": "string",
+                      "value": "[parameters('clusterName')]"
+                    },
+                    "clusterAdminPrincipalId": {
+                      "type": "string",
+                      "value": "[reference(extensionResourceId(resourceId('Microsoft.ContainerService/managedClusters', parameters('clusterName')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.ContainerService/managedClusters', parameters('clusterName')), parameters('clusterAdminPrincipalId'), variables('clusterAdminRole'))), '2022-04-01').principalId]"
+                    },
+                    "oidcIssuerUrl": {
+                      "type": "string",
+                      "value": "[reference(resourceId('Microsoft.ContainerService/managedClusters', parameters('clusterName')), '2026-06-02-preview').oidcIssuerProfile.issuerURL]"
+                    }
+                  }
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', 'identities')]",
+                "[resourceId('Microsoft.Resources/deployments', 'network')]",
+                "[resourceId('Microsoft.Resources/deployments', 'shared')]"
+              ]
+            },
+            {
+              "condition": "[equals(parameters('provisionPostgres'), 'true')]",
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "name": "postgres",
+              "properties": {
+                "expressionEvaluationOptions": {
+                  "scope": "inner"
+                },
+                "mode": "Incremental",
+                "parameters": {
+                  "location": {
+                    "value": "[parameters('location')]"
+                  },
+                  "serverName": {
+                    "value": "[format('pg-{0}', variables('nameToken'))]"
+                  },
+                  "postgresVersion": {
+                    "value": "[parameters('postgresVersion')]"
+                  },
+                  "skuName": {
+                    "value": "[parameters('postgresSkuName')]"
+                  },
+                  "skuTier": {
+                    "value": "[parameters('postgresSkuTier')]"
+                  },
+                  "administratorPassword": {
+                    "value": "[parameters('postgresAdminPassword')]"
+                  },
+                  "delegatedSubnetId": {
+                    "value": "[reference(resourceId('Microsoft.Resources/deployments', 'network'), '2025-04-01').outputs.postgresSubnetId.value]"
+                  },
+                  "privateDnsZoneId": {
+                    "value": "[reference(resourceId('Microsoft.Resources/deployments', 'network'), '2025-04-01').outputs.postgresDnsZoneId.value]"
+                  },
+                  "bootstrapIdentityName": {
+                    "value": "[reference(resourceId('Microsoft.Resources/deployments', 'identities'), '2025-04-01').outputs.bootstrapIdentityName.value]"
+                  },
+                  "bootstrapIdentityPrincipalId": {
+                    "value": "[reference(resourceId('Microsoft.Resources/deployments', 'identities'), '2025-04-01').outputs.bootstrapIdentityPrincipalId.value]"
+                  },
+                  "tags": {
+                    "value": "[parameters('tags')]"
+                  }
+                },
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "metadata": {
+                    "_generator": {
+                      "name": "bicep",
+                      "version": "0.49.2.45890",
+                      "templateHash": "5610838652438533098"
+                    }
+                  },
+                  "parameters": {
+                    "location": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Azure region for PostgreSQL."
+                      }
+                    },
+                    "serverName": {
+                      "type": "string",
+                      "minLength": 3,
+                      "maxLength": 63,
+                      "metadata": {
+                        "description": "PostgreSQL resource name."
+                      }
+                    },
+                    "postgresVersion": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Currently supported PostgreSQL major version, selected and verified by preflight."
+                      }
+                    },
+                    "skuName": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "PostgreSQL compute SKU and tier explicitly selected by the operator."
+                      }
+                    },
+                    "skuTier": {
+                      "type": "string",
+                      "allowedValues": [
+                        "Burstable",
+                        "GeneralPurpose",
+                        "MemoryOptimized"
+                      ]
+                    },
+                    "administratorPassword": {
+                      "type": "securestring",
+                      "metadata": {
+                        "description": "Administrator password supplied from the azd Key Vault secret reference."
+                      }
+                    },
+                    "delegatedSubnetId": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Resource IDs for delegated subnet and linked private DNS zone."
+                      }
+                    },
+                    "privateDnsZoneId": {
+                      "type": "string"
+                    },
+                    "bootstrapIdentityName": {
+                      "type": "string",
+                      "metadata": {
+                        "description": "Bootstrap user-assigned managed identity display name and Entra object ID."
+                      }
+                    },
+                    "bootstrapIdentityPrincipalId": {
+                      "type": "string"
+                    },
+                    "tags": {
+                      "type": "object",
+                      "defaultValue": {},
+                      "metadata": {
+                        "description": "Tags applied to resources."
+                      }
+                    }
+                  },
+                  "variables": {
+                    "$fxv#0": {
+                      "apiVersion": "v1",
+                      "kind": "ConfigMap",
+                      "metadata": {
+                        "name": "azethel-platform-settings",
+                        "namespace": "ethel"
+                      },
+                      "data": {
+                        "DEFAULT_AZURE_LOCATION": "swedencentral",
+                        "DEFAULT_AZURE_AI_LOCATION": "swedencentral",
+                        "DEFAULT_AKS_KUBERNETES_VERSION": "1.36",
+                        "DEFAULT_POSTGRES_VERSION": "16",
+                        "DEFAULT_POSTGRES_SKU_NAME": "Standard_D2s_v3",
+                        "DEFAULT_POSTGRES_SKU_TIER": "GeneralPurpose",
+                        "DEFAULT_AZURE_AI_MODE": "managed",
+                        "DEFAULT_AZURE_AI_ACTIVE_KEY": "key1",
+                        "DEFAULT_AZURE_AI_EMBEDDING_DEPLOYMENT_NAME": "ethel-embedding",
+                        "DEFAULT_AZURE_AI_EMBEDDING_MODEL_NAME": "text-embedding-3-large",
+                        "DEFAULT_AZURE_AI_EMBEDDING_MODEL_VERSION": "1",
+                        "DEFAULT_AZURE_AI_EMBEDDING_SKU_NAME": "Standard",
+                        "DEFAULT_AZURE_AI_EMBEDDING_CAPACITY": "10",
+                        "DEFAULT_AZURE_AI_INFERENCE_DEPLOYMENT_NAME": "ethel-reasoning",
+                        "DEFAULT_AZURE_AI_INFERENCE_MODEL_NAME": "gpt-5.4-mini",
+                        "DEFAULT_AZURE_AI_INFERENCE_MODEL_VERSION": "2026-03-17",
+                        "DEFAULT_AZURE_AI_INFERENCE_SKU_NAME": "DataZoneStandard",
+                        "DEFAULT_AZURE_AI_INFERENCE_CAPACITY": "10",
+                        "DEFAULT_PROJECT_PREFIX": "ethel",
+                        "AKS_SKU_NAME": "Automatic",
+                        "AKS_SKU_TIER": "Standard",
+                        "ACR_SKU_NAME": "Basic",
+                        "KEY_VAULT_SKU_NAME": "standard",
+                        "KEY_VAULT_ENABLE_PURGE_PROTECTION": "false",
+                        "STORAGE_SKU_NAME": "Standard_LRS",
+                        "STORAGE_ACCESS_TIER": "Hot",
+                        "LOG_ANALYTICS_SKU_NAME": "PerGB2018",
+                        "APP_NODE_VM_SKU": "Standard_D4als_v6",
+                        "APP_NODE_VCPUS": "4",
+                        "APP_NODE_RETAIL_PRODUCT": "Virtual Machines Dalsv6 Series",
+                        "APP_NODE_RETAIL_METER": "D4als v6",
+                        "APP_NODE_REPLICAS": "1",
+                        "APP_NODE_MAX_NODES": "2",
+                        "POSTGRES_STORAGE_GB": "128"
+                      }
+                    },
+                    "platformSettings": "[variables('$fxv#0').data]"
+                  },
+                  "resources": [
+                    {
+                      "type": "Microsoft.DBforPostgreSQL/flexibleServers",
+                      "apiVersion": "2025-08-01",
+                      "name": "[parameters('serverName')]",
+                      "location": "[parameters('location')]",
+                      "tags": "[parameters('tags')]",
+                      "sku": {
+                        "name": "[parameters('skuName')]",
+                        "tier": "[parameters('skuTier')]"
+                      },
+                      "properties": {
+                        "administratorLogin": "azetheladmin",
+                        "administratorLoginPassword": "[parameters('administratorPassword')]",
+                        "version": "[parameters('postgresVersion')]",
+                        "authConfig": {
+                          "activeDirectoryAuth": "Enabled",
+                          "passwordAuth": "Enabled",
+                          "tenantId": "[tenant().tenantId]"
+                        },
+                        "backup": {
+                          "backupRetentionDays": 7,
+                          "geoRedundantBackup": "Disabled"
+                        },
+                        "storage": {
+                          "storageSizeGB": "[int(variables('platformSettings').POSTGRES_STORAGE_GB)]"
+                        },
+                        "network": {
+                          "delegatedSubnetResourceId": "[parameters('delegatedSubnetId')]",
+                          "privateDnsZoneArmResourceId": "[parameters('privateDnsZoneId')]",
+                          "publicNetworkAccess": "Disabled"
+                        },
+                        "highAvailability": {
+                          "mode": "Disabled"
+                        }
+                      }
+                    },
+                    {
+                      "type": "Microsoft.DBforPostgreSQL/flexibleServers/administrators",
+                      "apiVersion": "2025-08-01",
+                      "name": "[format('{0}/{1}', parameters('serverName'), parameters('bootstrapIdentityPrincipalId'))]",
+                      "properties": {
+                        "principalName": "[parameters('bootstrapIdentityName')]",
+                        "principalType": "ServicePrincipal",
+                        "tenantId": "[tenant().tenantId]"
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.DBforPostgreSQL/flexibleServers', parameters('serverName'))]"
+                      ]
+                    }
+                  ],
+                  "outputs": {
+                    "serverId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.DBforPostgreSQL/flexibleServers', parameters('serverName'))]"
+                    },
+                    "serverName": {
+                      "type": "string",
+                      "value": "[parameters('serverName')]"
+                    },
+                    "fqdn": {
+                      "type": "string",
+                      "value": "[reference(resourceId('Microsoft.DBforPostgreSQL/flexibleServers', parameters('serverName')), '2025-08-01').fullyQualifiedDomainName]"
+                    },
+                    "bootstrapAdministratorId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.DBforPostgreSQL/flexibleServers/administrators', parameters('serverName'), parameters('bootstrapIdentityPrincipalId'))]"
+                    }
+                  }
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', 'identities')]",
+                "[resourceId('Microsoft.Resources/deployments', 'network')]"
+              ]
+            }
+          ],
+          "outputs": {
+            "AKS_CLUSTER_NAME": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'aks'), '2025-04-01').outputs.clusterName.value]"
+            },
+            "AKS_CLUSTER_ID": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'aks'), '2025-04-01').outputs.clusterId.value]"
+            },
+            "ACR_NAME": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'shared'), '2025-04-01').outputs.registryName.value]"
+            },
+            "ACR_LOGIN_SERVER": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'shared'), '2025-04-01').outputs.registryLoginServer.value]"
+            },
+            "KEY_VAULT_NAME": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'shared'), '2025-04-01').outputs.vaultName.value]"
+            },
+            "KEY_VAULT_ID": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'shared'), '2025-04-01').outputs.vaultId.value]"
+            },
+            "STORAGE_ACCOUNT_NAME": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'shared'), '2025-04-01').outputs.storageName.value]"
+            },
+            "DOCUMENT_CONTAINER_NAME": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'shared'), '2025-04-01').outputs.documentContainerName.value]"
+            },
+            "POSTGRES_SERVER_NAME": {
+              "type": "string",
+              "value": "[if(equals(parameters('provisionPostgres'), 'true'), format('pg-{0}', variables('nameToken')), '')]"
+            },
+            "POSTGRES_FQDN": {
+              "type": "string",
+              "value": "[if(equals(parameters('provisionPostgres'), 'true'), format('pg-{0}.postgres.database.azure.com', variables('nameToken')), '')]"
+            },
+            "RUNTIME_IDENTITY_CLIENT_ID": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'identities'), '2025-04-01').outputs.runtimeIdentityClientId.value]"
+            },
+            "BOOTSTRAP_IDENTITY_CLIENT_ID": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'identities'), '2025-04-01').outputs.bootstrapIdentityClientId.value]"
+            },
+            "AI_ACCOUNT_ID": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.foundryAccountId.value]"
+            },
+            "AI_ACCOUNT_NAME": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.foundryAccountName.value]"
+            },
+            "AI_ACCOUNT_ENDPOINT": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.foundryAccountEndpoint.value]"
+            },
+            "AI_PROJECT_ID": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.foundryProjectId.value]"
+            },
+            "AI_PROJECT_NAME": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.foundryProjectName.value]"
+            },
+            "AI_EMBEDDING_DEPLOYMENT_NAME": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.embeddingDeploymentName.value]"
+            },
+            "AI_INFERENCE_DEPLOYMENT_NAME": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.inferenceDeploymentName.value]"
+            },
+            "AI_PRIVATE_ENDPOINT_ID": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Resources/deployments', 'foundry'), '2025-04-01').outputs.privateEndpointId.value]"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deploymentScripts', 'azethel-portal-prerequisites')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "portal-workload-access",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "runnerPrincipalId": {
+            "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-portal-{0}', variables('token'))), '2023-01-31').principalId]"
+          },
+          "administratorObjectId": {
+            "value": "[parameters('administratorObjectId')]"
+          },
+          "clusterName": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'portal-foundation'), '2025-04-01').outputs.AKS_CLUSTER_NAME.value]"
+          },
+          "vaultName": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'portal-foundation'), '2025-04-01').outputs.KEY_VAULT_NAME.value]"
+          },
+          "foundryName": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'portal-foundation'), '2025-04-01').outputs.AI_ACCOUNT_NAME.value]"
+          },
+          "postgresAdminPassword": {
+            "value": "[parameters('postgresAdminPassword')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "7466284359169841679"
+            }
+          },
+          "parameters": {
+            "runnerPrincipalId": {
+              "type": "string"
+            },
+            "administratorObjectId": {
+              "type": "string"
+            },
+            "clusterName": {
+              "type": "string"
+            },
+            "vaultName": {
+              "type": "string"
+            },
+            "foundryName": {
+              "type": "string"
+            },
+            "postgresAdminPassword": {
+              "type": "securestring"
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.ContainerService/managedClusters', parameters('clusterName'))]",
+              "name": "[guid(resourceId('Microsoft.ContainerService/managedClusters', parameters('clusterName')), parameters('runnerPrincipalId'), 'portal-cluster-admin')]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b1ff04bb-8a4e-4dc4-8eb5-8693973ce19b')]",
+                "principalId": "[parameters('runnerPrincipalId')]",
+                "principalType": "ServicePrincipal"
+              }
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.KeyVault/vaults', parameters('vaultName'))]",
+              "name": "[guid(resourceId('Microsoft.KeyVault/vaults', parameters('vaultName')), parameters('runnerPrincipalId'), 'portal-secrets-officer')]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7')]",
+                "principalId": "[parameters('runnerPrincipalId')]",
+                "principalType": "ServicePrincipal"
+              }
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.KeyVault/vaults', parameters('vaultName'))]",
+              "name": "[guid(resourceId('Microsoft.KeyVault/vaults', parameters('vaultName')), parameters('administratorObjectId'), 'portal-secrets-user')]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')]",
+                "principalId": "[parameters('administratorObjectId')]",
+                "principalType": "User"
+              }
+            },
+            {
+              "type": "Microsoft.KeyVault/vaults/secrets",
+              "apiVersion": "2023-07-01",
+              "name": "[format('{0}/{1}', parameters('vaultName'), 'postgres-admin-password')]",
+              "properties": {
+                "value": "[parameters('postgresAdminPassword')]"
+              }
+            },
+            {
+              "type": "Microsoft.KeyVault/vaults/secrets",
+              "apiVersion": "2023-07-01",
+              "name": "[format('{0}/{1}', parameters('vaultName'), 'ai-provider-api-key')]",
+              "properties": {
+                "value": "[listKeys(resourceId('Microsoft.CognitiveServices/accounts', parameters('foundryName')), '2026-09-01').key1]"
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', 'portal-foundation')]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-portal-{0}', variables('token')))]"
+      ]
+    }
+  ],
+  "outputs": {
+    "APP_URL": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Resources/deploymentScripts', 'azethel-portal-rollout'), '2023-08-01').outputs.appUrl]"
+    },
+    "ADMIN_USERNAME": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Resources/deploymentScripts', 'azethel-portal-rollout'), '2023-08-01').outputs.adminUsername]"
+    },
+    "ADMIN_PASSWORD_URL": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Resources/deploymentScripts', 'azethel-portal-rollout'), '2023-08-01').outputs.adminPasswordUrl]"
+    },
+    "KEY_VAULT_NAME": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'portal-foundation'), '2025-04-01').outputs.KEY_VAULT_NAME.value]"
+    },
+    "REGISTRATION_ROLE_DEFINITION_ID": {
+      "type": "string",
+      "value": "[reference(subscriptionResourceId('Microsoft.Resources/deployments', format('portal-registration-{0}', variables('token'))), '2025-04-01').outputs.roleDefinitionId.value]"
+    },
+    "REGISTRATION_ROLE_ASSIGNMENT_ID": {
+      "type": "string",
+      "value": "[reference(subscriptionResourceId('Microsoft.Resources/deployments', format('portal-registration-{0}', variables('token'))), '2025-04-01').outputs.roleAssignmentId.value]"
+    }
+  }
+}

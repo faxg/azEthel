@@ -8,6 +8,31 @@ not establish repeatability, browser acceptance, or steady-state capacity.
 See the [CLI walkthrough](../README.md#cli-walkthrough) for infrastructure and
 the [architecture](architecture.md) for runtime boundaries.
 
+For a new environment without local tools, [Portal deployment](portal-deployment.md)
+orchestrates both foundation provisioning and this same workload release. It
+also prepares the extension allowlist and managed HTTPS prerequisites after
+explicit preview/cost consent. The CLI operations below remain separate;
+`deploy` itself still does not repair infrastructure.
+
+## Choose the operation
+
+```mermaid
+flowchart TD
+    Start{"Goal"} -->|First release or repeat rollout| Preflight["Review target and prerequisites<br/>deploy --check"]
+    Start -->|Change infrastructure| Infra["Review and reconcile with provision<br/>then validate --deployed"]
+    Start -->|Reset App admin password| Reset["deploy --reset-admin-password<br/>confirm separately"]
+    Start -->|Recover failed release| Recovery["Inspect active work and release lock"]
+    Preflight -->|Pass and confirm| Rollout["deploy<br/>build, migrate and release"]
+    Rollout -->|Success| Acceptance["Manual browser acceptance"]
+    Rollout -->|Failure / interruption| Recovery
+    Reset -->|Failure / interruption| Recovery
+    Recovery -->|Safe to retry| Retry["Recheck and retry the original operation"]
+```
+
+`provision` does not release workloads; `deploy` does not repair Azure
+infrastructure prerequisites. Both can leave partial changes after failure or
+cancellation. Review costs and target before confirming either operation.
+
 ## Prerequisites
 
 Select the intended azd environment in this checkout. `deploy --check` reads
@@ -69,7 +94,40 @@ public exposure.
    HTTP 200 on `/readyz` with trusted TLS. It records the URL and image
    evidence in the `azethel-release` ConfigMap, then releases its lock.
 
+### Updating the release
+
+An ordinary repeat `deploy` rebuilds and rolls out the reviewed pins, runs
+setup and migrations again, and reuses existing credentials. It is not a
+zero-downtime or automatic rollback mechanism. Before adopting new upstream
+versions, review the ref and expected commit in
+[sources.json](../config/sources.json), the required files and markers, the
+[Flow patch](../scripts/patches/ethelflow-azure-extensions.patch), migration
+compatibility, licenses and rollback/data-recovery plans. The patch is applied
+only to its specific pinned Flow commit; a different commit also requires
+reviewing the [build logic](../scripts/deploy-images.sh) and any equivalent
+adaptation. `deploy --check --app-ref <ref>` or `--flow-ref <ref>` inspects an
+alternate source contract but does **not** make that ref the next rollout's
+source. Update the reviewed pins before a separately approved release. Source
+checks are not a build or an application compatibility test.
+
+After confirming a release, repeat the [acceptance checklist](#acceptance)
+and verify preserved data and credentials. Model changes and key rotation
+have their own [staged procedure](foundry-deployment-plan.md#rotation-and-model-changes).
+
 ## Recovery
+
+```mermaid
+flowchart TD
+    Failure["Release or reset failed / interrupted"] --> Target["Verify environment, cluster and failing stage"]
+    Target --> Active{"Jobs, Job-owned pods or ACR Task still writing?"}
+    Active -->|Yes / unknown| Wait["Inspect and wait until all writes stop"]
+    Wait --> Active
+    Active -->|No| State["Inspect lock owner and version<br/>reconcile database and Key Vault state"]
+    State --> Stale{"Lock verified stale?"}
+    Stale -->|No / unknown| Investigate["Do not remove lock; investigate"]
+    Stale -->|Yes| Remove["Remove only that lock with UID and resource-version preconditions"]
+    Remove --> Retry["Fix cause, recheck and confirm retry of original operation on same target"]
+```
 
 - Fix the reported stage on the **same target**. Do not rerun `provision`,
   rotate credentials, or delete the namespace to work around a workload

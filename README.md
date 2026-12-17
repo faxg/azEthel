@@ -1,19 +1,76 @@
 # azEthel
 
 azEthel deploys a standalone EthelApp and EthelFlow demonstrator on Azure
-Kubernetes Service (AKS). It separates infrastructure provisioning from the App
-and Flow rollout. Only EthelApp is exposed over public HTTPS.
+Kubernetes Service (AKS). It separates the Azure foundation from the application
+release: you can inspect and provision infrastructure without deploying the
+workloads. Only EthelApp is exposed over public HTTPS.
+
+This is an isolated **dev/test demonstrator**, not a production or
+high-availability architecture. Provisioning and rollout incur Azure charges;
+deprovisioning deletes an entire resource group and its data.
 
 A first deployment reached trusted HTTPS readiness on 2026-12-16. That is
 historical evidence, not a live health check or proof of browser acceptance,
 repeat rollout, capacity, or teardown/recreation.
 
-- [Architecture](docs/architecture.md): components, boundaries, and lifecycle
-- [Workload runbook](docs/workload-runbook.md): prerequisites, rollout,
-  failure recovery, and browser acceptance
-- [Foundry integration](docs/foundry-deployment-plan.md): model, network, and key contracts
+## At a glance
+
+```mermaid
+flowchart LR
+    User["Browser"] -->|HTTPS| App["EthelApp on AKS"]
+    App -->|Internal API| Flow["EthelFlow on AKS"]
+    App & Flow --> DB[("Private PostgreSQL")]
+    Flow --> Blob["Azure Blob Storage"]
+    Flow --> AI["Foundry models via Private Link"]
+    Operator["Operator / azethel"] -->|Provision| Azure["Azure foundation"]
+    Operator -->|Build and deploy| App & Flow
+    Azure -.->|Provides| App & Flow
+```
+
+The diagram omits supporting identities, Key Vault, registry, DNS, and
+observability; see the detailed [architecture](docs/architecture.md).
+PostgreSQL is optional for infrastructure-only checks, but required for the
+workloads. The Foundry region is selected independently from the application
+region.
+
+| I want to... | Start here |
+|---|---|
+| Inspect, provision, or remove a dedicated test environment | [CLI walkthrough](#cli-walkthrough) |
+| Deploy or recover the application | [Deploy workloads](#deploy-workloads) and [workload runbook](docs/workload-runbook.md) |
+| Understand networking, identities, and operations | [Architecture and lifecycle](docs/architecture.md) |
+| Review model access, keys, or rotation | [Foundry integration](docs/foundry-deployment-plan.md) |
+
+### Operating model
+
+| Action | Command | Effect |
+|---|---|---|
+| Inspect readiness and costs | `diagnose`, `validate`, `estimate` | Read-only Azure checks; estimate is partial |
+| Create or reconcile the foundation | `provision` | Confirmed, billable Azure changes; no workload release |
+| Inspect or release workloads | `deploy --check`, then `deploy` | Check is read-only; confirmed release builds images and changes Azure/Kubernetes state |
+| Remove a deployment | `deprovision` | Confirmed deletion of the **whole selected resource group** |
+
+Commands above are shorthand for `./azethel <command>`. An interrupted
+operation is not automatically rolled back. See
+[updates and recovery](docs/architecture.md#updates-retries-and-recovery)
+before retrying or changing an existing deployment.
 
 ## Get started
+
+### Deploy from the Azure Portal
+
+[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Ffaxg%2FazEthel%2Fmain%2Finfra%2Fportal%2Fazuredeploy.json)
+
+The button works once the generated template is published on `main` in this
+public repository. It opens a settings form, then provisions the foundation
+**and deploys the workloads** without a local CLI. This is billable and requires
+subscription-level permissions and explicit consent to the AKS managed-domain
+preview. Review [Portal deployment](docs/portal-deployment.md) before deploying.
+After success, open the deployment's `APP_URL` output and sign in as
+`ethelapp_admin`; `ADMIN_PASSWORD_URL` opens its generated password in Key Vault.
+Select `ethelapp-admin-password`, its current version, then **Show Secret Value**.
+The PostgreSQL password requested by the form is a separate credential.
+
+### Deploy with the CLI
 
 [Open in GitHub Codespaces](https://codespaces.new/faxg/azEthel?quickstart=1)
 or use VS Code **Dev Containers: Reopen in Container**. The
@@ -235,6 +292,30 @@ Use `--yes` on guarded commands only for explicitly approved noninteractive
 operations. Use `./azethel completion bash` (also `zsh`, `fish`, or `powershell`)
 to generate shell completions. The CLI uses [Semantic Versioning](https://semver.org/);
 bump `cli_version` in [`azethel`](azethel) when releasing. The `0.x` API is not stable.
+
+### Updating an existing environment
+
+Review the selected azd environment and proposed changes first. Infrastructure
+and workloads have separate release paths:
+
+1. For a foundation change, run the read-only checks, review Azure what-if and
+   costs, then confirm `./azethel provision` on the same target. Follow with
+   `./azethel validate --deployed`. Preserve `--skip-postgres` when reconciling
+   an infrastructure-only environment that should remain without PostgreSQL:
+   PostgreSQL is otherwise enabled by default. Provisioning does not update the
+   App or Flow.
+2. For a workload change, review the source contracts and any migration impact,
+   then run `./azethel deploy --check` and confirm `./azethel deploy`. Rollout
+   uses the reviewed pins in [sources.json](config/sources.json), not alternate
+   refs supplied to `--check`. It reruns setup and migrations; a successful
+   readiness check is not browser acceptance.
+3. If a change fails, stop and inspect the failing phase and any still-running
+   work before retrying. Follow the [recovery procedure](docs/workload-runbook.md#recovery)
+   for workload locks and credential mismatches. Neither path promises automatic
+   rollback or zero downtime.
+
+Model or key changes require the separate
+[Foundry change procedure](docs/foundry-deployment-plan.md#rotation-and-model-changes).
 
 ## Local validation
 
