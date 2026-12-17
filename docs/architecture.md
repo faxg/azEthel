@@ -118,7 +118,7 @@ them to reduce costs. Verify quota, allocation, and workload capacity separately
 The Bash CLI owns Azure operations and configuration; the Bubble Tea menu
 delegates to it. Targets and outputs belong to the selected azd environment.
 Shell target variables do not override saved targets. For sizing and regions,
-precedence is options → shell → saved azd settings → repository defaults.
+precedence is `options > shell > saved azd settings > repository defaults`.
 Application and AI regions independently default to Sweden Central.
 Azure CLI and azd have separate logins.
 

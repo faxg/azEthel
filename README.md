@@ -197,7 +197,7 @@ through an authorized Key Vault secret view. `deploy --check` does not create
 or print credentials, and repeat deployments do not rotate them.
 
 For an initial override, use `--admin-password-file /absolute/path`: a regular,
-non-symlink file with mode `0600` or stricter, containing 8–256 bytes.
+non-symlink file with mode `0600` or stricter, containing 8-256 bytes.
 To reset without rebuilding, run `./azethel deploy --reset-admin-password`;
 the file option is also supported. Reset requires Key Vault secret set/delete
 access and may leave existing sessions valid. See
@@ -223,8 +223,9 @@ remove the assets and bundle when finished.
 
 [Shared settings](config/settings.json) supply nonsecret defaults and sizing.
 Application (`--location`) and AI (`--ai-location`) regions independently
-default to `swedencentral`. Settings precedence is options → shell → saved azd
-settings → defaults. Saved targets and outputs belong to the selected azd
+default to `swedencentral`. Settings precedence is
+`options > shell > saved azd settings > defaults`.
+Saved targets and outputs belong to the selected azd
 environment; shell target variables are suggestions, not overrides.
 `provision` saves effective infrastructure settings; read-only checks do not.
 
