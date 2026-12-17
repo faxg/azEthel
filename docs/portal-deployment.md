@@ -53,7 +53,7 @@
 
 The Portal uses [shared AKS, PostgreSQL, model and sizing defaults](../config/settings.json).
 The temporary runner uses the default application region (Sweden Central)
-regardless of your region choices. Use the [CLI](../README.md#deploy-with-the-cli)
+regardless of your region choices. Use the [CLI](../README.md#cli-walkthrough)
 if you need different platform settings.
 
 EthelApp and EthelFlow are built from the reviewed [GitLab repositories, tags

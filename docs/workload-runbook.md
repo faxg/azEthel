@@ -63,14 +63,14 @@ feature and enable it on the selected subscription and cluster; these are
 separate changes, not part of `deploy --check`.
 
 The initial App password needs no manual setup. See
-[administrator setup](../README.md#initial-ethelapp-administrator) for an
+[administrator setup](#initial-ethelapp-administrator) for an
 initial override or a reset. Review the provisional app-node size and costs
 before approving rollout; a larger node or a green preflight does not certify
 throughput or availability.
 
 ## Rollout
 
-Run the [read-only and billable commands](../README.md#deploy-workloads)
+Run the [read-only and billable commands](../README.md#cli-walkthrough)
 separately. The interactive confirmation includes the selected target, ACR
 builds, the application node, model checks, database/Key Vault writes, and
 public exposure.
@@ -114,6 +114,20 @@ After confirming a release, repeat the [acceptance checklist](#acceptance)
 and verify preserved data and credentials. Model changes and key rotation
 have their own [staged procedure](foundry-deployment-plan.md#rotation-and-model-changes).
 
+## Initial EthelApp administrator
+
+Sign in as `ethelapp_admin`. The first rollout generates a password in Key
+Vault (`ethelapp-admin-password`); azd stores only a reference. Retrieve it
+through an authorized Key Vault secret view. `deploy --check` does not create
+or print credentials, and repeat deployments do not rotate them.
+
+For an initial override, use `--admin-password-file /absolute/path`: a regular,
+non-symlink file with mode `0600` or stricter, containing 8–256 bytes.
+To reset without rebuilding, run `./azethel deploy --reset-admin-password`;
+the file option is also supported. Reset requires Key Vault secret set/delete
+access and may leave existing sessions valid. See [reset recovery](#recovery).
+The CLI does not configure OIDC.
+
 ## Recovery
 
 ```mermaid
@@ -154,13 +168,29 @@ browser, verify trusted HTTPS without an Azure login, tunnel, or private DNS.
 Require App authentication, then sign in as `ethelapp_admin` and use `ethz`:
 
 - Send ordinary chat; refresh and verify persisted results.
-- Upload and index [known demo documents](../README.md#try-document-retrieval);
+- Upload and index [known demo documents](#try-document-retrieval);
   verify answers referring to one and multiple documents.
 - Exercise PDF and image attachments and a scanned-PDF OCR case. Verify
   requests through App/Flow, not just the provider APIs.
 - Characterize a deliberately slow chat over public HTTPS. Record the observed
   timeout and whether the turn persisted; do not retry an uncertain request
   automatically. Sign out and check that protected actions require login.
+
+### Try document retrieval
+
+Upload the fictional [Northstar Learning Lab files](../demo/documents/) in the
+`ethz` workspace. Create a bundle, add each uploaded asset to it, and wait for
+indexing (**Ensure indexing** if needed). Select the bundle in a new chat:
+
+| Ask | Expected information |
+|---|---|
+| When and where is the open house? | 14 October 2027, Cedar Hall, Lakeside Learning Centre |
+| What happens after the break? | Inclusive course design at 15:20 |
+| How many chairs are set out, and when do doors open? | 40 chairs; 13:15 |
+| What is the projector fallback, and who leads operations? | Printed large-format charts; Anton Vale |
+
+The files are not pre-ingested. Indexing and model calls incur usage charges;
+remove the assets and bundle when finished.
 
 On a separately approved repeat rollout, verify the same URL, healthy
 workloads, preserved data, and no unintended credential changes. Record the

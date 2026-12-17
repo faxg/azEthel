@@ -95,7 +95,7 @@ Provisioning can repair access only for the verified deployer on the selected
 vault. `--fix-key-vault-access=false` disables repair; legacy access-policy
 repair requires `--fix-key-vault-access`. See
 [Foundry credentials](foundry-integration.md#runtime-credentials) and
-[App administrator setup](../README.md#initial-ethelapp-administrator).
+[App administrator setup](workload-runbook.md#initial-ethelapp-administrator).
 
 ### Compute and sizing
 
@@ -117,10 +117,66 @@ them to reduce costs. Verify quota, allocation, and workload capacity separately
 
 The Bash CLI owns Azure operations and configuration; the Bubble Tea menu
 delegates to it. Targets and outputs belong to the selected azd environment.
-Shell target variables do not override saved targets. For sizing and regions,
-precedence is options → shell → saved azd settings → repository defaults.
-Application and AI regions independently default to Sweden Central.
-Azure CLI and azd have separate logins.
+Shell target variables suggest missing values and do not override saved targets.
+For sizing and regions, precedence is options → shell → saved azd settings →
+repository defaults. Application (`--location`) and AI (`--ai-location`) regions
+independently default to Sweden Central (`swedencentral`). `provision` saves
+effective infrastructure settings; read-only checks do not. Azure CLI and azd
+have separate login caches.
+
+### Local environment and prerequisites
+
+The [Dev Container](../.devcontainer/) installs pinned tools, persists Azure
+CLI and azd logins in private container volumes, and runs fast checks (including
+the terminal UI build) on creation. Rebuild it after changing tool pins. No
+Docker socket or host credential directory is mounted. Keep ignored `.azure/`
+state private and preserve it between runs; starting the CLI does not sign in
+or provision resources.
+
+Outside a container, install Bash 4.4+, jq 1.6+, GNU coreutils, Git, and curl.
+[Gum](https://github.com/charmbracelet/gum) provides terminal styling and
+interactive confirmations. Install
+[Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) 2.86.0+
+with [Bicep](https://learn.microsoft.com/azure/azure-resource-manager/bicep/install),
+[azd](https://aka.ms/install-azd),
+[kubectl](https://kubernetes.io/docs/tasks/tools/), and
+[kubelogin](https://azure.github.io/kubelogin/install.html) for Azure
+operations. Provisioning needs OpenSSL; workload rollout also uses `tar` and
+`envsubst`. Help and version do not need Azure tools. Build the optional
+terminal UI with `bash scripts/build-tui.sh` (Go 1.26+).
+
+### CLI modes, options, and automation
+
+- **Guided terminal UI (`menu`, alias `ui`):** steps through sign-in, targets,
+  regions, checks, cost estimates, provisioning, and workload deployment.
+  Provisioning requires readiness to pass in the same session; provisioning and
+  rollout each ask for confirmation. Use arrows and Enter to navigate, Esc to
+  cancel or go back, and `q` to quit when idle. Results are session-local;
+  confirmed settings persist.
+- **Infrastructure options:** `--skip-postgres` omits PostgreSQL (and never
+  deletes an existing server). `diagnose --managed-domain` adds a
+  preview-registration check; `validate` compiles Bicep with an inert password
+  and can select/save missing targets after confirmation; `validate --deployed`
+  checks resource existence and provisioning state, not workloads or full drift.
+  `create-or-use <group>` applies `--location` only when creating a new group.
+  `provision --create-resource-group` reuses an existing saved group or chooses
+  a fresh name after confirming absence (failed creation retains the pending
+  target for retry).
+- **Cost estimates:** `estimate` reports **partial USD retail costs**,
+  including PostgreSQL even when inspecting an infrastructure-only setup. AI
+  usage, extra/surge nodes, Gateway, networking, and other usage charges are
+  excluded; the total remains `UNKNOWN`. Validation, what-if, and estimates do
+  not prove allocation, model compatibility, secret access, or app health.
+- **Output and scripting:** interactive output shows the CLI version and Azure
+  Dashboard link. `--verbose` adds diagnostics and change summaries (private
+  operation logs are kept under `.azure/changes/`). `--no-color` / `NO_COLOR`
+  and `--no-progress` disable color and animation; redirected output is plain.
+  `diagnose`, `refs`, `estimate`, and `version` support `--output json`
+  (`diagnose` and `refs` exit nonzero on FAIL or UNKNOWN; usage errors exit 2).
+  Use `--yes` only for explicitly approved noninteractive changes. Generate
+  completions with `./azethel completion bash|zsh|fish|powershell`.
+- **Raw tool passthrough:** `./azethel az ...` and `./azethel azd ...` run the
+  underlying tool unchanged, **bypassing azEthel checks and confirmations**.
 
 ## Updates, retries and recovery
 
@@ -136,6 +192,16 @@ cancellation, inspect active operations before retrying. Use Azure deployment
 operations and Activity Log for infrastructure failures; use the
 [recovery procedure](workload-runbook.md#recovery) for workload locks and credentials.
 
+### Teardown
+
+`./azethel deprovision` deletes the **entire selected resource group**,
+including unrelated resources and data, after typing the group name to confirm.
+Deletion preserves the azd environment and logins; cached outputs are cleared
+only after Azure confirms the group is absent. Nothing is purged by default.
+`--purge` irreversibly removes matching eligible soft-deleted azEthel Key
+Vaults; purge-protected vaults remain, and purge protection cannot be disabled
+on an existing vault. External resources and backups may still incur costs.
+
 ## Operational limits
 
 - `/readyz` verifies HTTPS readiness, not user journeys or throughput. Use the
@@ -143,6 +209,24 @@ operations and Activity Log for infrastructure failures; use the
 - Browser chat is synchronous. App's upstream timeout is 780 seconds; Flow
   allows 660 seconds plus 45 seconds for persistence. The Gateway or browser
   can time out first. Check persisted results before retrying a request.
-- [Teardown](../README.md#4-optionally-delete-the-smoke-test-group) deletes the
-  whole group. External resources and backups remain; soft-deleted vaults can
-  block name reuse. Purge protection cannot be disabled on an existing vault.
+- [Teardown](#teardown) deletes the whole group. External resources and backups
+  remain; soft-deleted vaults can block name reuse.
+
+## Local validation and versioning
+
+Tests require ShellCheck, Bats-core 1.5+, util-linux `script`, and `envsubst`
+in addition to the CLI tools. Deploy tests need Python 3; terminal tests need
+Go 1.26+. These checks do not provision resources:
+
+```bash
+bash tests/run.sh                       # lint and fast tests
+bash tests/run.sh tests/deploy.bats     # deploy checks, including bootstrap unit tests
+bash tests/run.sh tests/terminal.bats   # focused Go build/tests and terminal checks
+bicep build infra/main.bicep --stdout >/dev/null
+kubectl kustomize k8s/base >/dev/null
+```
+
+Use the smallest relevant test selection; see [validation guidance](../AGENTS.md).
+`--all` is reserved for explicit full validation or a merge/release gate. The
+CLI uses [Semantic Versioning](https://semver.org/); releases update
+`cli_version` in [azethel](../azethel). The `0.x` API is unstable.
