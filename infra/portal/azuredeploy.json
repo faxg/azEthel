@@ -5,19 +5,24 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "4734090077543780256"
-    }
+      "templateHash": "17254612077858727933"
+    },
+    "workloadSources": [
+      {
+        "name": "ethelapp",
+        "url": "https://gitlab.com/ethz-ai-for-education/ethel/ethelapp.git",
+        "ref": "refs/tags/deploy-ethelapp-prod-20261122T204717Z",
+        "commit": "f9dd2ba7ba34bd91d0bdb48816a70a4c5b770aed"
+      },
+      {
+        "name": "ethelflow",
+        "url": "https://gitlab.com/ethz-ai-for-education/ethel/ethelflow.git",
+        "ref": "refs/tags/deploy-ethelflow-prod-20261122T204637Z",
+        "commit": "ba14c73b38d3a4a7ced312b2894631cf7e8fd555"
+      }
+    ]
   },
   "parameters": {
-    "deploymentConsent": {
-      "type": "string",
-      "allowedValues": [
-        "I agree"
-      ],
-      "metadata": {
-        "description": "Required consent: this bills Azure infrastructure, ACR builds and model checks, registers providers and the subscription-wide AKS DefaultDomainPreview, and exposes EthelApp over public HTTPS. Dev/test only; review source licenses."
-      }
-    },
     "environmentName": {
       "type": "string",
       "defaultValue": "ethel",
@@ -27,10 +32,10 @@
         "description": "Short environment name, using lowercase letters, digits and hyphens; start with a letter."
       }
     },
-    "location": {
+    "applicationRegion": {
       "type": "string",
       "metadata": {
-        "description": "Application/data region. Service availability and quota must be checked separately."
+        "description": "Region for the application and its data, including PostgreSQL. Separate from the resource group metadata location in Project details."
       },
       "defaultValue": "swedencentral",
       "allowedValues": [
@@ -50,10 +55,10 @@
         "westeurope"
       ]
     },
-    "aiLocation": {
+    "aiRegion": {
       "type": "string",
       "metadata": {
-        "description": "Independent Foundry/model region. Verify model availability and quota before deploying."
+        "description": "Region for Foundry and the model deployments. Verify model availability and quota separately from the application region."
       },
       "defaultValue": "swedencentral",
       "allowedValues": [
@@ -72,14 +77,6 @@
         "switzerlandwest",
         "westeurope"
       ]
-    },
-    "administratorObjectId": {
-      "type": "string",
-      "minLength": 36,
-      "maxLength": 36,
-      "metadata": {
-        "description": "Your Entra user object ID (not application/client ID). Grants AKS administration and Key Vault secret read access, including the generated App password."
-      }
     },
     "postgresAdminPassword": {
       "type": "securestring",
@@ -89,108 +86,21 @@
         "description": "PostgreSQL administrator password: 12-128 characters, with upper/lowercase letters, digits and symbols. Use the SAME password when retrying this environment. This is NOT the App login password."
       }
     },
-    "kubernetesVersion": {
-      "type": "string",
-      "metadata": {
-        "description": "Supported AKS version for the selected region."
-      },
-      "defaultValue": "1.36"
-    },
-    "postgresVersion": {
-      "type": "string",
-      "metadata": {},
-      "defaultValue": "16"
-    },
-    "postgresSkuName": {
-      "type": "string",
-      "metadata": {},
-      "defaultValue": "Standard_D2s_v3"
-    },
-    "postgresSkuTier": {
-      "type": "string",
-      "allowedValues": [
-        "Burstable",
-        "GeneralPurpose",
-        "MemoryOptimized"
-      ],
-      "metadata": {},
-      "defaultValue": "GeneralPurpose"
-    },
-    "embeddingDeploymentName": {
-      "type": "string",
-      "metadata": {},
-      "defaultValue": "ethel-embedding"
-    },
-    "embeddingModelName": {
-      "type": "string",
-      "metadata": {},
-      "defaultValue": "text-embedding-3-large"
-    },
-    "embeddingModelVersion": {
-      "type": "string",
-      "metadata": {},
-      "defaultValue": "1"
-    },
-    "embeddingSkuName": {
-      "type": "string",
-      "metadata": {},
-      "defaultValue": "Standard"
-    },
-    "embeddingCapacity": {
-      "type": "int",
-      "metadata": {},
-      "minValue": 1,
-      "defaultValue": 10
-    },
-    "inferenceDeploymentName": {
-      "type": "string",
-      "metadata": {},
-      "defaultValue": "ethel-reasoning"
-    },
-    "inferenceModelName": {
-      "type": "string",
-      "metadata": {},
-      "defaultValue": "gpt-5.4-mini"
-    },
-    "inferenceModelVersion": {
-      "type": "string",
-      "metadata": {},
-      "defaultValue": "2026-03-17"
-    },
-    "inferenceSkuName": {
-      "type": "string",
-      "metadata": {},
-      "defaultValue": "DataZoneStandard"
-    },
-    "inferenceCapacity": {
-      "type": "int",
-      "metadata": {},
-      "minValue": 1,
-      "defaultValue": 10
-    },
-    "sourceRevision": {
-      "type": "string",
-      "metadata": {
-        "description": "Immutable azEthel source commit. Filled and restricted by scripts/build-portal.sh; never use a branch or tag."
-      },
-      "defaultValue": "3cb7601d1deffd124cb8157f5063a22339b6f869",
-      "allowedValues": [
-        "3cb7601d1deffd124cb8157f5063a22339b6f869"
-      ]
-    },
     "rolloutId": {
       "type": "string",
       "defaultValue": "initial",
       "metadata": {
-        "description": "Change only after inspecting a failed rollout and its release lock, or when deliberately repeating a release. Unchanged successful scripts are not rerun."
+        "description": "Leave as initial for a new deployment. Change only after inspecting a failed rollout and its release lock, or when deliberately repeating a release."
       }
     },
-    "runnerLocation": {
+    "deploymentConsent": {
       "type": "string",
+      "allowedValues": [
+        "I agree"
+      ],
       "metadata": {
-        "description": "Region for the temporary deployment-script containers; must support Azure Container Instances."
-      },
-      "defaultValue": "swedencentral"
+        "description": "Dev/test only. Creates billable resources, builds images, calls models, registers providers and the subscription-wide AKS DefaultDomainPreview, and exposes EthelApp over public HTTPS. Review source licenses. Pinned GitLab tags: deploy-ethelapp-prod-20261122T204717Z, deploy-ethelflow-prod-20261122T204637Z."
+      }
     }
   },
   "variables": {
@@ -240,17 +150,65 @@
         }
       }
     },
-    "$fxv#1": "#!/usr/bin/env bash\nset -Eeuo pipefail\n\n[[ \"${DEPLOYMENT_CONSENT:-}\" == 'I agree' ]] || {\n  printf '%s\\n' 'Explicit consent to costs, public HTTPS and subscription preview registration is required.' >&2\n  exit 2\n}\n[[ \"${ENVIRONMENT_NAME:-}\" =~ ^[a-z][a-z0-9-]{0,19}$ ]] || {\n  printf '%s\\n' 'Environment name must start with a lowercase letter and contain only lowercase letters, digits and hyphens (at most 20 characters).' >&2\n  exit 2\n}\n: \"${SUBSCRIPTION_ID:?}\"\n\nstage='registering Azure prerequisites'\ntrap 'printf \"Portal prerequisite failure while %s. Inspect deployment-script logs; no rollback was attempted.\\n\" \"$stage\" >&2' ERR\naz account set --subscription \"$SUBSCRIPTION_ID\"\n\naccess_error=$(mktemp)\ntrap 'rm -f -- \"$access_error\"' EXIT\ndeadline=$((SECONDS + 600))\nuntil az provider show --namespace Microsoft.ContainerService --subscription \"$SUBSCRIPTION_ID\" \\\n  --query namespace --output tsv --only-show-errors >/dev/null 2>\"$access_error\"; do\n  if ! grep -Eq 'AuthorizationFailed|Forbidden' \"$access_error\" || (( SECONDS >= deadline )); then\n    cat \"$access_error\" >&2\n    printf '%s\\n' 'Cannot verify subscription registration access for the Portal identity.' >&2\n    exit 1\n  fi\n  printf '%s\\n' 'Waiting for the subscription registration role to propagate.' >&2\n  sleep 15\ndone\n\n# Include the foundation providers and the deployment-script container provider.\nproviders=(\n  Microsoft.Authorization Microsoft.Compute Microsoft.ContainerRegistry\n  Microsoft.ContainerService Microsoft.CognitiveServices Microsoft.DBforPostgreSQL\n  Microsoft.Insights Microsoft.KeyVault Microsoft.ManagedIdentity Microsoft.Network\n  Microsoft.OperationalInsights Microsoft.PolicyInsights Microsoft.Storage\n  Microsoft.ContainerInstance\n)\nfor provider in \"${providers[@]}\"; do\n  state=$(az provider show --namespace \"$provider\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --query registrationState --output tsv --only-show-errors)\n  case \"$state\" in\n    Registered) ;;\n    Registering|NotRegistered|Unregistered)\n      az provider register --namespace \"$provider\" --subscription \"$SUBSCRIPTION_ID\" --wait --output none --only-show-errors ;;\n    *)\n      printf 'Unexpected registration state for %s: %s\\n' \"$provider\" \"$state\" >&2\n      exit 1 ;;\n  esac\ndone\n\nstage='registering the subscription-wide AKS managed-domain preview'\naz feature register --namespace Microsoft.ContainerService --name DefaultDomainPreview \\\n  --subscription \"$SUBSCRIPTION_ID\" --output none --only-show-errors\ndeadline=$((SECONDS + 1800))\nwhile true; do\n  state=$(az feature show --namespace Microsoft.ContainerService --name DefaultDomainPreview \\\n    --subscription \"$SUBSCRIPTION_ID\" --query properties.state --output tsv --only-show-errors)\n  case \"$state\" in\n    Registered) break ;;\n    Registering|Pending)\n      (( SECONDS < deadline )) || {\n        printf '%s\\n' 'Timed out waiting for DefaultDomainPreview registration. Inspect the subscription feature before retrying.' >&2\n        exit 1\n      }\n      sleep 15 ;;\n    *)\n      printf 'Unexpected DefaultDomainPreview registration state: %s\\n' \"$state\" >&2\n      exit 1 ;;\n  esac\ndone\naz provider register --namespace Microsoft.ContainerService --subscription \"$SUBSCRIPTION_ID\" \\\n  --wait --output none --only-show-errors\nprintf '%s\\n' 'Azure providers and managed-domain preview are registered.'\n",
-    "$fxv#2": "#!/usr/bin/env bash\nset -Eeuo pipefail\numask 077\n\nportal_import_environment() {\n  local key value\n  az deployment group show --name \"$FOUNDATION_DEPLOYMENT\" --resource-group \"$RESOURCE_GROUP\" \\\n    --subscription \"$SUBSCRIPTION_ID\" --query properties.outputs --output json --only-show-errors >\"$workspace/foundation.json\"\n  jq -e 'type == \"object\" and length > 0 and all(.[]; .type == \"String\" and (.value | type == \"string\"))' \\\n    \"$workspace/foundation.json\" >/dev/null\n  azd --cwd \"$checkout\" env new \"$ENVIRONMENT_NAME\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --location \"$(az group show --name \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" --query location -o tsv)\" --no-prompt\n  while IFS= read -r key; do\n    value=$(jq -er --arg key \"$key\" '.[$key].value' \"$workspace/foundation.json\")\n    azd --cwd \"$checkout\" env set \"$key\" \"$value\" --environment \"$ENVIRONMENT_NAME\" --no-prompt\n  done < <(jq -r 'keys[]' \"$workspace/foundation.json\")\n  azd --cwd \"$checkout\" env set AZURE_RESOURCE_GROUP \"$RESOURCE_GROUP\" --environment \"$ENVIRONMENT_NAME\" --no-prompt\n  azd --cwd \"$checkout\" env set AZURE_TENANT_ID \"$TENANT_ID\" --environment \"$ENVIRONMENT_NAME\" --no-prompt\n  vault=$(jq -er '.KEY_VAULT_NAME.value' \"$workspace/foundation.json\")\n  cluster=$(jq -er '.AKS_CLUSTER_NAME.value' \"$workspace/foundation.json\")\n  postgres=$(jq -er '.POSTGRES_SERVER_NAME.value' \"$workspace/foundation.json\")\n  azd --cwd \"$checkout\" env set POSTGRES_ADMIN_PASSWORD \\\n    \"akvs://$SUBSCRIPTION_ID/$vault/postgres-admin-password\" --environment \"$ENVIRONMENT_NAME\" --no-prompt\n  azd --cwd \"$checkout\" env set PROVISION_POSTGRES true --environment \"$ENVIRONMENT_NAME\" --no-prompt\n}\n\nportal_prepare_workloads() {\n  local extensions routing\n  extensions=$(az postgres flexible-server parameter show --name azure.extensions --server-name \"$postgres\" \\\n    --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" --query value --output tsv --only-show-errors)\n  extensions=$(jq -nr --arg existing \"$extensions\" '\n    ($existing | split(\",\") | map(gsub(\"^\\\\s+|\\\\s+$\"; \"\") | ascii_downcase) | map(select(length > 0)))\n    + [\"uuid-ossp\", \"vector\"] | unique | join(\",\")')\n  az postgres flexible-server parameter set --name azure.extensions --value \"$extensions\" --server-name \"$postgres\" \\\n    --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" --output none --only-show-errors\n\n  az extension add --name aks-preview --version 19.0.0b26 --allow-preview true --yes --only-show-errors\n  routing=$(az aks show --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --query ingressProfile.webAppRouting.enabled --output tsv --only-show-errors)\n  if [[ \"$routing\" == true ]]; then\n    az aks approuting update --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n      --enable-default-domain --output none --only-show-errors\n  elif [[ -z \"$routing\" || \"$routing\" == false ]]; then\n    az aks approuting enable --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n      --enable-default-domain --nginx None --output none --only-show-errors\n  else\n    printf 'Unexpected application routing state: %s\\n' \"$routing\" >&2\n    return 1\n  fi\n  az aks update --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --enable-app-routing-istio --enable-gateway-api --output none --only-show-errors\n}\n\nportal_wait_access() {\n  local deadline=$((SECONDS + 600)) ready crd\n  az aks get-credentials --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --file \"$workspace/kubeconfig\" --format exec --overwrite-existing --only-show-errors\n  export KUBECONFIG=\"$workspace/kubeconfig\"\n  kubelogin convert-kubeconfig --login azurecli --kubeconfig \"$KUBECONFIG\"\n  while true; do\n    ready=true\n    if ! az keyvault secret list --vault-name \"$vault\" --subscription \"$SUBSCRIPTION_ID\" \\\n      --query '[].name' --output json --only-show-errors >\"$workspace/secrets.json\" 2>\"$workspace/access.err\"; then\n      ready=false\n    elif ! kubectl --request-timeout=30s get gatewayclass approuting-istio -o json >\"$workspace/gatewayclass.json\" 2>\"$workspace/access.err\"; then\n      ready=false\n    elif ! jq -e 'any(.status.conditions[]?; .type == \"Accepted\" and .status == \"True\")' \"$workspace/gatewayclass.json\" >/dev/null; then\n      ready=false\n    else\n      for crd in gateways.gateway.networking.k8s.io httproutes.gateway.networking.k8s.io defaultdomaincertificates.approuting.kubernetes.azure.com; do\n        if ! kubectl --request-timeout=30s get crd \"$crd\" -o json >\"$workspace/crd.json\" 2>\"$workspace/access.err\" ||\n          ! jq -e 'any(.status.conditions[]?; .type == \"Established\" and .status == \"True\")' \"$workspace/crd.json\" >/dev/null; then\n          ready=false\n          break\n        fi\n      done\n    fi\n    [[ \"$ready\" != true ]] || return 0\n    if (( SECONDS >= deadline )); then\n      printf '%s\\n' 'Timed out waiting for Key Vault/AKS permissions and managed Gateway CRDs.' >&2\n      cat \"$workspace/access.err\" >&2\n      return 1\n    fi\n    printf '%s\\n' 'Waiting for Key Vault/AKS permissions and managed Gateway CRDs.' >&2\n    sleep 15\n  done\n}\n\nportal_write_outputs() {\n  local url status group\n  kubectl --namespace ethel get configmap azethel-release -o json >\"$workspace/release.json\"\n  url=$(jq -er '.data.url | select(test(\"^https://ethel\\\\.[a-f0-9]{24}\\\\.[a-z0-9]+\\\\.aksapp\\\\.io$\"))' \"$workspace/release.json\")\n  status=$(curl --fail --silent --show-error --proto '=https' --max-time 30 --output /dev/null \\\n    --write-out '%{http_code}' \"$url/readyz\")\n  [[ \"$status\" == 200 ]] || { printf 'Expected HTTP 200 from App readiness, got %s.\\n' \"$status\" >&2; return 1; }\n  group=$(printf '%s' \"$RESOURCE_GROUP\" | jq -sRr @uri)\n  jq -n --arg url \"$url\" --arg passwordUrl \"https://portal.azure.com/#@$TENANT_ID/resource/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$group/providers/Microsoft.KeyVault/vaults/$vault/secrets\" \\\n    '{appUrl:$url, adminUsername:\"ethelapp_admin\", adminPasswordUrl:$passwordUrl}' >\"$AZ_SCRIPTS_OUTPUT_PATH\"\n}\n\nportal_main() {\n  : \"${SUBSCRIPTION_ID:?}\" \"${TENANT_ID:?}\" \"${RESOURCE_GROUP:?}\" \"${ENVIRONMENT_NAME:?}\"\n  : \"${SOURCE_REVISION:?}\" \"${RUNNER_CLIENT_ID:?}\" \"${FOUNDATION_DEPLOYMENT:?}\"\n  : \"${AZD_VERSION:?}\" \"${KUBECTL_VERSION:?}\" \"${AZ_SCRIPTS_OUTPUT_PATH:?}\"\n  [[ \"$SOURCE_REVISION\" =~ ^[a-f0-9]{40}$ ]] || { printf '%s\\n' 'A full source commit is required.' >&2; return 2; }\n\n  workspace=$(mktemp -d)\n  checkout=\"$workspace/source\"\n  trap 'rm -rf -- \"$workspace\"' EXIT\n  stage='installing deployment tools'\n  trap 'printf \"Portal rollout failed while %s. Inspect Azure deployment operations and the ethel release lock before retrying. No rollback was attempted.\\n\" \"$stage\" >&2' ERR\n  export AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_DEV_COLLECT_TELEMETRY=no\n  tdnf install -y git gettext tar gzip openssl coreutils ca-certificates\n  mkdir \"$workspace/bin\" \"$checkout\"\n  curl --fail --silent --show-error --location \\\n    \"https://azuresdkartifacts.z5.web.core.windows.net/azd/standalone/release/$AZD_VERSION/azd-linux-amd64.tar.gz\" \\\n    --output \"$workspace/azd.tar.gz\"\n  tar -xzf \"$workspace/azd.tar.gz\" -C \"$workspace/bin\"\n  mv \"$workspace/bin/azd-linux-amd64\" \"$workspace/bin/azd\"\n  chmod 700 \"$workspace/bin/azd\"\n  export PATH=\"$workspace/bin:$PATH\"\n  az aks install-cli --client-version \"v$KUBECTL_VERSION\" --kubelogin-version v0.2.22 \\\n    --install-location \"$workspace/bin/kubectl\" --kubelogin-install-location \"$workspace/bin/kubelogin\" --only-show-errors\n  stage='fetching the immutable azEthel source'\n  git -C \"$checkout\" init --quiet\n  git -C \"$checkout\" remote add origin https://github.com/faxg/azEthel.git\n  git -C \"$checkout\" fetch --quiet --depth=1 origin \"$SOURCE_REVISION\"\n  git -C \"$checkout\" checkout --quiet --detach FETCH_HEAD\n  [[ \"$(git -C \"$checkout\" rev-parse HEAD)\" == \"$SOURCE_REVISION\" ]]\n\n  stage='importing the provisioned target into private azd state'\n  az account set --subscription \"$SUBSCRIPTION_ID\"\n  azd auth login --managed-identity --client-id \"$RUNNER_CLIENT_ID\" --no-prompt\n  portal_import_environment\n  stage='preparing PostgreSQL extensions and managed HTTPS'\n  portal_prepare_workloads\n  portal_wait_access\n  stage='checking and releasing the pinned workloads'\n  bash \"$checkout/azethel\" deploy --check --no-progress --no-color\n  bash \"$checkout/azethel\" deploy --yes --no-progress --no-color\n  stage='reading the verified release URL'\n  portal_write_outputs\n}\n\nif [[ \"${BASH_SOURCE[0]}\" == \"$0\" ]]; then\n  portal_main \"$@\"\nfi\n",
+    "$fxv#1": {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "metadata": {
+        "name": "azethel-platform-settings",
+        "namespace": "ethel"
+      },
+      "data": {
+        "DEFAULT_AZURE_LOCATION": "swedencentral",
+        "DEFAULT_AZURE_AI_LOCATION": "swedencentral",
+        "DEFAULT_AKS_KUBERNETES_VERSION": "1.36",
+        "DEFAULT_POSTGRES_VERSION": "16",
+        "DEFAULT_POSTGRES_SKU_NAME": "Standard_D2s_v3",
+        "DEFAULT_POSTGRES_SKU_TIER": "GeneralPurpose",
+        "DEFAULT_AZURE_AI_MODE": "managed",
+        "DEFAULT_AZURE_AI_ACTIVE_KEY": "key1",
+        "DEFAULT_AZURE_AI_EMBEDDING_DEPLOYMENT_NAME": "ethel-embedding",
+        "DEFAULT_AZURE_AI_EMBEDDING_MODEL_NAME": "text-embedding-3-large",
+        "DEFAULT_AZURE_AI_EMBEDDING_MODEL_VERSION": "1",
+        "DEFAULT_AZURE_AI_EMBEDDING_SKU_NAME": "Standard",
+        "DEFAULT_AZURE_AI_EMBEDDING_CAPACITY": "10",
+        "DEFAULT_AZURE_AI_INFERENCE_DEPLOYMENT_NAME": "ethel-reasoning",
+        "DEFAULT_AZURE_AI_INFERENCE_MODEL_NAME": "gpt-5.4-mini",
+        "DEFAULT_AZURE_AI_INFERENCE_MODEL_VERSION": "2026-03-17",
+        "DEFAULT_AZURE_AI_INFERENCE_SKU_NAME": "DataZoneStandard",
+        "DEFAULT_AZURE_AI_INFERENCE_CAPACITY": "10",
+        "DEFAULT_PROJECT_PREFIX": "ethel",
+        "AKS_SKU_NAME": "Automatic",
+        "AKS_SKU_TIER": "Standard",
+        "ACR_SKU_NAME": "Basic",
+        "KEY_VAULT_SKU_NAME": "standard",
+        "KEY_VAULT_ENABLE_PURGE_PROTECTION": "false",
+        "STORAGE_SKU_NAME": "Standard_LRS",
+        "STORAGE_ACCESS_TIER": "Hot",
+        "LOG_ANALYTICS_SKU_NAME": "PerGB2018",
+        "APP_NODE_VM_SKU": "Standard_D4als_v6",
+        "APP_NODE_VCPUS": "4",
+        "APP_NODE_RETAIL_PRODUCT": "Virtual Machines Dalsv6 Series",
+        "APP_NODE_RETAIL_METER": "D4als v6",
+        "APP_NODE_REPLICAS": "1",
+        "APP_NODE_MAX_NODES": "2",
+        "POSTGRES_STORAGE_GB": "128"
+      }
+    },
+    "$fxv#2": "#!/usr/bin/env bash\nset -Eeuo pipefail\n\n[[ \"${DEPLOYMENT_CONSENT:-}\" == 'I agree' ]] || {\n  printf '%s\\n' 'Explicit consent to costs, public HTTPS and subscription preview registration is required.' >&2\n  exit 2\n}\n[[ \"${ENVIRONMENT_NAME:-}\" =~ ^[a-z][a-z0-9-]{0,19}$ ]] || {\n  printf '%s\\n' 'Environment name must start with a lowercase letter and contain only lowercase letters, digits and hyphens (at most 20 characters).' >&2\n  exit 2\n}\n: \"${SUBSCRIPTION_ID:?}\"\n\nstage='registering Azure prerequisites'\ntrap 'printf \"Portal prerequisite failure while %s. Inspect deployment-script logs; no rollback was attempted.\\n\" \"$stage\" >&2' ERR\naz account set --subscription \"$SUBSCRIPTION_ID\"\n\naccess_error=$(mktemp)\ntrap 'rm -f -- \"$access_error\"' EXIT\ndeadline=$((SECONDS + 600))\nuntil az provider show --namespace Microsoft.ContainerService --subscription \"$SUBSCRIPTION_ID\" \\\n  --query namespace --output tsv --only-show-errors >/dev/null 2>\"$access_error\"; do\n  if ! grep -Eq 'AuthorizationFailed|Forbidden' \"$access_error\" || (( SECONDS >= deadline )); then\n    cat \"$access_error\" >&2\n    printf '%s\\n' 'Cannot verify subscription registration access for the Portal identity.' >&2\n    exit 1\n  fi\n  printf '%s\\n' 'Waiting for the subscription registration role to propagate.' >&2\n  sleep 15\ndone\n\n# Include the foundation providers and the deployment-script container provider.\nproviders=(\n  Microsoft.Authorization Microsoft.Compute Microsoft.ContainerRegistry\n  Microsoft.ContainerService Microsoft.CognitiveServices Microsoft.DBforPostgreSQL\n  Microsoft.Insights Microsoft.KeyVault Microsoft.ManagedIdentity Microsoft.Network\n  Microsoft.OperationalInsights Microsoft.PolicyInsights Microsoft.Storage\n  Microsoft.ContainerInstance\n)\nfor provider in \"${providers[@]}\"; do\n  state=$(az provider show --namespace \"$provider\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --query registrationState --output tsv --only-show-errors)\n  case \"$state\" in\n    Registered) ;;\n    Registering|NotRegistered|Unregistered)\n      az provider register --namespace \"$provider\" --subscription \"$SUBSCRIPTION_ID\" --wait --output none --only-show-errors ;;\n    *)\n      printf 'Unexpected registration state for %s: %s\\n' \"$provider\" \"$state\" >&2\n      exit 1 ;;\n  esac\ndone\n\nstage='registering the subscription-wide AKS managed-domain preview'\naz feature register --namespace Microsoft.ContainerService --name DefaultDomainPreview \\\n  --subscription \"$SUBSCRIPTION_ID\" --output none --only-show-errors\ndeadline=$((SECONDS + 1800))\nwhile true; do\n  state=$(az feature show --namespace Microsoft.ContainerService --name DefaultDomainPreview \\\n    --subscription \"$SUBSCRIPTION_ID\" --query properties.state --output tsv --only-show-errors)\n  case \"$state\" in\n    Registered) break ;;\n    Registering|Pending)\n      (( SECONDS < deadline )) || {\n        printf '%s\\n' 'Timed out waiting for DefaultDomainPreview registration. Inspect the subscription feature before retrying.' >&2\n        exit 1\n      }\n      sleep 15 ;;\n    *)\n      printf 'Unexpected DefaultDomainPreview registration state: %s\\n' \"$state\" >&2\n      exit 1 ;;\n  esac\ndone\naz provider register --namespace Microsoft.ContainerService --subscription \"$SUBSCRIPTION_ID\" \\\n  --wait --output none --only-show-errors\nprintf '%s\\n' 'Azure providers and managed-domain preview are registered.'\n",
+    "$fxv#3": "#!/usr/bin/env bash\nset -Eeuo pipefail\numask 077\n\nportal_import_environment() {\n  local key value\n  az deployment group show --name \"$FOUNDATION_DEPLOYMENT\" --resource-group \"$RESOURCE_GROUP\" \\\n    --subscription \"$SUBSCRIPTION_ID\" --query properties.outputs --output json --only-show-errors >\"$workspace/foundation.json\"\n  jq -e 'type == \"object\" and length > 0 and all(.[]; .type == \"String\" and (.value | type == \"string\"))' \\\n    \"$workspace/foundation.json\" >/dev/null\n  azd --cwd \"$checkout\" env new \"$ENVIRONMENT_NAME\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --location \"$(az group show --name \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" --query location -o tsv)\" --no-prompt\n  while IFS= read -r key; do\n    value=$(jq -er --arg key \"$key\" '.[$key].value' \"$workspace/foundation.json\")\n    azd --cwd \"$checkout\" env set \"$key\" \"$value\" --environment \"$ENVIRONMENT_NAME\" --no-prompt\n  done < <(jq -r 'keys[]' \"$workspace/foundation.json\")\n  azd --cwd \"$checkout\" env set AZURE_RESOURCE_GROUP \"$RESOURCE_GROUP\" --environment \"$ENVIRONMENT_NAME\" --no-prompt\n  azd --cwd \"$checkout\" env set AZURE_TENANT_ID \"$TENANT_ID\" --environment \"$ENVIRONMENT_NAME\" --no-prompt\n  vault=$(jq -er '.KEY_VAULT_NAME.value' \"$workspace/foundation.json\")\n  cluster=$(jq -er '.AKS_CLUSTER_NAME.value' \"$workspace/foundation.json\")\n  postgres=$(jq -er '.POSTGRES_SERVER_NAME.value' \"$workspace/foundation.json\")\n  azd --cwd \"$checkout\" env set POSTGRES_ADMIN_PASSWORD \\\n    \"akvs://$SUBSCRIPTION_ID/$vault/postgres-admin-password\" --environment \"$ENVIRONMENT_NAME\" --no-prompt\n  azd --cwd \"$checkout\" env set PROVISION_POSTGRES true --environment \"$ENVIRONMENT_NAME\" --no-prompt\n}\n\nportal_prepare_workloads() {\n  local extensions routing\n  extensions=$(az postgres flexible-server parameter show --name azure.extensions --server-name \"$postgres\" \\\n    --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" --query value --output tsv --only-show-errors)\n  extensions=$(jq -nr --arg existing \"$extensions\" '\n    ($existing | split(\",\") | map(gsub(\"^\\\\s+|\\\\s+$\"; \"\") | ascii_downcase) | map(select(length > 0)))\n    + [\"uuid-ossp\", \"vector\"] | unique | join(\",\")')\n  az postgres flexible-server parameter set --name azure.extensions --value \"$extensions\" --server-name \"$postgres\" \\\n    --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" --output none --only-show-errors\n\n  az extension add --name aks-preview --version 19.0.0b26 --allow-preview true --yes --only-show-errors\n  routing=$(az aks show --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --query ingressProfile.webAppRouting.enabled --output tsv --only-show-errors)\n  if [[ \"$routing\" == true ]]; then\n    az aks approuting update --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n      --enable-default-domain --output none --only-show-errors\n  elif [[ -z \"$routing\" || \"$routing\" == false ]]; then\n    az aks approuting enable --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n      --enable-default-domain --nginx None --output none --only-show-errors\n  else\n    printf 'Unexpected application routing state: %s\\n' \"$routing\" >&2\n    return 1\n  fi\n  az aks update --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --enable-app-routing-istio --enable-gateway-api --output none --only-show-errors\n}\n\nportal_wait_access() {\n  local deadline=$((SECONDS + 600)) ready crd\n  az aks get-credentials --name \"$cluster\" --resource-group \"$RESOURCE_GROUP\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --file \"$workspace/kubeconfig\" --format exec --overwrite-existing --only-show-errors\n  export KUBECONFIG=\"$workspace/kubeconfig\"\n  kubelogin convert-kubeconfig --login azurecli --kubeconfig \"$KUBECONFIG\"\n  while true; do\n    ready=true\n    if ! az keyvault secret list --vault-name \"$vault\" --subscription \"$SUBSCRIPTION_ID\" \\\n      --query '[].name' --output json --only-show-errors >\"$workspace/secrets.json\" 2>\"$workspace/access.err\"; then\n      ready=false\n    elif ! kubectl --request-timeout=30s get gatewayclass approuting-istio -o json >\"$workspace/gatewayclass.json\" 2>\"$workspace/access.err\"; then\n      ready=false\n    elif ! jq -e 'any(.status.conditions[]?; .type == \"Accepted\" and .status == \"True\")' \"$workspace/gatewayclass.json\" >/dev/null; then\n      ready=false\n    else\n      for crd in gateways.gateway.networking.k8s.io httproutes.gateway.networking.k8s.io defaultdomaincertificates.approuting.kubernetes.azure.com; do\n        if ! kubectl --request-timeout=30s get crd \"$crd\" -o json >\"$workspace/crd.json\" 2>\"$workspace/access.err\" ||\n          ! jq -e 'any(.status.conditions[]?; .type == \"Established\" and .status == \"True\")' \"$workspace/crd.json\" >/dev/null; then\n          ready=false\n          break\n        fi\n      done\n    fi\n    [[ \"$ready\" != true ]] || return 0\n    if (( SECONDS >= deadline )); then\n      printf '%s\\n' 'Timed out waiting for Key Vault/AKS permissions and managed Gateway CRDs.' >&2\n      cat \"$workspace/access.err\" >&2\n      return 1\n    fi\n    printf '%s\\n' 'Waiting for Key Vault/AKS permissions and managed Gateway CRDs.' >&2\n    sleep 15\n  done\n}\n\nportal_write_outputs() {\n  local url status group\n  kubectl --namespace ethel get configmap azethel-release -o json >\"$workspace/release.json\"\n  url=$(jq -er '.data.url | select(test(\"^https://ethel\\\\.[a-f0-9]{24}\\\\.[a-z0-9]+\\\\.aksapp\\\\.io$\"))' \"$workspace/release.json\")\n  status=$(curl --fail --silent --show-error --proto '=https' --max-time 30 --output /dev/null \\\n    --write-out '%{http_code}' \"$url/readyz\")\n  [[ \"$status\" == 200 ]] || { printf 'Expected HTTP 200 from App readiness, got %s.\\n' \"$status\" >&2; return 1; }\n  group=$(printf '%s' \"$RESOURCE_GROUP\" | jq -sRr @uri)\n  jq -n --arg url \"$url\" --arg passwordUrl \"https://portal.azure.com/#@$TENANT_ID/resource/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$group/providers/Microsoft.KeyVault/vaults/$vault/secrets\" \\\n    '{appUrl:$url, adminUsername:\"ethelapp_admin\", adminPasswordUrl:$passwordUrl}' >\"$AZ_SCRIPTS_OUTPUT_PATH\"\n}\n\nportal_main() {\n  : \"${SUBSCRIPTION_ID:?}\" \"${TENANT_ID:?}\" \"${RESOURCE_GROUP:?}\" \"${ENVIRONMENT_NAME:?}\"\n  : \"${SOURCE_REVISION:?}\" \"${RUNNER_CLIENT_ID:?}\" \"${FOUNDATION_DEPLOYMENT:?}\"\n  : \"${AZD_VERSION:?}\" \"${KUBECTL_VERSION:?}\" \"${AZ_SCRIPTS_OUTPUT_PATH:?}\"\n  [[ \"$SOURCE_REVISION\" =~ ^[a-f0-9]{40}$ ]] || { printf '%s\\n' 'A full source commit is required.' >&2; return 2; }\n\n  workspace=$(mktemp -d)\n  checkout=\"$workspace/source\"\n  trap 'rm -rf -- \"$workspace\"' EXIT\n  stage='installing deployment tools'\n  trap 'printf \"Portal rollout failed while %s. Inspect Azure deployment operations and the ethel release lock before retrying. No rollback was attempted.\\n\" \"$stage\" >&2' ERR\n  export AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_DEV_COLLECT_TELEMETRY=no\n  tdnf install -y git gettext tar gzip openssl coreutils ca-certificates\n  mkdir \"$workspace/bin\" \"$checkout\"\n  curl --fail --silent --show-error --location \\\n    \"https://azuresdkartifacts.z5.web.core.windows.net/azd/standalone/release/$AZD_VERSION/azd-linux-amd64.tar.gz\" \\\n    --output \"$workspace/azd.tar.gz\"\n  tar -xzf \"$workspace/azd.tar.gz\" -C \"$workspace/bin\"\n  mv \"$workspace/bin/azd-linux-amd64\" \"$workspace/bin/azd\"\n  chmod 700 \"$workspace/bin/azd\"\n  export PATH=\"$workspace/bin:$PATH\"\n  az aks install-cli --client-version \"v$KUBECTL_VERSION\" --kubelogin-version v0.2.22 \\\n    --install-location \"$workspace/bin/kubectl\" --kubelogin-install-location \"$workspace/bin/kubelogin\" --only-show-errors\n  stage='fetching the immutable azEthel source'\n  git -C \"$checkout\" init --quiet\n  git -C \"$checkout\" remote add origin https://github.com/faxg/azEthel.git\n  git -C \"$checkout\" fetch --quiet --depth=1 origin \"$SOURCE_REVISION\"\n  git -C \"$checkout\" checkout --quiet --detach FETCH_HEAD\n  [[ \"$(git -C \"$checkout\" rev-parse HEAD)\" == \"$SOURCE_REVISION\" ]]\n\n  stage='importing the provisioned target into private azd state'\n  az account set --subscription \"$SUBSCRIPTION_ID\"\n  azd auth login --managed-identity --client-id \"$RUNNER_CLIENT_ID\" --no-prompt\n  portal_import_environment\n  stage='preparing PostgreSQL extensions and managed HTTPS'\n  portal_prepare_workloads\n  portal_wait_access\n  stage='checking and releasing the pinned workloads'\n  bash \"$checkout/azethel\" deploy --check --no-progress --no-color\n  bash \"$checkout/azethel\" deploy --yes --no-progress --no-color\n  stage='reading the verified release URL'\n  portal_write_outputs\n}\n\nif [[ \"${BASH_SOURCE[0]}\" == \"$0\" ]]; then\n  portal_main \"$@\"\nfi\n",
     "tools": "[variables('$fxv#0').features]",
-    "token": "[uniqueString(resourceGroup().id, parameters('environmentName'))]"
+    "platformSettings": "[variables('$fxv#1').data]",
+    "token": "[uniqueString(resourceGroup().id, parameters('environmentName'))]",
+    "administratorObjectId": "[deployer().objectId]",
+    "runnerLocation": "[variables('platformSettings').DEFAULT_AZURE_LOCATION]",
+    "sourceRevision": "5d55e19254258404473ed2156fba36404a3560c8"
   },
   "resources": [
     {
       "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
       "apiVersion": "2023-01-31",
       "name": "[format('id-portal-{0}', variables('token'))]",
-      "location": "[parameters('runnerLocation')]"
+      "location": "[variables('runnerLocation')]"
     },
     {
       "type": "Microsoft.Authorization/roleAssignments",
@@ -269,7 +227,7 @@
       "type": "Microsoft.Resources/deploymentScripts",
       "apiVersion": "2023-08-01",
       "name": "azethel-portal-prerequisites",
-      "location": "[parameters('runnerLocation')]",
+      "location": "[variables('runnerLocation')]",
       "kind": "AzureCLI",
       "identity": {
         "type": "UserAssigned",
@@ -297,7 +255,7 @@
             "value": "[parameters('environmentName')]"
           }
         ],
-        "scriptContent": "[variables('$fxv#1')]"
+        "scriptContent": "[variables('$fxv#2')]"
       },
       "dependsOn": [
         "[resourceId('Microsoft.Authorization/roleAssignments', guid(resourceGroup().id, resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-portal-{0}', variables('token'))), 'portal-contributor'))]",
@@ -309,7 +267,7 @@
       "type": "Microsoft.Resources/deploymentScripts",
       "apiVersion": "2023-08-01",
       "name": "azethel-portal-rollout",
-      "location": "[parameters('runnerLocation')]",
+      "location": "[variables('runnerLocation')]",
       "kind": "AzureCLI",
       "identity": {
         "type": "UserAssigned",
@@ -350,7 +308,7 @@
           },
           {
             "name": "SOURCE_REVISION",
-            "value": "[parameters('sourceRevision')]"
+            "value": "[variables('sourceRevision')]"
           },
           {
             "name": "AZD_VERSION",
@@ -361,7 +319,7 @@
             "value": "[variables('tools')['ghcr.io/devcontainers/features/kubectl-helm-minikube:1.3.2'].version]"
           }
         ],
-        "scriptContent": "[variables('$fxv#2')]"
+        "scriptContent": "[variables('$fxv#3')]"
       },
       "dependsOn": [
         "[resourceId('Microsoft.Authorization/roleAssignments', guid(resourceGroup().id, resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-portal-{0}', variables('token'))), 'portal-contributor'))]",
@@ -478,25 +436,25 @@
             "value": "[parameters('environmentName')]"
           },
           "location": {
-            "value": "[parameters('location')]"
+            "value": "[parameters('applicationRegion')]"
           },
           "aiLocation": {
-            "value": "[parameters('aiLocation')]"
+            "value": "[parameters('aiRegion')]"
           },
           "kubernetesVersion": {
-            "value": "[parameters('kubernetesVersion')]"
+            "value": "[variables('platformSettings').DEFAULT_AKS_KUBERNETES_VERSION]"
           },
           "clusterAdminPrincipalId": {
-            "value": "[parameters('administratorObjectId')]"
+            "value": "[variables('administratorObjectId')]"
           },
           "postgresVersion": {
-            "value": "[parameters('postgresVersion')]"
+            "value": "[variables('platformSettings').DEFAULT_POSTGRES_VERSION]"
           },
           "postgresSkuName": {
-            "value": "[parameters('postgresSkuName')]"
+            "value": "[variables('platformSettings').DEFAULT_POSTGRES_SKU_NAME]"
           },
           "postgresSkuTier": {
-            "value": "[parameters('postgresSkuTier')]"
+            "value": "[variables('platformSettings').DEFAULT_POSTGRES_SKU_TIER]"
           },
           "provisionPostgres": {
             "value": "true"
@@ -505,34 +463,34 @@
             "value": "[parameters('postgresAdminPassword')]"
           },
           "embeddingDeploymentName": {
-            "value": "[parameters('embeddingDeploymentName')]"
+            "value": "[variables('platformSettings').DEFAULT_AZURE_AI_EMBEDDING_DEPLOYMENT_NAME]"
           },
           "embeddingModelName": {
-            "value": "[parameters('embeddingModelName')]"
+            "value": "[variables('platformSettings').DEFAULT_AZURE_AI_EMBEDDING_MODEL_NAME]"
           },
           "embeddingModelVersion": {
-            "value": "[parameters('embeddingModelVersion')]"
+            "value": "[variables('platformSettings').DEFAULT_AZURE_AI_EMBEDDING_MODEL_VERSION]"
           },
           "embeddingSkuName": {
-            "value": "[parameters('embeddingSkuName')]"
+            "value": "[variables('platformSettings').DEFAULT_AZURE_AI_EMBEDDING_SKU_NAME]"
           },
           "embeddingCapacity": {
-            "value": "[parameters('embeddingCapacity')]"
+            "value": "[int(variables('platformSettings').DEFAULT_AZURE_AI_EMBEDDING_CAPACITY)]"
           },
           "inferenceDeploymentName": {
-            "value": "[parameters('inferenceDeploymentName')]"
+            "value": "[variables('platformSettings').DEFAULT_AZURE_AI_INFERENCE_DEPLOYMENT_NAME]"
           },
           "inferenceModelName": {
-            "value": "[parameters('inferenceModelName')]"
+            "value": "[variables('platformSettings').DEFAULT_AZURE_AI_INFERENCE_MODEL_NAME]"
           },
           "inferenceModelVersion": {
-            "value": "[parameters('inferenceModelVersion')]"
+            "value": "[variables('platformSettings').DEFAULT_AZURE_AI_INFERENCE_MODEL_VERSION]"
           },
           "inferenceSkuName": {
-            "value": "[parameters('inferenceSkuName')]"
+            "value": "[variables('platformSettings').DEFAULT_AZURE_AI_INFERENCE_SKU_NAME]"
           },
           "inferenceCapacity": {
-            "value": "[parameters('inferenceCapacity')]"
+            "value": "[int(variables('platformSettings').DEFAULT_AZURE_AI_INFERENCE_CAPACITY)]"
           }
         },
         "template": {
@@ -2356,7 +2314,7 @@
             "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-portal-{0}', variables('token'))), '2023-01-31').principalId]"
           },
           "administratorObjectId": {
-            "value": "[parameters('administratorObjectId')]"
+            "value": "[variables('administratorObjectId')]"
           },
           "clusterName": {
             "value": "[reference(resourceId('Microsoft.Resources/deployments', 'portal-foundation'), '2025-04-01').outputs.AKS_CLUSTER_NAME.value]"

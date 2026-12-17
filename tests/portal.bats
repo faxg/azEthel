@@ -12,8 +12,6 @@ setup() {
     (.parameters.postgresAdminPassword | has("defaultValue") | not) and
     (.parameters.deploymentConsent | has("defaultValue") | not) and
     .parameters.deploymentConsent.allowedValues == ["I agree"] and
-    (.parameters.sourceRevision.defaultValue | test("^[a-f0-9]{40}$")) and
-    .parameters.sourceRevision.allowedValues == [.parameters.sourceRevision.defaultValue] and
     ([.outputs.APP_URL, .outputs.ADMIN_USERNAME, .outputs.ADMIN_PASSWORD_URL] |
       all(.value | contains("azethel-portal-rollout"))) and
     ([.. | objects | select(.type? == "Microsoft.Resources/deploymentScripts")] |
@@ -24,14 +22,52 @@ setup() {
   [ "$status" -eq 0 ]
 }
 
+@test "Portal asks for the target and credential before consent, without internal settings" {
+  run jq -e '(.parameters | keys_unsorted) == [
+    "environmentName", "applicationRegion", "aiRegion", "postgresAdminPassword",
+    "rolloutId", "deploymentConsent"
+  ]' "$REPO_ROOT/infra/portal/azuredeploy.json"
+  [ "$status" -eq 0 ]
+}
+
+@test "Portal displays the GitLab pins from the exact azEthel revision used for rollout" {
+  local revision manifest template="$REPO_ROOT/infra/portal/azuredeploy.json"
+  revision=$(jq -er '.variables.sourceRevision | select(test("^[a-f0-9]{40}$"))' "$template")
+  manifest=$(git -C "$REPO_ROOT" show "$revision:config/sources.json")
+  run jq -e --argjson manifest "$manifest" '
+    .metadata.workloadSources == ($manifest | map({name, url, ref, commit})) and
+    (.parameters.deploymentConsent.metadata.description as $consent |
+      all($manifest[]; (.ref | ltrimstr("refs/tags/")) as $tag | $consent | contains($tag))) and
+    ([.resources[] | select(.name == "azethel-portal-rollout") |
+      .properties.environmentVariables[] | select(.name == "SOURCE_REVISION") | .value] ==
+      ["[variables('\''sourceRevision'\'')]"])
+  ' "$template"
+  [ "$status" -eq 0 ]
+}
+
+@test "Portal grants administrator access to the deployer without an editable object ID" {
+  run jq -e '
+    (.parameters | has("administratorObjectId") | not) and
+    .variables.administratorObjectId == "[deployer().objectId]" and
+    ([.resources[] | select(.name == "portal-foundation") | .properties.parameters.clusterAdminPrincipalId.value] ==
+      ["[variables('\''administratorObjectId'\'')]"]) and
+    ([.resources[] | select(.name == "portal-workload-access") | .properties.parameters.administratorObjectId.value] ==
+      ["[variables('\''administratorObjectId'\'')]"])
+  ' "$REPO_ROOT/infra/portal/azuredeploy.json"
+  [ "$status" -eq 0 ]
+}
+
 @test "Portal generation embeds current runners and enforces the shared region policy" {
   run jq -e --rawfile prerequisite "$REPO_ROOT/scripts/portal-prerequisites.sh" \
     --rawfile rollout "$REPO_ROOT/scripts/portal-deploy.sh" \
+    --slurpfile settings "$REPO_ROOT/config/settings.json" \
     --rawfile regions "$REPO_ROOT/config/eu-data-boundary-regions.txt" '
       ($regions | split("\n") | map(gsub("\r$"; "")) |
         map(select(length > 0 and (startswith("#") | not)))) as $regions |
-      .parameters.location.allowedValues == $regions and
-      .parameters.aiLocation.allowedValues == $regions and
+      .parameters.applicationRegion.allowedValues == $regions and
+      .parameters.aiRegion.allowedValues == $regions and
+      .parameters.applicationRegion.defaultValue == $settings[0].data.DEFAULT_AZURE_LOCATION and
+      .parameters.aiRegion.defaultValue == $settings[0].data.DEFAULT_AZURE_AI_LOCATION and
       (.variables | [.[] | select(. == $prerequisite or . == $rollout)] |
         sort == ([$prerequisite, $rollout] | sort)) and
       ([.parameters[].defaultValue? | strings] | all(startswith("[variables(") | not))

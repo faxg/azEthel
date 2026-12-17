@@ -1,30 +1,18 @@
 targetScope = 'resourceGroup'
 
 var tools = loadJsonContent('../../.devcontainer/devcontainer.json').features
-
-@description('Required consent: this bills Azure infrastructure, ACR builds and model checks, registers providers and the subscription-wide AKS DefaultDomainPreview, and exposes EthelApp over public HTTPS. Dev/test only; review source licenses.')
-@allowed([
-  'I agree'
-])
-param deploymentConsent string
+var platformSettings = loadJsonContent('../../config/settings.json').data
 
 @description('Short environment name, using lowercase letters, digits and hyphens; start with a letter.')
 @minLength(1)
 @maxLength(20)
 param environmentName string = 'ethel'
 
-@description('Application/data region. Service availability and quota must be checked separately.')
-@metadata({ sharedDefault: 'DEFAULT_AZURE_LOCATION' })
-param location string
+@description('Region for the application and its data, including PostgreSQL. Separate from the resource group metadata location in Project details.')
+param applicationRegion string
 
-@description('Independent Foundry/model region. Verify model availability and quota before deploying.')
-@metadata({ sharedDefault: 'DEFAULT_AZURE_AI_LOCATION' })
-param aiLocation string
-
-@description('Your Entra user object ID (not application/client ID). Grants AKS administration and Key Vault secret read access, including the generated App password.')
-@minLength(36)
-@maxLength(36)
-param administratorObjectId string
+@description('Region for Foundry and the model deployments. Verify model availability and quota separately from the application region.')
+param aiRegion string
 
 @description('PostgreSQL administrator password: 12-128 characters, with upper/lowercase letters, digits and symbols. Use the SAME password when retrying this environment. This is NOT the App login password.')
 @secure()
@@ -32,56 +20,20 @@ param administratorObjectId string
 @maxLength(128)
 param postgresAdminPassword string
 
-@description('Supported AKS version for the selected region.')
-@metadata({ sharedDefault: 'DEFAULT_AKS_KUBERNETES_VERSION' })
-param kubernetesVersion string
-
-@metadata({ sharedDefault: 'DEFAULT_POSTGRES_VERSION' })
-param postgresVersion string
-@metadata({ sharedDefault: 'DEFAULT_POSTGRES_SKU_NAME' })
-param postgresSkuName string
-@allowed([
-  'Burstable'
-  'GeneralPurpose'
-  'MemoryOptimized'
-])
-@metadata({ sharedDefault: 'DEFAULT_POSTGRES_SKU_TIER' })
-param postgresSkuTier string
-
-@metadata({ sharedDefault: 'DEFAULT_AZURE_AI_EMBEDDING_DEPLOYMENT_NAME' })
-param embeddingDeploymentName string
-@metadata({ sharedDefault: 'DEFAULT_AZURE_AI_EMBEDDING_MODEL_NAME' })
-param embeddingModelName string
-@metadata({ sharedDefault: 'DEFAULT_AZURE_AI_EMBEDDING_MODEL_VERSION' })
-param embeddingModelVersion string
-@metadata({ sharedDefault: 'DEFAULT_AZURE_AI_EMBEDDING_SKU_NAME' })
-param embeddingSkuName string
-@minValue(1)
-@metadata({ sharedDefault: 'DEFAULT_AZURE_AI_EMBEDDING_CAPACITY' })
-param embeddingCapacity int
-@metadata({ sharedDefault: 'DEFAULT_AZURE_AI_INFERENCE_DEPLOYMENT_NAME' })
-param inferenceDeploymentName string
-@metadata({ sharedDefault: 'DEFAULT_AZURE_AI_INFERENCE_MODEL_NAME' })
-param inferenceModelName string
-@metadata({ sharedDefault: 'DEFAULT_AZURE_AI_INFERENCE_MODEL_VERSION' })
-param inferenceModelVersion string
-@metadata({ sharedDefault: 'DEFAULT_AZURE_AI_INFERENCE_SKU_NAME' })
-param inferenceSkuName string
-@minValue(1)
-@metadata({ sharedDefault: 'DEFAULT_AZURE_AI_INFERENCE_CAPACITY' })
-param inferenceCapacity int
-
-@description('Immutable azEthel source commit. Filled and restricted by scripts/build-portal.sh; never use a branch or tag.')
-param sourceRevision string
-
-@description('Change only after inspecting a failed rollout and its release lock, or when deliberately repeating a release. Unchanged successful scripts are not rerun.')
+@description('Leave as initial for a new deployment. Change only after inspecting a failed rollout and its release lock, or when deliberately repeating a release.')
 param rolloutId string = 'initial'
 
-@description('Region for the temporary deployment-script containers; must support Azure Container Instances.')
-@metadata({ sharedDefault: 'DEFAULT_AZURE_LOCATION' })
-param runnerLocation string
+@description('Dev/test only. Creates billable resources, builds images, calls models, registers providers and the subscription-wide AKS DefaultDomainPreview, and exposes EthelApp over public HTTPS. Review source licenses.')
+@allowed([
+  'I agree'
+])
+param deploymentConsent string
 
 var token = uniqueString(resourceGroup().id, environmentName)
+var administratorObjectId = deployer().objectId
+var runnerLocation = platformSettings.DEFAULT_AZURE_LOCATION
+// The generator embeds the immutable azEthel commit; it isn't a form input.
+var sourceRevision = ''
 
 resource runnerIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: 'id-portal-${token}'
@@ -142,25 +94,25 @@ module foundation '../main.bicep' = {
   ]
   params: {
     environmentName: environmentName
-    location: location
-    aiLocation: aiLocation
-    kubernetesVersion: kubernetesVersion
+    location: applicationRegion
+    aiLocation: aiRegion
+    kubernetesVersion: platformSettings.DEFAULT_AKS_KUBERNETES_VERSION
     clusterAdminPrincipalId: administratorObjectId
-    postgresVersion: postgresVersion
-    postgresSkuName: postgresSkuName
-    postgresSkuTier: postgresSkuTier
+    postgresVersion: platformSettings.DEFAULT_POSTGRES_VERSION
+    postgresSkuName: platformSettings.DEFAULT_POSTGRES_SKU_NAME
+    postgresSkuTier: platformSettings.DEFAULT_POSTGRES_SKU_TIER
     provisionPostgres: 'true'
     postgresAdminPassword: postgresAdminPassword
-    embeddingDeploymentName: embeddingDeploymentName
-    embeddingModelName: embeddingModelName
-    embeddingModelVersion: embeddingModelVersion
-    embeddingSkuName: embeddingSkuName
-    embeddingCapacity: embeddingCapacity
-    inferenceDeploymentName: inferenceDeploymentName
-    inferenceModelName: inferenceModelName
-    inferenceModelVersion: inferenceModelVersion
-    inferenceSkuName: inferenceSkuName
-    inferenceCapacity: inferenceCapacity
+    embeddingDeploymentName: platformSettings.DEFAULT_AZURE_AI_EMBEDDING_DEPLOYMENT_NAME
+    embeddingModelName: platformSettings.DEFAULT_AZURE_AI_EMBEDDING_MODEL_NAME
+    embeddingModelVersion: platformSettings.DEFAULT_AZURE_AI_EMBEDDING_MODEL_VERSION
+    embeddingSkuName: platformSettings.DEFAULT_AZURE_AI_EMBEDDING_SKU_NAME
+    embeddingCapacity: int(platformSettings.DEFAULT_AZURE_AI_EMBEDDING_CAPACITY)
+    inferenceDeploymentName: platformSettings.DEFAULT_AZURE_AI_INFERENCE_DEPLOYMENT_NAME
+    inferenceModelName: platformSettings.DEFAULT_AZURE_AI_INFERENCE_MODEL_NAME
+    inferenceModelVersion: platformSettings.DEFAULT_AZURE_AI_INFERENCE_MODEL_VERSION
+    inferenceSkuName: platformSettings.DEFAULT_AZURE_AI_INFERENCE_SKU_NAME
+    inferenceCapacity: int(platformSettings.DEFAULT_AZURE_AI_INFERENCE_CAPACITY)
   }
 }
 

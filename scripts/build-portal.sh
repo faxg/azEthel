@@ -10,25 +10,25 @@ mode=${1:-build}
 temporary=$(mktemp)
 trap 'rm -f -- "$temporary"' EXIT
 if [[ "$mode" == --check ]]; then
-  revision=$(jq -er '.parameters.sourceRevision.defaultValue | select(test("^[a-f0-9]{40}$"))' "$destination")
+  revision=$(jq -er '.variables.sourceRevision | strings | select(test("^[a-f0-9]{40}$"))' "$destination")
 else
   revision=$(git -C "$root" rev-parse HEAD)
 fi
+sources=$(git -C "$root" show "$revision:config/sources.json" | jq -ce 'map({name, url, ref, commit})')
 az bicep build --file "$root/infra/portal/main.bicep" --stdout |
-  jq --arg revision "$revision" --rawfile regions "$root/config/eu-data-boundary-regions.txt" \
+  jq --arg revision "$revision" --argjson sources "$sources" \
+    --rawfile regions "$root/config/eu-data-boundary-regions.txt" \
     --slurpfile settings "$root/config/settings.json" '
     ($regions | split("\n") | map(gsub("\r$"; "")) | map(select(length > 0 and (startswith("#") | not)))) as $regions |
-    .parameters |= with_entries(
-      if .value.metadata.sharedDefault? then
-        .value.defaultValue = ($settings[0].data[.value.metadata.sharedDefault] // error("Missing shared default")) |
-        (if .value.type == "int" then .value.defaultValue |= tonumber else . end) |
-        del(.value.metadata.sharedDefault)
-      else . end
-    ) |
-    .parameters.location.allowedValues = $regions |
-    .parameters.aiLocation.allowedValues = $regions |
-    .parameters.sourceRevision.defaultValue = $revision |
-    .parameters.sourceRevision.allowedValues = [$revision]
+    def regionDefaults($region):
+      if ($regions | index($region)) != null then {defaultValue: $region, allowedValues: $regions}
+      else error("Portal region default is outside the shared region policy: \($region)") end;
+    .parameters.applicationRegion += regionDefaults($settings[0].data.DEFAULT_AZURE_LOCATION) |
+    .parameters.aiRegion += regionDefaults($settings[0].data.DEFAULT_AZURE_AI_LOCATION) |
+    .variables.sourceRevision = $revision |
+    .metadata.workloadSources = $sources |
+    .parameters.deploymentConsent.metadata.description +=
+      (" Pinned GitLab tags: " + ($sources | map(.ref | ltrimstr("refs/tags/")) | join(", ")) + ".")
   ' >"$temporary"
 if [[ "$mode" == --check ]]; then
   cmp --silent "$temporary" "$destination" || {

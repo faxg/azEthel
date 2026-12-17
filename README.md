@@ -65,6 +65,11 @@ public repository. It opens a settings form, then provisions the foundation
 **and deploys the workloads** without a local CLI. This is billable and requires
 subscription-level permissions and explicit consent to the AKS managed-domain
 preview. Review [Portal deployment](docs/portal-deployment.md) before deploying.
+The form asks for your target, application and AI regions, PostgreSQL password,
+and deployment consent. It uses shared infrastructure defaults and the
+[reviewed GitLab source pins](config/sources.json), not user-supplied repos or tags.
+Sign in to Azure as the Entra user who should administer the deployment and
+retrieve the App password. No administrator object ID needs to be entered.
 After success, open the deployment's `APP_URL` output and sign in as
 `ethelapp_admin`; `ADMIN_PASSWORD_URL` opens its generated password in Key Vault.
 Select `ethelapp-admin-password`, its current version, then **Show Secret Value**.

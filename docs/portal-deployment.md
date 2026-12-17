@@ -24,31 +24,47 @@
   application region, AI region and temporary runner region.
 - Use a subscription **Owner**, or equivalent permissions to create resources,
   role definitions and role assignments at subscription scope. Contributor
-  alone is insufficient. Supply your Entra **user object ID** from Microsoft
-  Entra ID, not your tenant ID or an application/client ID.
+  alone is insufficient. Sign in as the Microsoft Entra user who should
+  administer the deployment. Azure Resource Manager uses that user's object ID
+  for the administrator grants; there is no object ID field to fill in.
 - Review service availability, regional AKS/VM/PostgreSQL and model quotas,
   organizational policy, and the [pinned-source licensing](workload-runbook.md#prerequisites).
   There is no automatic quota increase, SKU substitution, alternate model,
   customer-domain fallback or insecure HTTP fallback.
-- Explicitly select `I agree` for deployment consent. This registers providers
-  and the subscription-wide `DefaultDomainPreview` feature, creates billable
-  infrastructure, builds images, calls models, and exposes App over public
-  HTTPS. Preview terms apply; this is a dev/test demonstrator, not production.
-  The feature remains registered after resource-group deletion.
-- Choose application and AI regions independently. Defaults and sizing come
-  from [shared settings](../config/settings.json). The generated form restricts
-  both regions to the repository's [region policy](../config/eu-data-boundary-regions.txt);
-  this does not prove service availability. The runner needs an Azure Container
-  Instances region; its default is Sweden Central.
-- Enter a strong PostgreSQL administrator password in the secure field and
-  retain it for retries. It is not the App password and is never an output.
-  Azure enforces PostgreSQL password complexity. The App password is randomly
-  generated on its first rollout and stored in Key Vault.
+
+## Fill in the form
+
+1. **Target:** Select your subscription and dedicated resource group. Choose
+   an **Environment Name** (`ethel` by default).
+2. **Regions:** Pick an **Application Region** for the application and its data
+   and an independent **AI Region** for Foundry and the models. Both default to
+   Sweden Central. The [region policy](../config/eu-data-boundary-regions.txt)
+   limits the lists but does not guarantee availability or quota.
+3. **Credential:** Enter a strong **Postgres Admin Password** and retain it
+   for retries. Azure enforces PostgreSQL password complexity. This password
+   is separate from the generated App password and is never an output.
+4. **Recovery only:** Leave **Rollout Id** at `initial` for a new deployment.
+   Change it only as described in [recovery](#identity-persistence-and-recovery).
+5. **Review and consent:** Review the pinned GitLab tags in the **Deployment
+   Consent** help text. Select `I agree` only if you accept the costs,
+   public HTTPS exposure, provider registrations and the subscription-wide
+   AKS `DefaultDomainPreview` registration. Preview terms apply; this is a
+   dev/test deployment. Resource-group deletion does not undo registration.
+
+The Portal uses [shared AKS, PostgreSQL, model and sizing defaults](../config/settings.json).
+The temporary runner uses the default application region (Sweden Central)
+regardless of your region choices. Use the [CLI](../README.md#deploy-with-the-cli)
+if you need different platform settings.
+
+EthelApp and EthelFlow are built from the reviewed [GitLab repositories, tags
+and commits](../config/sources.json), not form inputs. The exact source list
+for this Portal release is in `metadata.workloadSources` in the
+[generated template](../infra/portal/azuredeploy.json). The shared CLI verifies
+that each tag resolves to its pinned commit before building images.
 
 ## Deploy and sign in
 
-1. Use the README button. Select your subscription and dedicated resource
-   group, review all parameters, and confirm **Review + create / Create**.
+1. Use the README button, fill in the form, and confirm **Review + create / Create**.
    Infrastructure, preview registration and image builds can take a long time.
    No local checkout, Docker daemon, GitHub token or service-principal password
    is needed; the repository and pinned upstream sources must be public.
@@ -65,10 +81,10 @@
    | `KEY_VAULT_NAME` | Locate credentials if a Portal navigation link changes |
    | `REGISTRATION_ROLE_*_ID` | Subscription-scoped registration role/assignment cleanup |
 
-   Your supplied Entra user gets vault secret-read access; other users need
-   their own authorization. Never paste passwords into issues or deployment
-   logs. PostgreSQL and model API credentials are stored in the same vault;
-   no secret values are deployment outputs.
+   The Entra user who started the deployment gets vault secret-read access;
+   other users need their own authorization. Never paste passwords into issues
+   or deployment logs. PostgreSQL and model API credentials are stored in the
+   same vault; no secret values are deployment outputs.
 4. Complete the [browser acceptance checklist](workload-runbook.md#acceptance).
    `/readyz` and offline tests do not establish login, chat, document retrieval,
    attachments, OCR, throughput or repeat-rollout acceptance.
@@ -94,7 +110,8 @@ On failure, stop and inspect the failing operation. Resources, ACR builds,
 database changes and preview registration are **not rolled back**. Follow the
 [release-lock recovery procedure](workload-runbook.md#recovery); never blindly
 remove locks or rerun infrastructure to repair an application failure.
-Retry with the **same** group, environment, settings and PostgreSQL password.
+Retry as the **same** Entra user, with the same group, environment, settings
+and PostgreSQL password.
 Changing `rolloutId` deliberately reruns the deployment scripts; leave it
 unchanged to avoid repeating an already successful rollout. Reusing the same
 App vault secret does not rotate the App password or erase data.
@@ -107,9 +124,9 @@ Save `POSTGRES_ADMIN_PASSWORD` as
 `akvs://<subscription>/<vault>/postgres-admin-password` and
 `ETHELAPP_ADMIN_PASSWORD` as
 `akvs://<subscription>/<vault>/ethelapp-admin-password`, never plaintext.
-Before using `provision`, also restore the original selected regions, versions,
-model settings and `PROVISION_POSTGRES=true`; CLI defaults are not a record
-of customized Portal settings. Run `deploy --check` before a separate,
+Before using `provision`, also restore the original selected regions, the
+platform defaults used by that Portal deployment, and `PROVISION_POSTGRES=true`.
+Current CLI defaults may have changed. Run `deploy --check` before a separate,
 confirmed workload change.
 
 Deleting the **entire resource group** is destructive and removes the app and
@@ -131,9 +148,9 @@ Soft-deleted Key Vaults and external backups have their own retention behavior.
 The entry point is [main.bicep](../infra/portal/main.bicep); it wraps the
 existing foundation modules. [build-portal.sh](../scripts/build-portal.sh)
 compiles and inlines those modules and both runner scripts into
-[azuredeploy.json](../infra/portal/azuredeploy.json), then materializes parameters'
-`sharedDefault` metadata from the shared settings, adds the shared region
-allowlist and an immutable azEthel source revision. Use the generated JSON
+[azuredeploy.json](../infra/portal/azuredeploy.json), then adds the shared
+region defaults and allowlist, the immutable azEthel source revision, and the
+GitLab pins from that revision for review. Use the generated JSON
 entry point, not the wrapper Bicep directly. Do not hand-edit generated
 JSON or replace the pinned revision with a branch/tag. Commit runtime changes
 first, then regenerate so the fetched CLI source includes those changes.
