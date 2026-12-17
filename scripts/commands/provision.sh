@@ -766,12 +766,14 @@ provision_verify_managed_aks() {
     --subscription "$subscription" --output json --only-show-errors
   jq -e '
     (.ingressProfile.gatewayApi // .ingressProfile.gatewayAPI) as $gateway |
+    (.ingressProfile.webAppRouting.gatewayApiImplementations //
+      .ingressProfile.webAppRouting.gatewayAPIImplementations) as $implementations |
     ((.provisioningState // .properties.provisioningState) == "Succeeded") and
     $gateway.installation == "Standard" and
     .ingressProfile.webAppRouting.enabled == true and
     .ingressProfile.webAppRouting.defaultDomain.enabled == true and
     .ingressProfile.webAppRouting.nginx.defaultIngressControllerType == "None" and
-    .ingressProfile.webAppRouting.gatewayAPIImplementations.appRoutingIstio.mode == "Enabled"
+    $implementations.appRoutingIstio.mode == "Enabled"
   ' "$work/provision.out" >/dev/null ||
     die 1 "AKS did not confirm the requested managed HTTPS, Gateway API and Istio application-routing configuration."
 }

@@ -171,11 +171,18 @@ case "$*" in
     done ;;
   'aks show '*)
     [[ "${FAIL_AKS_INGRESS_READ:-}" != true ]] || exit 7
-    jq -n '{properties:{provisioningState:"Succeeded"},
+    jq -n --arg style "${AKS_INGRESS_STYLE:-cli}" --arg mode "${AKS_ISTIO_MODE:-Enabled}" '
+      {properties:{provisioningState:"Succeeded"},
       ingressProfile:{gatewayApi:{installation:"Standard"},
         webAppRouting:{enabled:true,defaultDomain:{enabled:true},
           nginx:{defaultIngressControllerType:"None"},
-          gatewayAPIImplementations:{appRoutingIstio:{mode:"Enabled"}}}}}' ;;
+          gatewayApiImplementations:{appRoutingIstio:{mode:$mode}}}}} |
+      if $style == "arm" then
+        .ingressProfile.gatewayAPI = .ingressProfile.gatewayApi |
+        del(.ingressProfile.gatewayApi) |
+        .ingressProfile.webAppRouting.gatewayAPIImplementations = .ingressProfile.webAppRouting.gatewayApiImplementations |
+        del(.ingressProfile.webAppRouting.gatewayApiImplementations)
+      else . end' ;;
   'rest '*) printf '{"value":[{"actions":["*"],"notActions":[]}]}\n' ;;
   'group show '*)
     if [[ "${GROUP_SHOW_NOT_FOUND:-}" == true ]]; then
@@ -1603,6 +1610,19 @@ STUB
   [ "$status" -eq 0 ]
   [ "$(grep -c '^az postgres flexible-server parameter set ' "$TOOL_LOG" || true)" -eq 0 ]
   [ "$(grep -c '^az feature register ' "$TOOL_LOG" || true)" -eq 0 ]
+}
+
+@test "AKS ingress verification accepts ARM casing but rejects a disabled Istio implementation" {
+  export AKS_INGRESS_STYLE=arm
+  run "$CLI" provision --yes --no-progress --skip-postgres
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Infrastructure provisioning completed.'* ]]
+
+  export AKS_INGRESS_STYLE=cli AKS_ISTIO_MODE=Disabled
+  run "$CLI" provision --yes --no-progress --skip-postgres
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'AKS did not confirm the requested managed HTTPS, Gateway API and Istio application-routing configuration.'* ]]
+  [[ "$output" != *'Infrastructure provisioning completed.'* ]]
 }
 
 @test "Foundry User role is granted by default and can be skipped for an environment" {
