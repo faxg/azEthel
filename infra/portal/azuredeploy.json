@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "17254612077858727933"
+      "templateHash": "7207680195082747094"
     },
     "workloadSources": [
       {
@@ -162,8 +162,8 @@
         "DEFAULT_AZURE_AI_LOCATION": "swedencentral",
         "DEFAULT_AKS_KUBERNETES_VERSION": "1.36",
         "DEFAULT_POSTGRES_VERSION": "16",
-        "DEFAULT_POSTGRES_SKU_NAME": "Standard_D2s_v3",
-        "DEFAULT_POSTGRES_SKU_TIER": "GeneralPurpose",
+        "DEFAULT_POSTGRES_SKU_NAME": "Standard_B2s",
+        "DEFAULT_POSTGRES_SKU_TIER": "Burstable",
         "DEFAULT_AZURE_AI_MODE": "managed",
         "DEFAULT_AZURE_AI_ACTIVE_KEY": "key1",
         "DEFAULT_AZURE_AI_EMBEDDING_DEPLOYMENT_NAME": "ethel-embedding",
@@ -185,13 +185,13 @@
         "STORAGE_SKU_NAME": "Standard_LRS",
         "STORAGE_ACCESS_TIER": "Hot",
         "LOG_ANALYTICS_SKU_NAME": "PerGB2018",
-        "APP_NODE_VM_SKU": "Standard_D4als_v6",
-        "APP_NODE_VCPUS": "4",
-        "APP_NODE_RETAIL_PRODUCT": "Virtual Machines Dalsv6 Series",
-        "APP_NODE_RETAIL_METER": "D4als v6",
+        "APP_NODE_VM_SKU": "Standard_D2as_v6",
+        "APP_NODE_VCPUS": "2",
+        "APP_NODE_RETAIL_PRODUCT": "Virtual Machines Dasv6 Series",
+        "APP_NODE_RETAIL_METER": "D2as v6",
         "APP_NODE_REPLICAS": "1",
         "APP_NODE_MAX_NODES": "2",
-        "POSTGRES_STORAGE_GB": "128"
+        "POSTGRES_STORAGE_GB": "32"
       }
     },
     "$fxv#2": "#!/usr/bin/env bash\nset -Eeuo pipefail\n\n[[ \"${DEPLOYMENT_CONSENT:-}\" == 'I agree' ]] || {\n  printf '%s\\n' 'Explicit consent to costs, public HTTPS and subscription preview registration is required.' >&2\n  exit 2\n}\n[[ \"${ENVIRONMENT_NAME:-}\" =~ ^[a-z][a-z0-9-]{0,19}$ ]] || {\n  printf '%s\\n' 'Environment name must start with a lowercase letter and contain only lowercase letters, digits and hyphens (at most 20 characters).' >&2\n  exit 2\n}\n: \"${SUBSCRIPTION_ID:?}\"\n\nstage='registering Azure prerequisites'\ntrap 'printf \"Portal prerequisite failure while %s. Inspect deployment-script logs; no rollback was attempted.\\n\" \"$stage\" >&2' ERR\naz account set --subscription \"$SUBSCRIPTION_ID\"\n\naccess_error=$(mktemp)\ntrap 'rm -f -- \"$access_error\"' EXIT\ndeadline=$((SECONDS + 600))\nuntil az provider show --namespace Microsoft.ContainerService --subscription \"$SUBSCRIPTION_ID\" \\\n  --query namespace --output tsv --only-show-errors >/dev/null 2>\"$access_error\"; do\n  if ! grep -Eq 'AuthorizationFailed|Forbidden' \"$access_error\" || (( SECONDS >= deadline )); then\n    cat \"$access_error\" >&2\n    printf '%s\\n' 'Cannot verify subscription registration access for the Portal identity.' >&2\n    exit 1\n  fi\n  printf '%s\\n' 'Waiting for the subscription registration role to propagate.' >&2\n  sleep 15\ndone\n\n# Include the foundation providers and the deployment-script container provider.\nproviders=(\n  Microsoft.Authorization Microsoft.Compute Microsoft.ContainerRegistry\n  Microsoft.ContainerService Microsoft.CognitiveServices Microsoft.DBforPostgreSQL\n  Microsoft.Insights Microsoft.KeyVault Microsoft.ManagedIdentity Microsoft.Network\n  Microsoft.OperationalInsights Microsoft.PolicyInsights Microsoft.Storage\n  Microsoft.ContainerInstance\n)\nfor provider in \"${providers[@]}\"; do\n  state=$(az provider show --namespace \"$provider\" --subscription \"$SUBSCRIPTION_ID\" \\\n    --query registrationState --output tsv --only-show-errors)\n  case \"$state\" in\n    Registered) ;;\n    Registering|NotRegistered|Unregistered)\n      az provider register --namespace \"$provider\" --subscription \"$SUBSCRIPTION_ID\" --wait --output none --only-show-errors ;;\n    *)\n      printf 'Unexpected registration state for %s: %s\\n' \"$provider\" \"$state\" >&2\n      exit 1 ;;\n  esac\ndone\n\nstage='registering the subscription-wide AKS managed-domain preview'\naz feature register --namespace Microsoft.ContainerService --name DefaultDomainPreview \\\n  --subscription \"$SUBSCRIPTION_ID\" --output none --only-show-errors\ndeadline=$((SECONDS + 1800))\nwhile true; do\n  state=$(az feature show --namespace Microsoft.ContainerService --name DefaultDomainPreview \\\n    --subscription \"$SUBSCRIPTION_ID\" --query properties.state --output tsv --only-show-errors)\n  case \"$state\" in\n    Registered) break ;;\n    Registering|Pending)\n      (( SECONDS < deadline )) || {\n        printf '%s\\n' 'Timed out waiting for DefaultDomainPreview registration. Inspect the subscription feature before retrying.' >&2\n        exit 1\n      }\n      sleep 15 ;;\n    *)\n      printf 'Unexpected DefaultDomainPreview registration state: %s\\n' \"$state\" >&2\n      exit 1 ;;\n  esac\ndone\naz provider register --namespace Microsoft.ContainerService --subscription \"$SUBSCRIPTION_ID\" \\\n  --wait --output none --only-show-errors\nprintf '%s\\n' 'Azure providers and managed-domain preview are registered.'\n",
@@ -201,7 +201,7 @@
     "token": "[uniqueString(resourceGroup().id, parameters('environmentName'))]",
     "administratorObjectId": "[deployer().objectId]",
     "runnerLocation": "[variables('platformSettings').DEFAULT_AZURE_LOCATION]",
-    "sourceRevision": "5d55e19254258404473ed2156fba36404a3560c8"
+    "sourceRevision": "7831cd6d3bfe3e194adf42daaad749f57c2608a0"
   },
   "resources": [
     {
@@ -500,7 +500,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.49.2.45890",
-              "templateHash": "17591969552377447571"
+              "templateHash": "11084726752022738763"
             }
           },
           "parameters": {
@@ -869,7 +869,7 @@
                     "_generator": {
                       "name": "bicep",
                       "version": "0.49.2.45890",
-                      "templateHash": "3214477614767208025"
+                      "templateHash": "10991636065383928189"
                     }
                   },
                   "parameters": {
@@ -908,8 +908,8 @@
                         "DEFAULT_AZURE_AI_LOCATION": "swedencentral",
                         "DEFAULT_AKS_KUBERNETES_VERSION": "1.36",
                         "DEFAULT_POSTGRES_VERSION": "16",
-                        "DEFAULT_POSTGRES_SKU_NAME": "Standard_D2s_v3",
-                        "DEFAULT_POSTGRES_SKU_TIER": "GeneralPurpose",
+                        "DEFAULT_POSTGRES_SKU_NAME": "Standard_B2s",
+                        "DEFAULT_POSTGRES_SKU_TIER": "Burstable",
                         "DEFAULT_AZURE_AI_MODE": "managed",
                         "DEFAULT_AZURE_AI_ACTIVE_KEY": "key1",
                         "DEFAULT_AZURE_AI_EMBEDDING_DEPLOYMENT_NAME": "ethel-embedding",
@@ -931,13 +931,13 @@
                         "STORAGE_SKU_NAME": "Standard_LRS",
                         "STORAGE_ACCESS_TIER": "Hot",
                         "LOG_ANALYTICS_SKU_NAME": "PerGB2018",
-                        "APP_NODE_VM_SKU": "Standard_D4als_v6",
-                        "APP_NODE_VCPUS": "4",
-                        "APP_NODE_RETAIL_PRODUCT": "Virtual Machines Dalsv6 Series",
-                        "APP_NODE_RETAIL_METER": "D4als v6",
+                        "APP_NODE_VM_SKU": "Standard_D2as_v6",
+                        "APP_NODE_VCPUS": "2",
+                        "APP_NODE_RETAIL_PRODUCT": "Virtual Machines Dasv6 Series",
+                        "APP_NODE_RETAIL_METER": "D2as v6",
                         "APP_NODE_REPLICAS": "1",
                         "APP_NODE_MAX_NODES": "2",
-                        "POSTGRES_STORAGE_GB": "128"
+                        "POSTGRES_STORAGE_GB": "32"
                       }
                     },
                     "platformSettings": "[variables('$fxv#0').data]"
@@ -1743,7 +1743,7 @@
                     "_generator": {
                       "name": "bicep",
                       "version": "0.49.2.45890",
-                      "templateHash": "12541307051211288069"
+                      "templateHash": "16769749298131811240"
                     }
                   },
                   "parameters": {
@@ -1818,8 +1818,8 @@
                         "DEFAULT_AZURE_AI_LOCATION": "swedencentral",
                         "DEFAULT_AKS_KUBERNETES_VERSION": "1.36",
                         "DEFAULT_POSTGRES_VERSION": "16",
-                        "DEFAULT_POSTGRES_SKU_NAME": "Standard_D2s_v3",
-                        "DEFAULT_POSTGRES_SKU_TIER": "GeneralPurpose",
+                        "DEFAULT_POSTGRES_SKU_NAME": "Standard_B2s",
+                        "DEFAULT_POSTGRES_SKU_TIER": "Burstable",
                         "DEFAULT_AZURE_AI_MODE": "managed",
                         "DEFAULT_AZURE_AI_ACTIVE_KEY": "key1",
                         "DEFAULT_AZURE_AI_EMBEDDING_DEPLOYMENT_NAME": "ethel-embedding",
@@ -1841,13 +1841,13 @@
                         "STORAGE_SKU_NAME": "Standard_LRS",
                         "STORAGE_ACCESS_TIER": "Hot",
                         "LOG_ANALYTICS_SKU_NAME": "PerGB2018",
-                        "APP_NODE_VM_SKU": "Standard_D4als_v6",
-                        "APP_NODE_VCPUS": "4",
-                        "APP_NODE_RETAIL_PRODUCT": "Virtual Machines Dalsv6 Series",
-                        "APP_NODE_RETAIL_METER": "D4als v6",
+                        "APP_NODE_VM_SKU": "Standard_D2as_v6",
+                        "APP_NODE_VCPUS": "2",
+                        "APP_NODE_RETAIL_PRODUCT": "Virtual Machines Dasv6 Series",
+                        "APP_NODE_RETAIL_METER": "D2as v6",
                         "APP_NODE_REPLICAS": "1",
                         "APP_NODE_MAX_NODES": "2",
-                        "POSTGRES_STORAGE_GB": "128"
+                        "POSTGRES_STORAGE_GB": "32"
                       }
                     },
                     "platformSettings": "[variables('$fxv#0').data]",
@@ -2018,7 +2018,7 @@
                     "_generator": {
                       "name": "bicep",
                       "version": "0.49.2.45890",
-                      "templateHash": "5610838652438533098"
+                      "templateHash": "1646320050341035885"
                     }
                   },
                   "parameters": {
@@ -2101,8 +2101,8 @@
                         "DEFAULT_AZURE_AI_LOCATION": "swedencentral",
                         "DEFAULT_AKS_KUBERNETES_VERSION": "1.36",
                         "DEFAULT_POSTGRES_VERSION": "16",
-                        "DEFAULT_POSTGRES_SKU_NAME": "Standard_D2s_v3",
-                        "DEFAULT_POSTGRES_SKU_TIER": "GeneralPurpose",
+                        "DEFAULT_POSTGRES_SKU_NAME": "Standard_B2s",
+                        "DEFAULT_POSTGRES_SKU_TIER": "Burstable",
                         "DEFAULT_AZURE_AI_MODE": "managed",
                         "DEFAULT_AZURE_AI_ACTIVE_KEY": "key1",
                         "DEFAULT_AZURE_AI_EMBEDDING_DEPLOYMENT_NAME": "ethel-embedding",
@@ -2124,13 +2124,13 @@
                         "STORAGE_SKU_NAME": "Standard_LRS",
                         "STORAGE_ACCESS_TIER": "Hot",
                         "LOG_ANALYTICS_SKU_NAME": "PerGB2018",
-                        "APP_NODE_VM_SKU": "Standard_D4als_v6",
-                        "APP_NODE_VCPUS": "4",
-                        "APP_NODE_RETAIL_PRODUCT": "Virtual Machines Dalsv6 Series",
-                        "APP_NODE_RETAIL_METER": "D4als v6",
+                        "APP_NODE_VM_SKU": "Standard_D2as_v6",
+                        "APP_NODE_VCPUS": "2",
+                        "APP_NODE_RETAIL_PRODUCT": "Virtual Machines Dasv6 Series",
+                        "APP_NODE_RETAIL_METER": "D2as v6",
                         "APP_NODE_REPLICAS": "1",
                         "APP_NODE_MAX_NODES": "2",
-                        "POSTGRES_STORAGE_GB": "128"
+                        "POSTGRES_STORAGE_GB": "32"
                       }
                     },
                     "platformSettings": "[variables('$fxv#0').data]"

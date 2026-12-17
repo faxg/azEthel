@@ -456,6 +456,9 @@ provision_group_preflight() {
         blocked=true ;;
       *) printf 'Warning: resource group state is %s; provider validation must confirm readiness.\n' "$state" ;;
     esac
+  elif grep -Eiq 'ResourceGroupNotFound|ResourceGroupNotFoundForSubscription' "$work/command.err"; then
+    printf '  - FAIL resource group: %s does not exist. Use ./azethel provision --create-resource-group for a new group, or ./azethel create-or-use <group>.\n' "$group"
+    blocked=true
   else
     printf '%s\n' 'Warning: resource group metadata could not be read; provider validation must confirm the target exists and is accessible.'
   fi
@@ -836,7 +839,7 @@ command_provision() {
 }
 
 deprovision_purge_vaults() {
-  local group=$1 subscription=$2 vault location protected blocked=false
+  local group=$1 subscription=$2 vault location protected
   provision_run 60 "Listing soft-deleted Key Vaults in the selected subscription" \
     az keyvault list-deleted --resource-type vault --subscription "$subscription" --output json --only-show-errors
   jq -r --arg prefix "/subscriptions/$subscription/resourceGroups/$group/providers/Microsoft.KeyVault/vaults/" \
@@ -859,25 +862,54 @@ deprovision_purge_vaults() {
   while IFS=$'\t' read -r vault location protected; do
     if [[ "$protected" == true ]]; then
       printf 'Key Vault %s remains soft-deleted: Azure purge protection requires waiting for retention to expire.\n' "$vault" >&2
-      blocked=true
+      purge_blocked=true
       continue
     fi
     provision_run 300 "Permanently purging Key Vault $vault ($location)" \
       az keyvault purge --name "$vault" --location "$location" --subscription "$subscription" --output none --only-show-errors
     printf 'Purged Key Vault %s.\n' "$vault"
   done <"$work/deleted-vaults.tsv"
-  [[ "$blocked" == false ]] || die 1 "Resource group removal completed, but protected Key Vaults could not be purged."
+}
+
+deprovision_purge_cognitive_accounts() {
+  local group=$1 subscription=$2 account location
+  provision_run 60 "Listing soft-deleted Cognitive Services/Foundry accounts in the selected subscription" \
+    az cognitiveservices account list-deleted --subscription "$subscription" --output json --only-show-errors
+  jq -r --arg subscription "$subscription" --arg group "$group" \
+    --arg environment "${env_values[AZURE_ENV_NAME]}" '
+    if type != "array" then error("expected a list of deleted Cognitive Services accounts") else .[] end |
+    select((.tags | type == "object") and .tags.project == "azethel" and .tags.environment == $environment) |
+    select((.id | ascii_downcase) |
+      (startswith(("/subscriptions/" + $subscription + "/providers/microsoft.cognitiveservices/locations/") | ascii_downcase) and
+       contains(("/resourcegroups/" + $group + "/deletedaccounts/") | ascii_downcase))) |
+    if (.name | type == "string" and test("^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}[a-zA-Z0-9]$")) and
+       (.location | type == "string" and test("^[a-zA-Z0-9]+$")) and
+       (.id | ascii_downcase) == (("/subscriptions/" + $subscription + "/providers/Microsoft.CognitiveServices/locations/" + .location + "/resourceGroups/" + $group + "/deletedAccounts/" + .name) | ascii_downcase)
+    then [.name, .location] | @tsv
+    else error("invalid matching deleted Cognitive Services account metadata") end
+  ' "$work/provision.out" >"$work/deleted-cognitive-accounts.tsv" 2>/dev/null ||
+    die 1 "Could not safely identify deleted Cognitive Services/Foundry accounts; no Cognitive Services/Foundry accounts were purged."
+  if [[ ! -s "$work/deleted-cognitive-accounts.tsv" ]]; then
+    printf '%s\n' 'No matching soft-deleted azEthel Cognitive Services/Foundry accounts were found.'
+    return
+  fi
+  while IFS=$'\t' read -r account location; do
+    provision_run 300 "Permanently purging Cognitive Services/Foundry account $account ($location)" \
+      az cognitiveservices account purge --name "$account" --resource-group "$group" \
+      --location "$location" --subscription "$subscription" --output none --only-show-errors
+    printf 'Purged Cognitive Services/Foundry account %s.\n' "$account"
+  done <"$work/deleted-cognitive-accounts.tsv"
 }
 
 command_deprovision() {
-  local group subscription confirmation purge_warning='No purge.'
+  local group subscription confirmation purge_warning='No purge.' purge_blocked=false
   provision_context
   export AZURE_ENV_NAME="${env_values[AZURE_ENV_NAME]}"
   group=${env_values[AZURE_RESOURCE_GROUP]}
   subscription=${env_values[AZURE_SUBSCRIPTION_ID]}
   printf 'Deleting %s in subscription %s removes ALL resources and data in the group.\n' "$group" "$subscription"
   if [[ "$purge" == true ]]; then
-    purge_warning='Also permanently purge matching unprotected soft-deleted azEthel Key Vaults.'
+    purge_warning='Also permanently purge matching soft-deleted azEthel Key Vaults (unprotected) and Cognitive Services/Foundry accounts.'
     printf '%s\n' "$purge_warning"
   fi
   if [[ "$yes" != true ]]; then
@@ -906,6 +938,8 @@ command_deprovision() {
   fi
   if [[ "$purge" == true ]]; then
     deprovision_purge_vaults "$group" "$subscription"
+    deprovision_purge_cognitive_accounts "$group" "$subscription"
+    [[ "$purge_blocked" == false ]] || die 1 "Resource group removal completed, but protected Key Vaults could not be purged."
   else
     printf '%s\n' 'Soft-deleted resources were not purged and may prevent immediate name reuse.'
   fi

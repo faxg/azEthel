@@ -22,11 +22,10 @@ def job($name; $image; $command; $env; $volumes; $mounts):
       spec: {
         restartPolicy: "Never", automountServiceAccountToken: false, serviceAccountName: "ethel-bootstrap",
         nodeSelector: {"azethel.org/workload": "application"},
-        tolerations: [{key: "azethel.org/workload", operator: "Equal", value: "application", effect: "NoSchedule"}],
         securityContext: {seccompProfile: {type: "RuntimeDefault"}},
         volumes: $volumes,
         containers: [{name: "setup", image: $image, command: $command, env: $env, volumeMounts: $mounts,
-          resources: {requests: {cpu: "100m", memory: "128Mi"}, limits: {memory: "1Gi"}},
+          resources: {requests: {cpu: "50m", memory: "128Mi"}, limits: {memory: "1Gi"}},
           securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}
         }]
       }

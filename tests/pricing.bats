@@ -4,7 +4,7 @@ load test_helper
 
 setup() {
   setup_cli
-  export AZD_VALUES=$'AZURE_LOCATION="westeurope"\nPOSTGRES_SKU_NAME="Standard_D2s_v3"\nPOSTGRES_SKU_TIER="GeneralPurpose"'
+  export AZD_VALUES=$'AZURE_LOCATION="westeurope"\nPOSTGRES_SKU_NAME="Standard_B2s"\nPOSTGRES_SKU_TIER="Burstable"'
   export PRICING_FIXTURES="$REPO_ROOT/tests/fixtures/pricing"
   export PRICING_LOG="$BATS_TEST_TMPDIR/pricing-urls"
   export PRICING_SCENARIO=happy
@@ -25,20 +25,21 @@ assert_all_unknown() {
   run "$CLI" estimate --output json
   [ "$status" -eq 0 ]
   jq -e '.command == "estimate" and .cost.approximate == true and
-    .cost.currency == "USD" and .cost.partial_subtotal_usd == "513.20" and
+    .cost.currency == "USD" and .cost.partial_subtotal_usd == "445.20" and
     .cost.total_status == "UNKNOWN" and (.cost.exclusions | length) == 5 and
     (.cost.items | length) == 8 and
-    (.cost.assumptions | any(contains("Standard_D4als_v6"))) and
+    (.cost.assumptions | any(contains("Standard_D2as_v6"))) and
     (.cost.assumptions | any(contains("hosted system nodes"))) and
     (.cost.exclusions | any(contains("system-surge nodes for add-ons or upgrades"))) and
     all(.cost.items[]; .status == "PASS" and (.monthly_usd | test("^[0-9]+\\.[0-9]{2}$"))) and
     (.cost.items[] | select(.name == "ACR Basic registry") | .monthly_usd == "7.60") and
+    (.cost.items[] | select(.name == "PostgreSQL compute") | .monthly_usd == "29.20") and
     (.cost.items[] | select(.name | startswith("App node")) | .monthly_usd == "306.60")' <<<"$output"
   [ "$(wc -l <"$PRICING_LOG")" -eq 7 ]
-  grep -Fq 'armSkuName%20eq%20%27Standard_D4als_v6%27' "$PRICING_LOG"
+  grep -Fq 'armSkuName%20eq%20%27Standard_D2as_v6%27' "$PRICING_LOG"
   run "$CLI" estimate
   [ "$status" -eq 0 ]
-  [[ "$output" == *'ACR Basic registry: $7.60/month'*'PARTIAL SUBTOTAL of priced items: $513.20/month'*'TOTAL UNKNOWN'* &&
+  [[ "$output" == *'ACR Basic registry: $7.60/month'*'PARTIAL SUBTOTAL of priced items: $445.20/month'*'TOTAL UNKNOWN'* &&
      "$output" != *'Price lookup time:'* && "$output" != *'Effective settings'* ]]
   run "$CLI" estimate --verbose
   [ "$status" -eq 0 ]
@@ -140,7 +141,7 @@ assert_all_unknown() {
     : >"$PRICING_LOG"
     run "$CLI" estimate --output json
     [ "$status" -eq 0 ]
-    jq -e '.cost.partial_subtotal_usd == "513.20" and all(.cost.items[]; .status == "PASS")' <<<"$output"
+    jq -e '.cost.partial_subtotal_usd == "445.20" and all(.cost.items[]; .status == "PASS")' <<<"$output"
     [ "$(wc -l <"$PRICING_LOG")" -eq 14 ]
   done
 }
@@ -281,19 +282,19 @@ STUB
   export PRICING_SCENARIO=duplicate
   run "$CLI" estimate --output json
   [ "$status" -eq 0 ]
-  jq -e '.cost.partial_subtotal_usd == "206.60" and
+  jq -e '.cost.partial_subtotal_usd == "138.60" and
     (.cost.items[] | select(.name | startswith("App node")) | .status == "UNKNOWN")' <<<"$output"
 
   export PRICING_SCENARIO=tiered
   run "$CLI" estimate --output json
   [ "$status" -eq 0 ]
-  jq -e '.cost.partial_subtotal_usd == "511.20" and
+  jq -e '.cost.partial_subtotal_usd == "443.20" and
     (.cost.items[] | select(.name == "Log Analytics ingestion") | .monthly_usd == "8.00")' <<<"$output"
 
   export PRICING_SCENARIO=duplicate-tier
   run "$CLI" estimate --output json
   [ "$status" -eq 0 ]
-  jq -e '.cost.partial_subtotal_usd == "503.20" and
+  jq -e '.cost.partial_subtotal_usd == "435.20" and
     (.cost.items[] | select(.name == "Log Analytics ingestion") |
       .status == "UNKNOWN" and (has("monthly_usd") | not))' <<<"$output"
 }
@@ -304,22 +305,45 @@ STUB
   assert_all_unknown
   [ ! -e "$PRICING_LOG" ]
 
-  export AZD_VALUES=$'AZURE_LOCATION="westeurope"\nPOSTGRES_SKU_NAME="Standard_B1ms"\nPOSTGRES_SKU_TIER="Burstable"'
+  export AZD_VALUES=$'AZURE_LOCATION="westeurope"\nPOSTGRES_SKU_NAME="Standard_B2as_v2"\nPOSTGRES_SKU_TIER="Burstable"'
   run "$CLI" estimate --output json
   [ "$status" -eq 0 ]
-  jq -e '.cost.partial_subtotal_usd == "440.20" and
+  jq -e '.cost.partial_subtotal_usd == "416.00" and
     (.cost.items[] | select(.name == "PostgreSQL compute") |
       .status == "UNKNOWN" and (.detail | contains("Unsupported PostgreSQL")))' <<<"$output"
   [ "$(wc -l <"$PRICING_LOG")" -eq 6 ]
 }
 
-@test "[heavy] estimate maps PostgreSQL D to GeneralPurpose and E to MemoryOptimized without tier substitution" {
+@test "[heavy] estimate maps PostgreSQL Burstable BS, D GeneralPurpose and E MemoryOptimized without tier substitution" {
+  export AZD_VALUES=$'AZURE_LOCATION="westeurope"\nPOSTGRES_SKU_NAME="Standard_B1ms"\nPOSTGRES_SKU_TIER="Burstable"'
+  run "$CLI" estimate --output json
+  [ "$status" -eq 0 ]
+  jq -e '.cost.partial_subtotal_usd == "430.60" and
+    (.cost.items[] | select(.name == "PostgreSQL compute") |
+      .status == "PASS" and .monthly_usd == "14.60")' <<<"$output"
+
+  export AZD_VALUES=$'AZURE_LOCATION="westeurope"\nPOSTGRES_SKU_NAME="Standard_B2ms"\nPOSTGRES_SKU_TIER="Burstable"'
+  run "$CLI" estimate --output json
+  [ "$status" -eq 0 ]
+  jq -e '.cost.partial_subtotal_usd == "474.40" and
+    (.cost.items[] | select(.name == "PostgreSQL compute") |
+      .status == "PASS" and .monthly_usd == "58.40")' <<<"$output"
+
+  export AZD_VALUES=$'AZURE_LOCATION="westeurope"\nPOSTGRES_SKU_NAME="Standard_B2s"\nPOSTGRES_SKU_TIER="GeneralPurpose"'
+  : >"$PRICING_LOG"
+  run "$CLI" estimate --output json
+  [ "$status" -eq 0 ]
+  jq -e '.cost.partial_subtotal_usd == "416.00" and
+    (.cost.items[] | select(.name == "PostgreSQL compute") |
+      .status == "UNKNOWN" and (.detail | contains("does not match")))' <<<"$output"
+  [ "$(wc -l <"$PRICING_LOG")" -eq 6 ]
+
   export AZD_VALUES=$'AZURE_LOCATION="westeurope"\nPOSTGRES_SKU_NAME="Standard_E4ds_v4"\nPOSTGRES_SKU_TIER="MemoryOptimized"'
   export PRICING_SCENARIO=pg-product
   export PRICING_POSTGRES_PRODUCT='Azure Database for PostgreSQL Flexible Server Memory Optimized Edsv4 Series Compute'
   run "$CLI" estimate --output json
   [ "$status" -eq 0 ]
-  jq -e '.cost.partial_subtotal_usd == "586.20" and
+  jq -e '.cost.partial_subtotal_usd == "562.00" and
     (.cost.items[] | select(.name == "PostgreSQL compute") |
       .status == "PASS" and .monthly_usd == "146.00")' <<<"$output"
 
@@ -327,17 +351,18 @@ STUB
   : >"$PRICING_LOG"
   run "$CLI" estimate --output json
   [ "$status" -eq 0 ]
-  jq -e '.cost.partial_subtotal_usd == "440.20" and
+  jq -e '.cost.partial_subtotal_usd == "416.00" and
     (.cost.items[] | select(.name == "PostgreSQL compute") |
       .status == "UNKNOWN" and (.detail | contains("does not match")))' <<<"$output"
   [ "$(wc -l <"$PRICING_LOG")" -eq 6 ]
 }
 
 @test "[heavy] estimate uses the observed PostgreSQL Flexible compute product while rejecting genuine primary ambiguity" {
+  export AZD_VALUES=$'AZURE_LOCATION="westeurope"\nPOSTGRES_SKU_NAME="Standard_D2s_v3"\nPOSTGRES_SKU_TIER="GeneralPurpose"'
   export PRICING_SCENARIO=pg-live
   run "$CLI" estimate --output json
   [ "$status" -eq 0 ]
-  jq -e '.cost.partial_subtotal_usd == "588.39" and
+  jq -e '.cost.partial_subtotal_usd == "564.19" and
     (.cost.items[] | select(.name == "PostgreSQL compute") |
       .status == "PASS" and .monthly_usd == "148.19")' <<<"$output"
   grep -Fq 'productName%20eq%20%27Azure%20Database%20for%20PostgreSQL%20Flexible%20Server%20General%20Purpose%20Dsv3%20Series%20Compute%27' "$PRICING_LOG"
@@ -346,7 +371,7 @@ STUB
   jq '.Items += [.Items[0]]' "$PRICING_FIXTURES/postgres-dsv3.json" >"$PRICING_POSTGRES_FIXTURE"
   run "$CLI" estimate --output json
   [ "$status" -eq 0 ]
-  jq -e '.cost.partial_subtotal_usd == "440.20" and
+  jq -e '.cost.partial_subtotal_usd == "416.00" and
     (.cost.items[] | select(.name == "PostgreSQL compute") |
       .status == "UNKNOWN" and (has("monthly_usd") | not))' <<<"$output"
 }

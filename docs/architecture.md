@@ -99,13 +99,46 @@ repair requires `--fix-key-vault-access`. See
 
 ### Compute and sizing
 
-App and Flow use one replica per process on a static Karpenter `NodePool`
-(`ethel-application`, defaulting to 1 `Standard_D4als_v6` node with a maximum
-of 2 nodes for replacement headroom). [Shared settings](../config/settings.json)
-define node sizing and replacement headroom. Change the node SKU, vCPU count,
-and retail meter together. AKS-managed system and surge nodes are separate and
-billable; do not remove them to reduce costs. Verify quota, allocation, and
-workload capacity separately.
+App and Flow use one replica per process on an untainted static Karpenter
+`NodePool` (`ethel-application`, defaulting to 1 `Standard_D2as_v6` node — 2
+vCPU / 8 GiB — with a maximum of 2 nodes for replacement surge headroom).
+Leaving `ethel-application` untainted allows the managed `approuting-istio`
+Gateway proxies to co-locate on that single already-Ready user node instead of
+triggering Karpenter's `default` pool to spin up a second user VM. PostgreSQL
+defaults to `Burstable` `Standard_B2s` (2 vCore, 4 GiB, 414 available user
+connections) with 32 GB storage; ACR (`Basic`), Key Vault (`standard`), Storage
+(`Standard_LRS`), and Log Analytics (`PerGB2018`) already use their lowest tiers.
+[Shared settings](../config/settings.json) define node and storage sizing.
+Change the node SKU, vCPU count, and retail meter together. AKS Automatic's
+Microsoft-managed `system-surge` pool is separate and can still provision a
+billable VM for critical add-ons; do not delete it to reduce costs. Verify
+quota, allocation, and workload capacity separately.
+
+#### Future cost and footprint options
+
+These findings were recorded during minimal-cost review for future stages:
+
+- **Lower-cost AKS Base Free tier (not currently default):** Staying on AKS
+  Automatic (`Standard`) adds ~$116.80/month for the hosted control plane plus
+  a per-vCPU surcharge (~$14.88/month for 2 vCPUs in Sweden Central). Moving to
+  AKS `Base` / `Free` ($0 control plane, $0 vCPU surcharge) would move
+  `kube-system`, Container Insights (`ama-logs`), and `approuting-istio`
+  (`istiod`, 2 replicas × ~500m CPU / 2 GiB RAM) onto customer nodes, raising
+  single-node scheduling demand to ~3.0–3.2 vCPUs and ~7.3–7.8 GiB RAM. That
+  requires at least a single 4 vCPU / 16 GiB node (for example
+  `Standard_D4as_v6`, ~$142/month in Sweden Central — ~60 USD/month lower than
+  the current AKS Automatic subtotal, at the tradeoff of self-managing system
+  nodes, upgrades, and add-ons). Note also that older `v5` families such as
+  `standardDASv5Family` may carry 0 default vCPU quota in newer subscriptions,
+  whereas `standardDav6Family` (`D*as_v6`) has default regional quota.
+- **Why PostgreSQL `Standard_B1ms` is not the default:** `Standard_B1ms`
+  (~$14.53/month vs. ~$29.05/month for `Standard_B2s`) exposes only 35 user
+  connections (50 max minus 15 Azure-reserved), which is too tight for 14
+  concurrent App/Flow pods.
+- **Larger footprints (later stage):** Multi-node/HA deployments, dedicated
+  tainted user node pools (`Standard_D4as_v6`+ / `Standard_D4als_v6`+),
+  `GeneralPurpose` PostgreSQL (`Standard_D2s_v3`+ with 128 GB+ storage and HA),
+  and higher workload replica counts are deferred to a later stage.
 
 ## Control plane and ownership
 
@@ -172,7 +205,7 @@ terminal UI with `bash scripts/build-tui.sh` (Go 1.26+).
 | `provision` | **Billable** (confirms first) | Provision AKS, Foundry, Key Vault, ACR, Storage, and optional PostgreSQL (`--skip-postgres`) |
 | `deploy --check` | Read-only | Verify saved foundation outputs, secret metadata, AKS Gateway/domain readiness, and source pins |
 | `deploy` | **Billable** (confirms first) | Build pinned images, prepare databases/credentials, roll out App and Flow, and publish HTTPS (`--reset-admin-password` resets login only) |
-| `deprovision` | **Destructive** (typed group name) | Delete the entire selected resource group and all its data (`--purge` removes eligible soft-deleted vaults) |
+| `deprovision` | **Destructive** (typed group name) | Delete the entire selected resource group and all its data (`--purge` removes eligible soft-deleted vaults and Cognitive Services/Foundry accounts) |
 | `menu` / `ui` | Interactive | Full-screen guided terminal UI wrapping the commands above |
 | `az ...` / `azd ...` | Unchecked passthrough | Run the installed Azure tool unchanged without azEthel gates |
 
@@ -230,8 +263,9 @@ including unrelated resources and data, after typing the group name to confirm.
 Deletion preserves the azd environment and logins; cached outputs are cleared
 only after Azure confirms the group is absent. Nothing is purged by default.
 `--purge` irreversibly removes matching eligible soft-deleted azEthel Key
-Vaults; purge-protected vaults remain, and purge protection cannot be disabled
-on an existing vault. External resources and backups may still incur costs.
+Vaults and Cognitive Services/Foundry accounts; purge-protected vaults remain,
+and purge protection cannot be disabled on an existing vault. External
+resources and backups may still incur costs.
 
 ## Operational limits
 
@@ -241,7 +275,8 @@ on an existing vault. External resources and backups may still incur costs.
   allows 660 seconds plus 45 seconds for persistence. The Gateway or browser
   can time out first. Check persisted results before retrying a request.
 - [Teardown](#teardown) deletes the whole group. External resources and backups
-  remain; soft-deleted vaults can block name reuse.
+  remain; soft-deleted vaults and Cognitive Services/Foundry accounts can block
+  name reuse or retain model quota until purged or expired.
 
 ## Local validation and versioning
 

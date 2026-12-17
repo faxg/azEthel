@@ -35,20 +35,41 @@ def money:
   end;
 
 def pg_shape($sku; $tier):
-  (try ($sku | capture(
+  ((try ($sku | capture(
     "^Standard_(?<family>[DE])(?<cores>[1-9][0-9]{0,2})(?<suffix>[a-z]*)_v(?<version>[1-9][0-9]?)$"
-  )) catch null) as $shape |
-  if $shape == null then
-    {error:"Unsupported PostgreSQL SKU: only mapped D/E vCore families are estimated."}
-  elif ($shape.cores | tonumber) > 256 then
-    {error:"Unsupported PostgreSQL vCore count."}
-  elif $tier != (if $shape.family == "D" then "GeneralPurpose" else "MemoryOptimized" end) then
-    {error:"The PostgreSQL SKU family does not match the selected tier."}
+  )) catch null) // null) as $de |
+  ((try ($sku | capture(
+    "^Standard_B(?<size>1ms|2s|2ms|4ms|8ms|12ms|16ms|20ms)$"
+  )) catch null) // null) as $bs |
+  if $de != null then
+    if ($de.cores | tonumber) > 256 then
+      {error:"Unsupported PostgreSQL vCore count."}
+    elif $tier != (if $de.family == "D" then "GeneralPurpose" else "MemoryOptimized" end) then
+      {error:"The PostgreSQL SKU family does not match the selected tier."}
+    else
+      {quantity:(($de.cores | tonumber) * 730),
+       sku:null,
+       meter:"vCore",
+       product:("Azure Database for PostgreSQL Flexible Server " +
+         (if $de.family == "D" then "General Purpose D" else "Memory Optimized E" end) +
+         $de.suffix + "v" + $de.version + " Series Compute")}
+    end
+  elif $bs != null then
+    if $tier != "Burstable" then
+      {error:"The PostgreSQL SKU family does not match the selected tier."}
+    else
+      (if $bs.size == "1ms" or $bs.size == "2s" then
+        {sku:("B" + ($bs.size | ascii_upcase)), meter:("B" + ($bs.size | ascii_upcase))}
+       else
+        {sku:("B" + $bs.size), meter:("B" + $bs.size + " vCore")}
+       end) as $bs_meter |
+      {quantity:730,
+       sku:$bs_meter.sku,
+       meter:$bs_meter.meter,
+       product:"Azure Database for PostgreSQL Flexible Server Burstable BS Series Compute"}
+    end
   else
-    {cores:($shape.cores | tonumber),
-     product:("Azure Database for PostgreSQL Flexible Server " +
-       (if $shape.family == "D" then "General Purpose D" else "Memory Optimized E" end) +
-       $shape.suffix + "v" + $shape.version + " Series Compute")}
+    {error:"Unsupported PostgreSQL SKU: only mapped Burstable BS and D/E vCore families are estimated."}
   end;
 
 def uri_encode:
@@ -81,7 +102,7 @@ def make_plan:
   (($config.APP_NODE_REPLICAS | tonumber) * 730) as $node_hours |
   $args.location as $region |
   # capture() produces no values on mismatch, so provide an explicit fallback.
-  (pg_shape($args.sku; $args.tier) // {error:"Unsupported PostgreSQL SKU: only mapped D/E vCore families are estimated."}) as $pg |
+  (pg_shape($args.sku; $args.tier) // {error:"Unsupported PostgreSQL SKU: only mapped Burstable BS and D/E vCore families are estimated."}) as $pg |
   (if $region == "" then "Select an Azure application region; no prices were looked up."
    elif ($region | test("^[a-z0-9]+$") | not) then
      "Use an Azure region name such as swedencentral; no prices were looked up."
@@ -111,8 +132,8 @@ def make_plan:
        "Analytics Logs Data Ingestion"; "1 GB"; $region; 5; true),
      meter("PostgreSQL Flexible Server storage"; "pgstorage"; "Azure Database for PostgreSQL Flex Server Storage"; "Storage";
        "Storage Data Stored"; "1 GB/Month"; $region; ($config.POSTGRES_STORAGE_GB | tonumber); true),
-     (meter("PostgreSQL compute"; "pgcompute"; $pg.product; null;
-       "vCore"; "1 Hour"; $region; (($pg.cores // 0) * 730); false) +
+     (meter("PostgreSQL compute"; "pgcompute"; $pg.product; ($pg.sku // null);
+       ($pg.meter // "vCore"); "1 Hour"; $region; ($pg.quantity // 0); false) +
        {unsupported:$pg.error}),
      meter("ACR " + $acr + " registry"; "acr"; "Container Registry"; $acr;
        $acr_meter; "1/Day"; "Global"; (365 / 12); false)
@@ -173,7 +194,7 @@ def estimate:
      "Approximate, partial pay-as-you-go USD planning estimate; not billing accuracy. Taxes and discounts excluded.",
      "\($config.APP_NODE_REPLICAS) Linux \($config.APP_NODE_VM_SKU) app node(s) run 730 hours/month; AKS surcharge assumes \($config.APP_NODE_VCPUS) vCPUs per node.",
      "50 GB \($config | blob_retail_sku) Blob data, 5 GB Log Analytics ingestion, \($config.POSTGRES_STORAGE_GB) GB PostgreSQL storage.",
-     "Selected supported PostgreSQL D/E compute runs 730 hours/month; ACR \($config.ACR_SKU_NAME) uses 365/12 days/month.",
+     "Selected supported PostgreSQL Burstable BS or D/E compute runs 730 hours/month; ACR \($config.ACR_SKU_NAME) uses 365/12 days/month.",
      "AKS Automatic hosted system nodes are not billed as customer VMs; PostgreSQL backup allowance and ACR included storage assumed sufficient."
    ],
    items:($items | map(del(.amount))), total_status:"UNKNOWN",

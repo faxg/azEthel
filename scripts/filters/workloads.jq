@@ -39,7 +39,6 @@ def deployment($name; $family; $container; $volumes):
       spec: {
         serviceAccountName: "ethel-runtime", automountServiceAccountToken: false,
         nodeSelector: {"azethel.org/workload": "application"},
-        tolerations: [{key: "azethel.org/workload", operator: "Equal", value: "application", effect: "NoSchedule"}],
         securityContext: {seccompProfile: {type: "RuntimeDefault"}},
         volumes: $volumes,
         containers: [$container + {name: $name, securityContext: {
@@ -63,7 +62,7 @@ def flow($name; $python_module; $port; $provider):
         + (if $provider then [secret("ETHELFLOW_PROVIDER_AZETHEL_API_KEY"; "ethel-ai-provider"; "api-key")] else [] end)),
       volumeMounts: ([mount("flow-config"; "/etc/ethelflow"), mount("ethelflow-runtime"; "/mnt/runtime")]
         + (if $provider then [mount("ethelflow-ai-provider"; "/mnt/provider")] else [] end)),
-      resources: {requests: {cpu: "50m", memory: "128Mi"}, limits: {memory: "1Gi"}}
+      resources: {requests: {cpu: "25m", memory: "128Mi"}, limits: {memory: "1Gi"}}
     } + (if $port then serving($port) else {
       readinessProbe: {exec: {command: ["python", "-m", $python_module, "--check-ready"]},
         initialDelaySeconds: 5, periodSeconds: 15, timeoutSeconds: 10}
@@ -85,7 +84,7 @@ def app:
       {name: "CHATAPI_BASE_URL", value: "http://ethelflow:8080"},
       secret("ETHELAPP_SESSION_SECRET"; "ethelapp-runtime"; "session-secret"),
       secret("CHATAPI_API_KEY"; "ethelapp-runtime"; "chatapi-api-key")
-    ], resources: {requests: {cpu: "100m", memory: "256Mi"}, limits: {memory: "1Gi"}},
+    ], resources: {requests: {cpu: "50m", memory: "256Mi"}, limits: {memory: "1Gi"}},
        volumeMounts: [mount("ethelapp-runtime"; "/mnt/runtime")]} + serving(8000));
     [csi("ethelapp-runtime")]),
   service("ethelapp"; "ethelapp"; 8000);

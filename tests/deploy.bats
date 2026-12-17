@@ -398,12 +398,22 @@ mock_admin_reset() {
       .metadata.name] | sort) == ["embedding", "ethelflow", "provider-files", "reasoning"] and
     ($services | length) == 13 and
     all($services[]; .spec.type == "ClusterIP" and .metadata.name != "derivation-worker") and
+    all($deployments[]; .spec.template.spec.nodeSelector == {"azethel.org/workload": "application"} and
+      (.spec.template.spec | has("tolerations") | not)) and
     any($deployments[]; .metadata.name == "derivation-worker" and
       .spec.template.spec.containers[0].readinessProbe.exec.command[-1] == "--check-ready") and
     any(.items[]; .kind == "ConfigMap" and .data.ETHELFLOW_BLOB_API_VERSION == "2025-11-05") and
     any(.items[]; .kind == "NetworkPolicy" and .spec.podSelector == {} and .spec.ingress == []) and
     all(.items[]; .kind != "Secret" and .kind != "Gateway" and .kind != "HTTPRoute")
   ' <<<"$output"
+}
+
+@test "application node pool renders untainted for single-node colocation with the configured minimal SKU" {
+  run env PATH="${PATH#"$TOOLS:"}" kubectl kustomize "$REPO_ROOT/k8s/base"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'name: ethel-application'* && "$output" == *'replicas: 1'* &&
+     "$output" == *'azethel.org/workload: application'* && "$output" == *'- Standard_D2as_v6'* &&
+     "$output" != *'taints:'* ]]
 }
 
 @test "managed HTTPS render accepts the assigned domain and exposes only the App HTTPS listener" {

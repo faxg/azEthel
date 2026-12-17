@@ -111,7 +111,12 @@ case "$*" in
     if [[ "${FAIL_POSTGRES_SKU:-}" == true ]]; then printf '[]\n'
     else jq -c '.postgres + [{name:"Standard_D4s_v3",tier:"GeneralPurpose"}]' "$NODE_RESPONSES"; fi ;;
   'rest '*) printf '{"value":[{"actions":["*"],"notActions":[]}]}\n' ;;
-  'group show '*) jq -n --arg state "${GROUP_STATE:-Succeeded}" '{properties:{provisioningState:$state}}' ;;
+  'group show '*)
+    if [[ "${GROUP_SHOW_NOT_FOUND:-}" == true ]]; then
+      printf "ERROR: (ResourceGroupNotFound) Resource group '%s' could not be found.\n" "$4" >&2
+      exit 3
+    fi
+    jq -n --arg state "${GROUP_STATE:-Succeeded}" '{properties:{provisioningState:$state}}' ;;
   'group list '*)
     if [[ -n "${GROUPS_RESPONSE+x}" ]]; then printf '%s\n' "$GROUPS_RESPONSE"
     else printf '%s\n' '[{"name":"rg-other"},{"name":"rg-fixture"}]'; fi ;;
@@ -179,6 +184,10 @@ case "$*" in
     touch "$ROLE_ASSIGNED" ;;
   'cognitiveservices account keys list '*)
     printf '{"key1":"fixture-model-api-key","key2":"unused-model-api-key"}\n' ;;
+  'cognitiveservices account list-deleted '*)
+    [[ "${FAIL_DELETED_COGNITIVE_QUERY:-}" != true ]] || exit 7
+    printf '%s\n' "${DELETED_COGNITIVE_ACCOUNTS:-[]}" ;;
+  'cognitiveservices account purge '*) [[ "${FAIL_COGNITIVE_PURGE:-}" != true ]] ;;
   'keyvault secret list '*)
     if [[ "${FAIL_METADATA:-}" == true && ( ! -f "$ROLE_ASSIGNED" ||
       ( "${DELAY_VAULT_GRANT:-}" == true && ! -f "$TEST_ROOT/propagation-checked" ) ) ]]; then
@@ -689,25 +698,26 @@ STUB
 
   cp "$VAULT_SECRET" "$TEST_ROOT/original-secret"
   : >"$TOOL_LOG"
-  run "$CLI" provision --yes --no-progress --verbose --postgres-sku-name Standard_D4s_v3
+  run "$CLI" provision --yes --no-progress --verbose --postgres-sku-name Standard_D4s_v3 --postgres-sku-tier GeneralPurpose
   [ "$status" -eq 0 ]
   [[ "$output" == *'Provisioning infrastructure including PostgreSQL'* && "$output" != *'|  - '* ]]
   cmp "$VAULT_SECRET" "$TEST_ROOT/original-secret"
   ! grep -Eq 'role assignment create|keyvault secret set|phase=false' "$TOOL_LOG"
   [ "$(grep -c '^provision phase=true$' "$TOOL_LOG")" -eq 1 ]
-  jq -e '.POSTGRES_SKU_NAME == "Standard_D4s_v3"' "$AZD_STATE"
+  jq -e '.POSTGRES_SKU_NAME == "Standard_D4s_v3" and .POSTGRES_SKU_TIER == "GeneralPurpose"' "$AZD_STATE"
 }
 
 @test "validate uses effective settings and does not mutate Azure or the selected environment" {
   cp "$AZD_STATE" "$TEST_ROOT/before.json"
-  run "$CLI" validate --location northeurope --postgres-sku-name Standard_D4s_v3
+  run "$CLI" validate --location northeurope --postgres-sku-name Standard_D4s_v3 --postgres-sku-tier GeneralPurpose
   [ "$status" -eq 0 ]
   [ "${#lines[@]}" -eq 2 ]
   [ "${lines[0]}" = 'Infrastructure validation passed.' ]
   [[ "${lines[1]}" =~ ^Total\ time:\ [0-9]+:[0-5][0-9]$ ]]
   cmp "$AZD_STATE" "$TEST_ROOT/before.json"
   jq -e '.parameters | .location.value == "northeurope" and
-    .postgresSkuName.value == "Standard_D4s_v3" and .provisionPostgres.value == "true" and
+    .postgresSkuName.value == "Standard_D4s_v3" and .postgresSkuTier.value == "GeneralPurpose" and
+    .provisionPostgres.value == "true" and
     .postgresAdminPassword.value == "PreviewOnly123!NotARealPassword"' "$TEST_ROOT/validated-parameters.json"
   ! grep -q '^azd env set\|^azd provision\|^az keyvault secret\|^az group delete' "$TOOL_LOG"
 }
@@ -1081,8 +1091,8 @@ STUB
   ! grep -q '^az group delete' "$TOOL_LOG"
 }
 
-@test "purge waits for group deletion and only purges unprotected vaults from the selected deployment" {
-  export DELETED_VAULTS
+@test "purge waits for group deletion and only purges matching vaults and Cognitive Services accounts" {
+  export DELETED_VAULTS DELETED_COGNITIVE_ACCOUNTS
   DELETED_VAULTS=$(jq -cn '
     def vault($name; $group; $env; $project; $protected):
       {name:$name,properties:{vaultId:("/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/" + $group +
@@ -1093,29 +1103,52 @@ STUB
      vault("kv-other-group";"rg-other";"test";"azethel";false),
      vault("kv-other-env";"rg-fixture";"other";"azethel";false),
      vault("kv-unrelated";"rg-fixture";"test";"other";false)]')
+  DELETED_COGNITIVE_ACCOUNTS=$(jq -cn '
+    def ai($name; $group; $loc; $tags):
+      {name:$name,location:$loc,kind:"AIServices",
+       id:("/subscriptions/11111111-1111-1111-1111-111111111111/providers/Microsoft.CognitiveServices/locations/" + $loc +
+         "/resourceGroups/" + $group + "/deletedAccounts/" + $name),
+       tags:$tags};
+    [ai("ai-purge";"rg-fixture";"swedencentral";{environment:"test",project:"azethel"}),
+     ai("ai-other-group";"rg-other";"swedencentral";{environment:"test",project:"azethel"}),
+     ai("ai-other-env";"rg-fixture";"swedencentral";{environment:"other",project:"azethel"}),
+     ai("ai-unrelated";"rg-fixture";"swedencentral";{environment:"test",project:"other"}),
+     ai("ai-untagged";"rg-fixture";"swedencentral";null)]')
   run "$CLI" deprovision --purge
   [ "$status" -eq 2 ]
-  ! grep -q 'group delete\|list-deleted\|keyvault purge' "$TOOL_LOG"
+  ! grep -q 'group delete\|list-deleted\|keyvault purge\|cognitiveservices account purge' "$TOOL_LOG"
   run "$CLI" deprovision --purge --yes
   [ "$status" -eq 1 ]
-  [[ "$output" == *'kv-protected remains soft-deleted'* && "$output" == *'Purged Key Vault kv-purge'* ]]
+  [[ "$output" == *'kv-protected remains soft-deleted'* && "$output" == *'Purged Key Vault kv-purge'* &&
+     "$output" == *'Purged Cognitive Services/Foundry account ai-purge'* ]]
   [ "$(grep '^az keyvault purge' "$TOOL_LOG")" = \
     'az keyvault purge --name kv-purge --location northeurope --subscription 11111111-1111-1111-1111-111111111111 --output none --only-show-errors' ]
-  awk '/az group exists/ { verify=NR } /az keyvault list-deleted/ { list=NR } /az keyvault purge/ { purge=NR }
-    END { exit !(verify && verify < list && list < purge) }' "$TOOL_LOG"
+  [ "$(grep '^az cognitiveservices account purge' "$TOOL_LOG")" = \
+    'az cognitiveservices account purge --name ai-purge --resource-group rg-fixture --location swedencentral --subscription 11111111-1111-1111-1111-111111111111 --output none --only-show-errors' ]
+  awk '/az group exists/ { verify=NR } /az keyvault list-deleted/ { kv_list=NR } /az keyvault purge/ { kv_purge=NR }
+    /az cognitiveservices account list-deleted/ { ai_list=NR } /az cognitiveservices account purge/ { ai_purge=NR }
+    END { exit !(verify && verify < kv_list && kv_list < kv_purge && verify < ai_list && ai_list < ai_purge) }' "$TOOL_LOG"
 }
 
-@test "purge can retry with the group already absent and fails closed on unknown protection state" {
+@test "purge can retry with the group already absent and fails closed on unknown metadata" {
   touch "$TEST_ROOT/deleted"
   export DELETED_VAULTS='[{"name":"kv-fixture","properties":{"vaultId":"/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-fixture/providers/Microsoft.KeyVault/vaults/kv-fixture","location":"westeurope","tags":{"project":"azethel","environment":"test"}}}]'
   run "$CLI" deprovision --purge --yes
   [ "$status" -eq 1 ]
   [[ "$output" == *'no vaults were purged'* ]]
-  ! grep -q 'group delete\|keyvault purge' "$TOOL_LOG"
+  ! grep -q 'group delete\|keyvault purge\|cognitiveservices account purge' "$TOOL_LOG"
   DELETED_VAULTS=$(jq -c '.[0].properties.purgeProtectionEnabled=false' <<<"$DELETED_VAULTS")
+  export DELETED_COGNITIVE_ACCOUNTS='[{"name":"ai-fixture","location":"sweden central","id":"/subscriptions/11111111-1111-1111-1111-111111111111/providers/Microsoft.CognitiveServices/locations/swedencentral/resourceGroups/rg-fixture/deletedAccounts/ai-fixture","tags":{"project":"azethel","environment":"test"}}]'
   run "$CLI" deprovision --purge --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'no Cognitive Services/Foundry accounts were purged'* ]]
+  ! grep -q 'cognitiveservices account purge' "$TOOL_LOG"
+  DELETED_COGNITIVE_ACCOUNTS='[{"name":"ai-fixture","location":"swedencentral","id":"/subscriptions/11111111-1111-1111-1111-111111111111/providers/Microsoft.CognitiveServices/locations/swedencentral/resourceGroups/rg-fixture/deletedAccounts/ai-fixture","tags":{"project":"azethel","environment":"test"}}]'
+  run "$CLI" deprovision --purge --yes --verbose
   [ "$status" -eq 0 ]
-  [[ "$output" == *'Purged Key Vault kv-fixture'* ]]
+  [[ "$output" == *'Purged Key Vault kv-fixture'* &&
+     "$output" == *'Purged Cognitive Services/Foundry account ai-fixture'* &&
+     "$output" == *'Permanently purge deleted Cognitive Services/Foundry account ( --name=ai-fixture --subscription=11111111-1111-1111-1111-111111111111)'* ]]
 }
 
 @test "failed or incomplete deletion retains deployment outputs and reports failure" {
@@ -1140,7 +1173,7 @@ STUB
   run "$CLI" provision --yes --skip-postgres
   [ "$status" -eq 0 ]
   [ "$(grep '^provision phase=' "$TOOL_LOG")" = 'provision phase=false' ]
-  grep -q '^postgres params=16,Standard_D2s_v3,GeneralPurpose secret=$' "$TOOL_LOG"
+  grep -q '^postgres params=16,Standard_B2s,Burstable secret=$' "$TOOL_LOG"
   jq -e '.POSTGRES_VERSION == "bad" and .POSTGRES_SKU_NAME == "bad/sku" and .POSTGRES_SKU_TIER == "bad" and
     .POSTGRES_ADMIN_PASSWORD == "akvs://11111111-1111-1111-1111-111111111111/vault/key"' "$AZD_STATE"
   grep -q '^az keyvault secret set .*--name ai-provider-api-key' "$TOOL_LOG"
@@ -1276,6 +1309,13 @@ STUB
   run "$CLI" provision --yes --skip-postgres
   [ "$status" -eq 2 ]
   [[ "$output" == *'FAIL resource group: Deleting'* && "$output" == *'FAIL soft-deleted Key Vault'* ]]
+  ! grep -Eq '^az deployment group validate|^azd (env set|provision)' "$TOOL_LOG"
+
+  unset GROUP_STATE DELETED_VAULTS
+  export GROUP_SHOW_NOT_FOUND=true
+  run "$CLI" provision --yes --skip-postgres
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'FAIL resource group: rg-fixture does not exist.'*'--create-resource-group'* ]]
   ! grep -Eq '^az deployment group validate|^azd (env set|provision)' "$TOOL_LOG"
 }
 

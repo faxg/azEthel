@@ -19,6 +19,7 @@ changes_classify() {
     az:keyvault:set-policy) change_action='Update vault secret access policy' ;;
     az:keyvault:secret) [[ "${3:-}" != set ]] || change_action='Store Key Vault secret (value omitted)' ;;
     az:keyvault:purge) change_action='Permanently purge deleted vault' ;;
+    az:cognitiveservices:account) [[ "${3:-}" != purge ]] || change_action='Permanently purge deleted Cognitive Services/Foundry account' ;;
     az:account:set) change_action='Select Azure CLI subscription'; change_scope=local ;;
     azd:provision:*) change_action='Apply Bicep infrastructure through azd' ;;
     azd:env:set) change_action='Update azd environment settings (values omitted)'; change_scope=local ;;

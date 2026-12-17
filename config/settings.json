@@ -10,8 +10,8 @@
     "DEFAULT_AZURE_AI_LOCATION": "swedencentral",
     "DEFAULT_AKS_KUBERNETES_VERSION": "1.36",
     "DEFAULT_POSTGRES_VERSION": "16",
-    "DEFAULT_POSTGRES_SKU_NAME": "Standard_D2s_v3",
-    "DEFAULT_POSTGRES_SKU_TIER": "GeneralPurpose",
+    "DEFAULT_POSTGRES_SKU_NAME": "Standard_B2s",
+    "DEFAULT_POSTGRES_SKU_TIER": "Burstable",
     "DEFAULT_AZURE_AI_MODE": "managed",
     "DEFAULT_AZURE_AI_ACTIVE_KEY": "key1",
     "DEFAULT_AZURE_AI_EMBEDDING_DEPLOYMENT_NAME": "ethel-embedding",
@@ -33,12 +33,12 @@
     "STORAGE_SKU_NAME": "Standard_LRS",
     "STORAGE_ACCESS_TIER": "Hot",
     "LOG_ANALYTICS_SKU_NAME": "PerGB2018",
-    "APP_NODE_VM_SKU": "Standard_D4als_v6",
-    "APP_NODE_VCPUS": "4",
-    "APP_NODE_RETAIL_PRODUCT": "Virtual Machines Dalsv6 Series",
-    "APP_NODE_RETAIL_METER": "D4als v6",
+    "APP_NODE_VM_SKU": "Standard_D2as_v6",
+    "APP_NODE_VCPUS": "2",
+    "APP_NODE_RETAIL_PRODUCT": "Virtual Machines Dasv6 Series",
+    "APP_NODE_RETAIL_METER": "D2as v6",
     "APP_NODE_REPLICAS": "1",
     "APP_NODE_MAX_NODES": "2",
-    "POSTGRES_STORAGE_GB": "128"
+    "POSTGRES_STORAGE_GB": "32"
   }
 }

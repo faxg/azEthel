@@ -113,7 +113,7 @@ HELP
 
 ## Deprovision options
     --yes    Confirm deleting ALL resources/data in the selected azd resource group.
-    --purge  Also permanently delete matching soft-deleted azEthel Key Vaults if Azure allows it.
+    --purge  Also permanently delete matching soft-deleted azEthel Key Vaults and Cognitive Services/Foundry accounts if Azure allows it.
 
 Local settings are preserved. Azure purge protection cannot be overridden.
 HELP

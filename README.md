@@ -132,7 +132,8 @@ document retrieval.
 
 Delete the **entire selected resource group** and all of its data after typing
 the group name to confirm (add `--purge` to permanently remove eligible
-soft-deleted azEthel Key Vaults; see [Teardown](docs/architecture.md#teardown)):
+soft-deleted azEthel Key Vaults and Cognitive Services/Foundry accounts; see
+[Teardown](docs/architecture.md#teardown)):
 
 ```bash
 ./azethel deprovision
