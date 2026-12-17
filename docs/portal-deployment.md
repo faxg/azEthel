@@ -1,6 +1,6 @@
 # Portal deployment
 
-The [Deploy to Azure button](../README.md#deploy-from-the-azure-portal) creates
+The [Deploy to Azure button](../README.md#quick-deploy-azure-portal) creates
 the infrastructure, prepares PostgreSQL extensions and managed HTTPS, and runs
 the CLI workload release. It requires no local checkout or CLI.
 
@@ -34,7 +34,7 @@ does not undo subscription registrations. The [region allowlist](../config/eu-da
 does not guarantee availability or quota.
 
 The form uses [shared platform defaults](../config/settings.json); use the
-[CLI](../README.md#deploy-with-the-cli) for other settings. Resource-group,
+[CLI](../README.md#cli-walkthrough) for other settings. Resource-group,
 application, AI, and runner locations are distinct. The temporary runner uses
 Sweden Central regardless of the selected regions.
 

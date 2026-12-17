@@ -32,14 +32,18 @@ show` command and inspect permissions, connectivity, and CLI support before
 assuming the domain is disabled. Preview registration and enablement require
 separate consent; they are not part of `deploy --check`.
 
-The first rollout generates the App password. See
-[administrator setup](../README.md#initial-ethelapp-administrator) for overrides
-and resets. Review [node sizing](../config/settings.json), quota, and costs;
-passing preflight does not establish workload capacity.
+The initial App password needs no manual setup. See
+[administrator setup](#initial-ethelapp-administrator) for an
+initial override or a reset. Review the provisional app-node size, quota, and costs
+before approving rollout; a larger node or a green preflight does not certify
+throughput or availability.
 
 ## Rollout
 
-Run the read-only check first:
+Run the [read-only and billable commands](../README.md#cli-walkthrough)
+separately. The interactive confirmation includes the selected target, ACR
+builds, the application node, model checks, database/Key Vault writes, and
+public exposure.
 
 ```bash
 ./azethel deploy --check
@@ -84,6 +88,20 @@ Update the reviewed pins before a separately approved release, then repeat
 [acceptance](#acceptance), including preserved data and credentials.
 For model or key changes, use the [Foundry procedure](foundry-integration.md#rotation-and-model-changes).
 
+## Initial EthelApp administrator
+
+Sign in as `ethelapp_admin`. The first rollout generates a password in Key
+Vault (`ethelapp-admin-password`); azd stores only a reference. Retrieve it
+through an authorized Key Vault secret view. `deploy --check` does not create
+or print credentials, and repeat deployments do not rotate them.
+
+For an initial override, use `--admin-password-file /absolute/path`: a regular,
+non-symlink file with mode `0600` or stricter, containing 8-256 bytes.
+To reset without rebuilding, run `./azethel deploy --reset-admin-password`;
+the file option is also supported. Reset requires Key Vault secret set/delete
+access and may leave existing sessions valid. See [reset recovery](#recovery).
+The CLI does not configure OIDC.
+
 ## Recovery
 
 1. Verify the environment, cluster, and failing stage. Inspect logs without
@@ -115,7 +133,7 @@ private DNS. Require App authentication, sign in as `ethelapp_admin`, and use
 the `ethz` workspace:
 
 - Send ordinary chat; refresh and verify persisted results.
-- Upload and index [known demo documents](../README.md#try-document-retrieval);
+- Upload and index [known demo documents](#try-document-retrieval);
   verify answers referring to one and multiple documents.
 - Exercise PDF and image attachments and a scanned-PDF OCR case. Verify
   requests through App/Flow, not just the provider APIs.
@@ -123,7 +141,24 @@ the `ethz` workspace:
   persisted; do not automatically retry uncertain requests.
 - Sign out and verify protected actions require login.
 
-After an approved repeat rollout, verify the same URL, healthy workloads,
-preserved data, and unchanged credentials. Record versions and observed limits.
+### Try document retrieval
+
+Upload the fictional [Northstar Learning Lab files](../demo/documents/) in the
+`ethz` workspace. Create a bundle, add each uploaded asset to it, and wait for
+indexing (**Ensure indexing** if needed). Select the bundle in a new chat:
+
+| Ask | Expected information |
+|---|---|
+| When and where is the open house? | 14 October 2027, Cedar Hall, Lakeside Learning Centre |
+| What happens after the break? | Inclusive course design at 15:20 |
+| How many chairs are set out, and when do doors open? | 40 chairs; 13:15 |
+| What is the projector fallback, and who leads operations? | Printed large-format charts; Anton Vale |
+
+The files are not pre-ingested. Indexing and model calls incur usage charges;
+remove the assets and bundle when finished.
+
+On a separately approved repeat rollout, verify the same URL, healthy
+workloads, preserved data, and no unintended credential changes. Record the
+versions, capacity and observed limits separately from the repo defaults.
 Local tests and `/readyz` do not cover browser acceptance or capacity;
 teardown/recreation requires separate destructive-test approval.
