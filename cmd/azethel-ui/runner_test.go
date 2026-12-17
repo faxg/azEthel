@@ -39,6 +39,10 @@ func TestPromptSocketRoundTrip(t *testing.T) {
 	go servePrompts(ctx, listener, func(msg tea.Msg) {
 		p, ok := msg.(promptMsg)
 		if ok {
+			if p.Prompt.Kind == "confirm" {
+				p.Reply <- answer{Code: 130}
+				return
+			}
 			p.Reply <- answer{Value: "selected"}
 		}
 	})
@@ -56,6 +60,33 @@ func TestPromptSocketRoundTrip(t *testing.T) {
 	var response answer
 	if err := json.NewDecoder(conn).Decode(&response); err != nil || response.Value != "selected" {
 		t.Fatalf("bridge response: %+v, %v", response, err)
+	}
+	t.Setenv("AZETHEL_TUI_SOCKET", path)
+	if code := requestPrompt([]string{"confirm", "Proceed?"}); code != 130 {
+		t.Fatalf("expected unconfirmed prompt code 130, got %d", code)
+	}
+}
+
+func TestLoadUISettingsReadsScriptAndRejectsMalformedOutput(t *testing.T) {
+	root := t.TempDir()
+	scriptDir := filepath.Join(root, "scripts")
+	if err := os.MkdirAll(scriptDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(scriptDir, "tui-task.sh")
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\nprintf '%s\\n' '{\"environment\":\"dev\",\"group\":\"rg-team\",\"region\":\"northeurope\",\"ai_region\":\"francecentral\"}'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	got := loadUISettings(context.Background(), root, 3)
+	if got.err != nil || got.generation != 3 || got.settings.Environment != "dev" ||
+		got.settings.Group != "rg-team" || got.settings.Region != "northeurope" || got.settings.AIRegion != "francecentral" {
+		t.Fatalf("unexpected settings result: %+v", got)
+	}
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\nprintf '%s\\n' '{\"environment\":\"dev\"}'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if bad := loadUISettings(context.Background(), root, 4); bad.err == nil {
+		t.Fatal("accepted settings without required regions")
 	}
 }
 

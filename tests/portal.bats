@@ -195,8 +195,9 @@ setup() {
     if [[ "$http_status" == 200 ]]; then
       [ "$status" -eq 0 ]
       jq -e 'keys == ["adminPasswordUrl", "adminUsername", "appUrl"] and
+        .appUrl == "https://ethel.0123456789abcdef01234567.swedencentral.aksapp.io" and
         .adminUsername == "ethelapp_admin" and
-        (.adminPasswordUrl | startswith("https://portal.azure.com/#@tenant/resource/subscriptions/subscription/resourceGroups/fixture(group)/"))' \
+        (.adminPasswordUrl | test("^https://portal\\.azure\\.com/#@tenant/resource/subscriptions/subscription/resourceGroups/fixture(\\(group\\)|%28group%29)/providers/Microsoft\\.KeyVault/vaults/fixturevault/secrets$"))' \
         "$BATS_TEST_TMPDIR/output-200.json"
     else
       [ "$status" -ne 0 ]

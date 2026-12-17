@@ -33,9 +33,9 @@ full pre-merge validation.
   substitute an unscoped `--all` run.
 - For Bubble Tea UI changes, use `bash tests/run.sh tests/terminal.bats`;
   it runs focused Go tests, rebuilds the UI, and runs fast terminal checks.
-  Add `bash tests/run.sh --heavy tests/terminal.bats` when changing prompt
-  bridging, native sign-in handoff, or cancellation. Other shell-only test
-  selections do not require Go.
+  Add `bash tests/run.sh --heavy tests/terminal.bats` when changing interactive
+  setup error handling, Gum rendering, or terminal cancellation. Other
+  shell-only test selections do not require Go.
 - After a failure, fix it and rerun the relevant selection. Broaden scope only
   when the failure indicates an interaction outside that selection.
 - Stop when the relevant checks pass. Rerun only if subsequent edits affect

@@ -35,7 +35,7 @@ assert_all_unknown() {
     (.cost.items[] | select(.name == "ACR Basic registry") | .monthly_usd == "7.60") and
     (.cost.items[] | select(.name | startswith("App node")) | .monthly_usd == "306.60")' <<<"$output"
   [ "$(wc -l <"$PRICING_LOG")" -eq 7 ]
-  grep -Fq "armSkuName%20eq%20'Standard_D4als_v6'" "$PRICING_LOG"
+  grep -Fq 'armSkuName%20eq%20%27Standard_D4als_v6%27' "$PRICING_LOG"
   run "$CLI" estimate
   [ "$status" -eq 0 ]
   [[ "$output" == *'ACR Basic registry: $7.60/month'*'PARTIAL SUBTOTAL of priced items: $513.20/month'*'TOTAL UNKNOWN'* &&
@@ -340,7 +340,7 @@ STUB
   jq -e '.cost.partial_subtotal_usd == "588.39" and
     (.cost.items[] | select(.name == "PostgreSQL compute") |
       .status == "PASS" and .monthly_usd == "148.19")' <<<"$output"
-  grep -Fq "productName%20eq%20'Azure%20Database%20for%20PostgreSQL%20Flexible%20Server%20General%20Purpose%20Dsv3%20Series%20Compute'" "$PRICING_LOG"
+  grep -Fq 'productName%20eq%20%27Azure%20Database%20for%20PostgreSQL%20Flexible%20Server%20General%20Purpose%20Dsv3%20Series%20Compute%27' "$PRICING_LOG"
 
   export PRICING_POSTGRES_FIXTURE="$BATS_TEST_TMPDIR/postgres-ambiguous.json"
   jq '.Items += [.Items[0]]' "$PRICING_FIXTURES/postgres-dsv3.json" >"$PRICING_POSTGRES_FIXTURE"

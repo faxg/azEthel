@@ -51,12 +51,15 @@ def pg_shape($sku; $tier):
        $shape.suffix + "v" + $shape.version + " Series Compute")}
   end;
 
+def uri_encode:
+  @uri | gsub("!"; "%21") | gsub("'"; "%27") | gsub("\\("; "%28") | gsub("\\)"; "%29") | gsub("\\*"; "%2A");
+
 def request($id; $service; $region; $extra):
   ("serviceName eq '" + $service + "' and priceType eq 'Consumption'" +
    (if $region == "" then "" else " and armRegionName eq '" + $region + "'" end) +
    $extra) as $filter |
   {id:$id, url:("https://prices.azure.com/api/retail/prices?api-version=2023-01-01-preview&currencyCode=%27USD%27&%24filter=" +
-    ($filter | @uri))};
+    ($filter | uri_encode))};
 
 def meter($name; $source; $product; $sku; $meter; $unit; $region; $quantity; $tiered):
   {name:$name, source:$source, product:$product, sku:$sku, meter:$meter,

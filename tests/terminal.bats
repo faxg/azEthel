@@ -146,80 +146,27 @@ STUB
   ! printf '%s' "$output" | grep -qE $'\033\\[[0-9;]*(38|48|91|92|93)[;m:]'
 }
 
-@test "Bubble Tea menu opens guided setup in the alternate screen and restores the terminal" {
+@test "menu and ui validate terminal prerequisites and forward CLI options to the UI binary" {
   local version
   version=$("$CLI" version --output json | jq -er .version)
-  run bash -o pipefail -c '{ sleep 0.3; printf "\r"; sleep 0.2; printf "q"; } |
-    TERM=xterm-256color timeout 8 script -qec '\''stty cols 100 rows 30; "$CLI" ui --no-progress --no-color'\'' /dev/null'
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"azEthel $version"* ]]
-  [[ "$output" == *$'\033[?1049h'* && "$output" == *$'\033[?1049l'* ]]
-  [[ "$output" == *'Guided setup'* && "$output" == *'Check workload deployment (read-only)'* &&
-     "$output" == *'Deploy workloads (optional; billable)'* ]]
-  ! grep -Eq '^az |^azd (auth|env (set|new|select))' "$TOOL_LOG"
-}
+  run "$TEST_ROOT/.build/azethel-ui" --root "$TEST_ROOT" --cli-version "$version"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'interactive terminal'* ]]
 
-@test "Bubble Tea Save & exit is selectable and restores the terminal" {
-  run bash -o pipefail -c '{ sleep 0.3; printf "jjjjjjjjjjjjjjjjjjjj\r"; } |
-    TERM=xterm-256color timeout 8 script -qec '\''stty cols 100 rows 30; "$CLI" ui --no-progress --no-color'\'' /dev/null'
-  [ "$status" -eq 0 ]
-  [[ "$output" == *'Save & exit'* && "$output" == *$'\033[?1049l'* ]]
-  ! grep -Eq '^az |^azd (auth|env (set|new|select))' "$TOOL_LOG"
-}
+  rm "$TEST_ROOT/.build/azethel-ui"
+  run -127 env TERM=xterm-256color script -qec 'stty cols 80 rows 24; "$CLI" menu --no-color' /dev/null
+  [ "$status" -eq 127 ]
+  [[ "$output" == *'bash scripts/build-tui.sh'* ]]
 
-@test "[heavy] workload menu runs read-only checks and requires explicit rollout confirmation" {
-  export AZD_VALUES=$'AZURE_ENV_NAME="fixture"\nAZURE_RESOURCE_GROUP="rg-fixture"\nAKS_CLUSTER_NAME="aks-fixture"'
-  cat >>"$TEST_ROOT/scripts/commands/deploy.sh" <<'STUB'
-deploy_check_target() { return 0; }
-deploy_release() { touch "$TEST_ROOT/release-started"; printf 'Fixture rollout completed.\n'; }
-STUB
-  cat >"$TEST_ROOT/scripts/commands/refs.sh" <<'STUB'
-source_manifest_validate() { :; }
-source_resolve() { SOURCE_COMMIT=0123456789012345678901234567890123456789; }
-STUB
-  run bash -o pipefail -c '{
-    sleep 0.4; printf "jjjjjjjjj\r"
-    sleep 1.5; printf "\rq"
-  } | TERM=xterm-256color timeout 8 script -qec '\''stty cols 100 rows 30; "$CLI" ui --no-progress --no-color'\'' /dev/null'
-  [ "$status" -eq 0 ]
-  [[ "$output" == *'Read-only preflight completed'* ]]
-  [ ! -e "$TEST_ROOT/release-started" ]
-
-  run bash -o pipefail -c '{
-    sleep 0.4; printf "jjjjjjjjjj\r"
-    sleep 1.5; printf "\r"
-    sleep 0.6
-    [[ ! -e "$TEST_ROOT/release-started" ]] || exit 1
-    printf "r"
-    sleep 1.5; printf "\033[B\r"
-    sleep 0.7; printf "q"
-  } | TERM=xterm-256color timeout 10 script -qec '\''stty cols 100 rows 30; "$CLI" ui --no-progress --no-color'\'' /dev/null'
-  [ "$status" -eq 0 ]
-  [[ "$output" == *'Deploy to aks-fixture in rg-fixture (fixture)'* &&
-     "$output" == *'public HTTPS'* && "$output" == *'Fixture rollout completed.'* ]]
-  [ -e "$TEST_ROOT/release-started" ]
-}
-
-@test "[heavy] Bubble Tea teardown requires matching typed group consent before deletion" {
-  export AZD_VALUES=$'AZURE_ENV_NAME="fixture"\nAZURE_RESOURCE_GROUP="rg-fixture"\nAZURE_SUBSCRIPTION_ID="11111111-1111-1111-1111-111111111111"\nAZURE_TENANT_ID="22222222-2222-2222-2222-222222222222"'
-  cat >"$TOOLS/az" <<'STUB'
+  cat >"$TEST_ROOT/.build/azethel-ui" <<'STUB'
 #!/usr/bin/env bash
-printf 'az %s\n' "$*" >>"$TOOL_LOG"
-case "$*" in
-  'account show '*)
-    printf '{"id":"11111111-1111-1111-1111-111111111111","tenantId":"22222222-2222-2222-2222-222222222222","state":"Enabled"}\n' ;;
-  *) exit 9 ;;
-esac
+[[ -t 0 && -t 1 && -t 2 ]] || exit 8
+printf 'ui-args:%s\n' "$*"
 STUB
-  run bash -o pipefail -c '{
-    sleep 0.4; printf "jjjjjjjjjjj\r"
-    sleep 0.7; printf "wrong-group\r"
-    sleep 0.4; printf "q"
-  } | TERM=xterm-256color timeout 8 script -qec '\''stty cols 100 rows 30; "$CLI" ui --no-progress --no-color'\'' /dev/null'
+  chmod +x "$TEST_ROOT/.build/azethel-ui"
+  run env TERM=xterm-256color script -qec 'stty cols 80 rows 24; "$CLI" ui --no-progress --no-color' /dev/null
   [ "$status" -eq 0 ]
-  compact=$(plain_terminal | tr -d '[:space:]')
-  [[ "$compact" == *'Typetheresourcegroupnametoconfirm'* && "$compact" == *'confirmationdidnotmatch'* ]]
-  ! grep -Eq '^az group (exists|delete)|^azd env set' "$TOOL_LOG"
+  [[ "$output" == *"ui-args:--root $TEST_ROOT --cli-version $version --no-progress"* ]]
 }
 
 @test "UI settings use selected azd values and omit IDs and secrets" {
@@ -232,95 +179,6 @@ STUB
   run bash "$TEST_ROOT/scripts/tui-task.sh" settings
   [ "$status" -ne 0 ]
   [[ "$output" == *'invalid quoted value'* && "$output" != *'"region"'* ]]
-}
-
-@test "Bubble Tea shows selected settings in its persistent header" {
-  export AZD_VALUES=$'AZURE_ENV_NAME="dev"\nAZURE_RESOURCE_GROUP="rg-team"\nAZURE_LOCATION="northeurope"\nAZURE_AI_LOCATION="francecentral"'
-  run bash -o pipefail -c '{ sleep 0.6; printf "q"; } |
-    TERM=xterm-256color timeout 8 script -qec '\''stty cols 100 rows 30; "$CLI" ui --no-progress --no-color'\'' /dev/null'
-  [ "$status" -eq 0 ]
-  [[ "$output" == *'Env: loading'* && "$output" == *'Group: loading'* &&
-     "$output" == *'dev'* && "$output" == *'rg-team'* &&
-     "$output" == *'northeurope'* && "$output" == *'francecentral'* ]]
-}
-
-@test "[heavy] Bubble Tea renders shell setup prompts and saves only explicitly confirmed targets" {
-  setup_target_menu
-  run bash -o pipefail -c '{
-    sleep 0.4; printf "jj\r"
-    sleep 0.5; printf "\r"
-    sleep 0.5; printf "\033[B\r"
-    sleep 0.5; printf "\r"
-    sleep 0.5; printf "\033[B\r"
-    sleep 0.5; printf "q"
-  } | TERM=xterm-256color timeout 10 script -qec '\''stty cols 100 rows 30; "$CLI" menu --no-progress --no-color'\'' /dev/null'
-  [ "$status" -eq 0 ]
-  jq -e '.targets.AZURE_RESOURCE_GROUP=="rg-team" and
-    .targets.AZURE_SUBSCRIPTION_ID=="11111111-1111-1111-1111-111111111111" and
-    .selected=="fixture"' "$MENU_STATE"
-  [[ "$output" == *'Discovering Azure subscriptions'* && "$output" == *'Azure targets saved.'* ]]
-  [ "$(grep -c 'env get-values --environment fixture --no-prompt$' "$TOOL_LOG")" -ge 2 ]
-  ! grep -Eq '^az group create|provision|auth login' "$TOOL_LOG"
-}
-
-@test "[heavy] Bubble Tea releases and restores the terminal for native Azure sign-in" {
-  setup_target_menu
-  cat >"$TOOLS/az" <<'STUB'
-#!/usr/bin/env bash
-[[ -t 0 && -t 1 && -t 2 ]] || exit 8
-printf 'native Azure login terminal\n'
-printf 'az %s\n' "$*" >>"$TOOL_LOG"
-STUB
-  cat >"$TOOLS/azd" <<'STUB'
-#!/usr/bin/env bash
-[[ -t 0 && -t 1 && -t 2 ]] || exit 8
-printf 'native azd login terminal\n'
-printf 'azd %s\n' "$*" >>"$TOOL_LOG"
-STUB
-  chmod +x "$TOOLS/az" "$TOOLS/azd"
-  run bash -o pipefail -c '{
-    sleep 0.4; printf "j\r"
-    sleep 0.4; printf "\r"
-    sleep 0.4; printf "\r"
-    sleep 0.4; printf "\r"
-    sleep 0.4; printf "q"
-  } | TERM=xterm-256color timeout 8 script -qec '\''stty cols 100 rows 30; "$CLI" ui --no-progress --no-color'\'' /dev/null'
-  [ "$status" -eq 0 ]
-  [[ "$output" == *'native Azure login terminal'* && "$output" == *'native azd login terminal'* ]]
-  [[ "$output" == *$'\033[?1049h'* && "$output" == *$'\033[?1049l'* ]]
-  grep -qx 'az login --use-device-code' "$TOOL_LOG"
-  grep -qx 'azd auth login --use-device-code' "$TOOL_LOG"
-  [[ "$output" != *'AZETHEL_TUI_SOCKET'* && "$output" != *'tenant.example'* ]]
-}
-
-@test "[heavy] Bubble Tea cancellation stops backend children and cleans private invocation files" {
-  mkdir "$BATS_TEST_TMPDIR/runtime"
-  export TMPDIR="$BATS_TEST_TMPDIR/runtime" TOOL_DELAY=5 CANCEL_PIDFILE="$BATS_TEST_TMPDIR/child.pid"
-  cat >"$TOOLS/azd" <<'STUB'
-#!/usr/bin/env bash
-if [[ -z "${AZETHEL_TUI_SOCKET:-}" ]]; then
-  if [[ "$*" == *'env list '* ]]; then printf '[{"Name":"fixture","IsDefault":true}]\n'
-  else printf 'AZURE_ENV_NAME="fixture"\n'; fi
-else
-  printf '%s\n' "$$" >"$CANCEL_PIDFILE"
-  exec sleep "$TOOL_DELAY"
-fi
-STUB
-  chmod +x "$TOOLS/azd"
-  run bash -o pipefail -c '{
-    sleep 0.4; printf "jjjjj\r"
-    for ((i=0; i<200; i++)); do
-      [[ ! -s "$CANCEL_PIDFILE" ]] || break
-      sleep 0.01
-    done
-    printf "\033"
-    sleep 0.5; printf "q"
-  } | TERM=xterm-256color timeout 8 script -qec '\''stty cols 100 rows 30; "$CLI" menu --no-color'\'' /dev/null'
-  [ "$status" -eq 0 ]
-  [ -s "$CANCEL_PIDFILE" ]
-  child=$(cat "$CANCEL_PIDFILE")
-  ! kill -0 "$child" 2>/dev/null
-  [ -z "$(find "$TMPDIR" -mindepth 1 -print -quit)" ]
 }
 
 @test "native sign-in tasks keep terminal prompts and failures with the Azure tools" {

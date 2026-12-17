@@ -332,6 +332,10 @@ func TestViewFitsTerminalAndRemovesUntrustedEscapes(t *testing.T) {
 func TestSettingsStayVisibleAcrossScreensAndRefreshSafely(t *testing.T) {
 	m := newModel("", "", "", true)
 	m.noColor = true
+	initial := m.View().Content
+	if !strings.Contains(initial, "Env: loading") || !strings.Contains(initial, "Group: loading") {
+		t.Fatalf("initial header did not indicate loading settings:\n%s", initial)
+	}
 	m.settingsGeneration = 2
 	m.Update(settingsMsg{generation: 1, settings: uiSettings{Region: "stale", AIRegion: "stale"}})
 	if m.settingsStatus == "" {
